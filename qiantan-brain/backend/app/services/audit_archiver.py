@@ -46,7 +46,9 @@ async def archive_old_audit_logs(db: AsyncSession) -> dict:
     # Write to archive file
     archive_dir = Path("./archives/audit")
     archive_dir.mkdir(parents=True, exist_ok=True)
-    archive_file = archive_dir / f"audit-{utc_now().strftime('%Y%m%d-%H%M%S')}.jsonl.gz"
+    # 文件名含毫秒：同秒内两次归档（如手动触发+定时任务撞车）会互相覆盖
+    # 且无从察觉——审计数据静默丢失。毫秒级碰撞概率可忽略。
+    archive_file = archive_dir / f"audit-{utc_now().strftime('%Y%m%d-%H%M%S%f')}.jsonl.gz"
 
     with gzip.open(archive_file, "wt", encoding="utf-8") as f:
         for r in records:

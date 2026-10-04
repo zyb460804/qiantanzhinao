@@ -13,6 +13,8 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.error_codes import BizHTTPException, ErrorCode
+from app.core.pagination import sanitize_limit
 from app.core.security import get_current_merchant
 from app.database import get_db
 from app.models.catalog import (
@@ -72,6 +74,29 @@ def _sanitize_display_name(raw) -> str:
 # SKU 售价上限：与 expense.py 费用金额上限同口径（P1-5 修复沿用）。
 _MAX_SALE_PRICE = Decimal("1000000")
 
+# X7（2026-10-04）：保质期入参边界 —— 0=不限（catalog 语义），上限 87600 小时。
+# 此前 shelf_life_hours=-5 可直接落库（create/update 均未校验），下游
+# calc_batch_status/临期预警按负小时数推算，批次一入库即「已过期」。
+_MAX_SHELF_LIFE_HOURS = 87600
+
+
+def _validate_shelf_life_hours(raw) -> int:
+    """校验保质期：提供时必须为 0~87600 的整数（0=不限），非法 → 422。
+
+    经 str() 再 int() 解析：3.5 / "abc" / None / true 等非整数值一律
+    ValueError → 422，负数或超上限走区间判断 → 422（文案同一条）。
+    """
+    try:
+        hours = int(str(raw))
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(
+            status_code=422,
+            detail="保质期必须为 0~87600 小时",
+        ) from None
+    if hours < 0 or hours > _MAX_SHELF_LIFE_HOURS:
+        raise HTTPException(status_code=422, detail="保质期必须为 0~87600 小时")
+    return hours
+
 
 def _parse_sale_price(raw):
     """QA-11：安全解析售价 —— None/'' → None；"abc"/"NaN" 等非数字串此前
@@ -90,17 +115,33 @@ def _parse_sale_price(raw):
     try:
         price = Decimal(float(raw))
     except (InvalidOperation, TypeError, ValueError, OverflowError):
-        raise HTTPException(status_code=422, detail="售价格式不正确") from None
+        raise BizHTTPException(
+            status_code=422,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail="售价格式不正确",
+        ) from None
     # NaN/Infinity 解析不报错但不可比较/不可入账，与越界售价一并拒绝
     if not price.is_finite():
-        raise HTTPException(status_code=422, detail="售价必须在 0 ~ 1000000 之间")
+        raise BizHTTPException(
+            status_code=422,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail="售价必须在 0 ~ 1000000 之间",
+        )
     try:
         price = price.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     except InvalidOperation:
         # 超出 Decimal 上下文精度的天文数字：量化即拒绝，不泄漏为 500
-        raise HTTPException(status_code=422, detail="售价必须在 0 ~ 1000000 之间") from None
+        raise BizHTTPException(
+            status_code=422,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail="售价必须在 0 ~ 1000000 之间",
+        ) from None
     if not (Decimal("0") <= price <= _MAX_SALE_PRICE):
-        raise HTTPException(status_code=422, detail="售价必须在 0 ~ 1000000 之间")
+        raise BizHTTPException(
+            status_code=422,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail="售价必须在 0 ~ 1000000 之间",
+        )
     return price
 
 
@@ -238,10 +279,18 @@ async def create_sku(
     body: dict,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # QA 2026-10-03：建 SKU 属目录管理（含定价），此前未挂权限装饰器，cashier
+    # 员工可越权创建。现与 update_sku 同款挂 require_permission("change_price")
+    # （owner/manager 有此权限，cashier 无 → 403）。
+    _perm: PermissionContext = Depends(require_permission("change_price")),
 ):
     name = _sanitize_display_name(body.get("name"))
     if not name:
-        raise HTTPException(status_code=400, detail="商品名称不能为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="商品名称不能为空",
+        )
     # P2-1 修复：名称长度上限（此前 200 字名称可直接落库撑爆列表/卡片）。
     if len(name) > 50:
         raise HTTPException(status_code=422, detail="商品名称不能超过 50 个字")
@@ -250,13 +299,20 @@ async def create_sku(
     if len(canonical_unit) > 16:
         raise HTTPException(status_code=422, detail="计量单位不能超过 16 个字")
     # P1-5 修复：售价上下限（此前 -1 与 1e13 均落库成功）；QA-11：非数字串 → 422。
-    sale_price = _parse_sale_price(body.get("default_sale_price"))
+    # 兼容旧客户端 price 字段名，避免静默丢弃：default_sale_price 缺失时回退读
+    # price（此前只读 default_sale_price，传 price 会被忽略、SKU 以 NULL 价入库）。
+    sale_price = _parse_sale_price(body.get("default_sale_price", body.get("price")))
+    # X7：保质期边界校验（缺省沿用模型默认 72 小时；显式 0=不限放行）。
+    shelf_life_raw = body.get("shelf_life_hours")
+    shelf_life_hours = (
+        _validate_shelf_life_hours(shelf_life_raw) if shelf_life_raw not in (None, "") else 72
+    )
     sku = ProductSKU(
         merchant_id=merchant.id,
         name=name,
         category_group=body.get("category_group"),
         canonical_unit=canonical_unit,
-        shelf_life_hours=body.get("shelf_life_hours", 72),
+        shelf_life_hours=shelf_life_hours,
         default_sale_price=sale_price,
     )
     db.add(sku)
@@ -266,7 +322,11 @@ async def create_sku(
         # uq_active_sku_name_per_merchant：同商户活跃同名 SKU 重复
         # （并发创建越过应用层检查时由 DB 约束兜底）。
         await db.rollback()
-        raise HTTPException(status_code=409, detail="商品已存在") from e
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="商品已存在",
+        ) from e
     await db.refresh(sku)
     data = {"sku_id": str(sku.id), "name": sku.name}
     hint = await _conversion_hint(db, merchant.id, sku, body)
@@ -302,11 +362,16 @@ async def update_sku(
     if sku.name and len(sku.name) > 50:
         raise HTTPException(status_code=422, detail="商品名称不能超过 50 个字")
     if "shelf_life_hours" in body:
-        sku.shelf_life_hours = int(body["shelf_life_hours"])
-    if "default_sale_price" in body:
+        # X7：更新路径同样拒绝负数/超上限/非整数（此前 -5 直接落库）。
+        sku.shelf_life_hours = _validate_shelf_life_hours(body["shelf_life_hours"])
+    # 兼容旧客户端 price 字段名，避免静默丢弃：default_sale_price 缺失时回退读
+    # price（与 create_sku 同款回退，走既有 _parse_sale_price 校验不放松上下限）。
+    has_price_field = "default_sale_price" in body or "price" in body
+    price_raw = body["default_sale_price"] if "default_sale_price" in body else body.get("price")
+    if has_price_field:
         old_price = sku.default_sale_price
         # QA-11：更新路径同样包 try 解析，非数字串 → 422 而非 500
-        new_price = _parse_sale_price(body["default_sale_price"])
+        new_price = _parse_sale_price(price_raw)
         sku.default_sale_price = new_price
         if old_price and new_price is not None and old_price != new_price:
             # QA-33：changed_by 记录操作者身份（员工 PIN 登录后 token 携带
@@ -329,7 +394,18 @@ async def update_sku(
             )
     if "is_active" in body:
         sku.is_active = bool(body["is_active"])
-    await db.commit()
+    # X10（2026-10-04）：改名撞同商户另一活跃 SKU 的名字时，由
+    # uq_active_sku_name_per_merchant 约束兜底 —— 此前 IntegrityError 直接
+    # 500；现与 create_sku 同款 rollback + 409「商品已存在」。
+    try:
+        await db.commit()
+    except IntegrityError as e:
+        await db.rollback()
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="商品已存在",
+        ) from e
     return {"code": 0, "data": {"sku_id": str(sku.id), "name": sku.name}}
 
 
@@ -393,7 +469,11 @@ async def add_alias(
 
     alias = (body.get("alias") or "").strip()
     if not alias:
-        raise HTTPException(status_code=400, detail="别名不能为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="别名不能为空",
+        )
     sku = await db.get(ProductSKU, sku_id)
     if not sku or sku.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="SKU不存在")
@@ -403,7 +483,11 @@ async def add_alias(
         await db.commit()
     except IntegrityError as e:
         await db.rollback()
-        raise HTTPException(status_code=409, detail=f"别名 '{alias}' 已存在") from e
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=f"别名 '{alias}' 已存在",
+        ) from e
     return {"code": 0, "data": {"alias_id": str(a.id), "alias": alias}}
 
 
@@ -472,18 +556,30 @@ async def add_spec(
 ):
     name = (body.get("name") or "").strip()
     if not name:
-        raise HTTPException(status_code=400, detail="规格名不能为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="规格名不能为空",
+        )
     sku = await db.get(ProductSKU, sku_id)
     if not sku or sku.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="SKU不存在")
     price_delta = Decimal(str(body.get("price_delta", 0)))
     if sku.default_sale_price is None and price_delta < 0:
-        raise HTTPException(status_code=400, detail="未设置基础售价时，规格加价不能为负数")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail="未设置基础售价时，规格加价不能为负数",
+        )
     if (
         sku.default_sale_price is not None
         and Decimal(str(sku.default_sale_price)) + price_delta < 0
     ):
-        raise HTTPException(status_code=400, detail="规格最终售价不能为负数")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail="规格最终售价不能为负数",
+        )
     s = ProductSpecification(
         merchant_id=merchant.id, sku_id=sku_id, name=name, price_delta=price_delta
     )
@@ -558,7 +654,11 @@ async def create_unit(
 ):
     code = (body.get("code") or "").strip()
     if not code:
-        raise HTTPException(status_code=400, detail="单位代码不能为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="单位代码不能为空",
+        )
     u = Unit(
         merchant_id=merchant.id,
         code=code,
@@ -605,11 +705,19 @@ async def create_conversion(
     to_unit = (body.get("to_unit") or "").strip()
     factor = Decimal(str(body.get("factor", 0)))
     if not from_unit or not to_unit:
-        raise HTTPException(status_code=400, detail="换算单位不能为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="换算单位不能为空",
+        )
     if from_unit == to_unit:
         raise HTTPException(status_code=400, detail="来源单位和目标单位不能相同")
     if factor <= 0:
-        raise HTTPException(status_code=400, detail="换算系数必须大于0")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.QUANTITY_INVALID,
+            detail="换算系数必须大于0",
+        )
     sku_id = uuid.UUID(body["sku_id"]) if body.get("sku_id") else None
     if sku_id:
         sku = await db.get(ProductSKU, sku_id)
@@ -633,7 +741,11 @@ async def create_conversion(
     )
     for item in existing:
         if item.from_unit == from_unit and item.to_unit == to_unit:
-            raise HTTPException(status_code=409, detail="该单位换算关系已存在")
+            raise BizHTTPException(
+                status_code=409,
+                biz_code=ErrorCode.STATE_CONFLICT,
+                detail="该单位换算关系已存在",
+            )
 
     graph: dict[str, list[tuple[str, Decimal]]] = {}
     for item in existing:
@@ -657,8 +769,16 @@ async def create_conversion(
     if known_factor is not None:
         tolerance = max(Decimal("0.000001"), abs(factor) * Decimal("0.000001"))
         if abs(known_factor - factor) > tolerance:
-            raise HTTPException(status_code=409, detail="单位换算关系与已有换算链冲突")
-        raise HTTPException(status_code=409, detail="该单位换算关系已由现有换算链确定")
+            raise BizHTTPException(
+                status_code=409,
+                biz_code=ErrorCode.STATE_CONFLICT,
+                detail="单位换算关系与已有换算链冲突",
+            )
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="该单位换算关系已由现有换算链确定",
+        )
 
     c = UnitConversion(
         merchant_id=merchant.id,
@@ -746,7 +866,11 @@ async def list_suppliers(
     # QA2-13/RA-12 补口：limit≤0 → 空列表（与 pos-orders/voice-logs/inventory
     # -history 三域语义一致）。此前 min(limit, 200) 对负数无防护，SQLite 把
     # LIMIT -N 视作无上限返回全量。
-    if limit <= 0:
+    # P1-1：clamp 收口到 core/pagination，上限由 200 统一到 100；本端点是
+    # offset/limit 方言（无 page），offset<0 归 0 防 PG 负 OFFSET 500。
+    offset = max(offset, 0)
+    safe_limit = sanitize_limit(limit, default=50)
+    if safe_limit <= 0:
         return {
             "code": 0,
             "data": {
@@ -801,7 +925,7 @@ async def list_suppliers(
     ).scalar() or 0
 
     suppliers = (
-        (await db.execute(base.order_by(Supplier.name).offset(offset).limit(min(limit, 200))))
+        (await db.execute(base.order_by(Supplier.name).offset(offset).limit(safe_limit)))
         .scalars()
         .all()
     )
@@ -837,7 +961,8 @@ async def list_suppliers(
             "total": total,
             "blacklisted_count": blacklisted_count,
             "offset": offset,
-            "limit": limit,
+            # P1-1：limit 回显统一为 clamp 后的值（合法区间 [1,100] 内与入参一致）
+            "limit": safe_limit,
         },
     }
 
@@ -1130,10 +1255,19 @@ async def create_supplier(
     body: dict,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # QA 2026-10-03：建供应商属目录管理，此前未挂权限装饰器，cashier 员工可越权
+    # 创建。本文件 supplier 的 PUT/DELETE（update_supplier/deactivate_supplier）
+    # 均未挂权限，无既有口径可镜像 —— 统一采用 require_permission("change_price")
+    # （owner/manager 有此权限，cashier 无 → 403），与 create_sku 口径一致。
+    _perm: PermissionContext = Depends(require_permission("change_price")),
 ):
     name = _sanitize_display_name(body.get("name"))
     if not name:
-        raise HTTPException(status_code=400, detail="供应商名称不能为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="供应商名称不能为空",
+        )
     if len(name) > 50:
         raise HTTPException(status_code=422, detail="供应商名称不能超过 50 个字")
     # QA-08：contact/address 属回显文本，此前未净化，`<script>`/`onerror`/
@@ -1146,7 +1280,11 @@ async def create_supplier(
     if body.get("min_order_qty") not in (None, ""):
         min_order_qty = Decimal(str(body["min_order_qty"]))
         if min_order_qty < 0:
-            raise HTTPException(status_code=422, detail="最小起订量不能为负数")
+            raise BizHTTPException(
+                status_code=422,
+                biz_code=ErrorCode.QUANTITY_INVALID,
+                detail="最小起订量不能为负数",
+            )
     s = Supplier(
         merchant_id=merchant.id,
         name=name,
@@ -1169,6 +1307,10 @@ async def update_supplier(
     body: dict,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # QA 2026-10-03 R2：supplier 写端点统一挂权限（N1）。此前 cashier 可越权
+    # 改名/改任意字段。与 create_supplier 同款 require_permission("change_price")
+    # （owner/manager 有此权限，cashier 无 → 403）。
+    _perm: PermissionContext = Depends(require_permission("change_price")),
 ):
     s = await db.get(Supplier, supplier_id)
     if not s or s.merchant_id != merchant.id:
@@ -1183,7 +1325,11 @@ async def update_supplier(
     if "name" in body:
         new_name = _sanitize_display_name(body["name"])
         if not new_name:
-            raise HTTPException(status_code=422, detail="供应商名称不能为空")
+            raise BizHTTPException(
+                status_code=422,
+                biz_code=ErrorCode.PARAM_MISSING,
+                detail="供应商名称不能为空",
+            )
         if len(new_name) > 50:
             raise HTTPException(status_code=422, detail="供应商名称不能超过 50 个字")
         s.name = new_name
@@ -1193,7 +1339,11 @@ async def update_supplier(
             Decimal(str(body["min_order_qty"])) if body["min_order_qty"] not in (None, "") else None
         )
         if moq is not None and moq < 0:
-            raise HTTPException(status_code=422, detail="最小起订量不能为负数")
+            raise BizHTTPException(
+                status_code=422,
+                biz_code=ErrorCode.QUANTITY_INVALID,
+                detail="最小起订量不能为负数",
+            )
         s.min_order_qty = moq
     if "lead_time_hours" in body:
         s.lead_time_hours = int(body["lead_time_hours"])
@@ -1216,6 +1366,10 @@ async def deactivate_supplier(
     supplier_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # QA 2026-10-03 R2：supplier 写端点统一挂权限（N1）。此前 cashier 可越权
+    # 停用（实测 DELETE → 200）。与 create_supplier 同款
+    # require_permission("change_price")（owner/manager 有，cashier 无 → 403）。
+    _perm: PermissionContext = Depends(require_permission("change_price")),
 ):
     s = await db.get(Supplier, supplier_id)
     if not s or s.merchant_id != merchant.id:
@@ -1272,6 +1426,10 @@ async def add_supplier_product(
     body: dict,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # QA 2026-10-03 R2：supplier 写端点统一挂权限（N1）。建立供应关联含报价
+    # （last_price）属目录/定价管理。与 create_supplier 同款
+    # require_permission("change_price")（owner/manager 有，cashier 无 → 403）。
+    _perm: PermissionContext = Depends(require_permission("change_price")),
 ):
     # 归属校验：供应商和 SKU 必须属于当前商户，防止跨租户串写关联。
     supplier = await db.get(Supplier, supplier_id)
@@ -1280,7 +1438,11 @@ async def add_supplier_product(
     try:
         sku_uuid = uuid.UUID(body["sku_id"])
     except (KeyError, ValueError, TypeError) as exc:
-        raise HTTPException(status_code=400, detail="sku_id 缺失或格式错误") from exc
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="sku_id 缺失或格式错误",
+        ) from exc
     sku = await db.get(ProductSKU, sku_uuid)
     if not sku or sku.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="SKU不存在")
@@ -1302,6 +1464,9 @@ async def remove_supplier_product(
     sp_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # QA 2026-10-03 R2：supplier 写端点统一挂权限（N1）。与 create_supplier
+    # 同款 require_permission("change_price")（owner/manager 有，cashier 无 → 403）。
+    _perm: PermissionContext = Depends(require_permission("change_price")),
 ):
     sp = await db.get(SupplierProduct, sp_id)
     if not sp or sp.merchant_id != merchant.id:
@@ -1377,6 +1542,10 @@ async def recalculate_supplier_score(
     supplier_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # QA 2026-10-03 R2：supplier 写端点统一挂权限（N1）。本端点会改写供应商
+    # 评分字段并写审计日志，同属 supplier 写操作。与 create_supplier 同款
+    # require_permission("change_price")（owner/manager 有，cashier 无 → 403）。
+    _perm: PermissionContext = Depends(require_permission("change_price")),
 ):
     """Auto-calculate supplier quality metrics from purchase acceptance history.
 

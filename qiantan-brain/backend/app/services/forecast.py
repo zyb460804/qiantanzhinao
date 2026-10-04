@@ -9,6 +9,7 @@ Model selection strategy:
 This service integrates with advisor.py to provide online predictions.
 """
 
+import asyncio
 import logging
 import uuid
 from datetime import timedelta
@@ -22,6 +23,29 @@ from app.models.inventory import InventoryRecord
 
 
 logger = logging.getLogger(__name__)
+
+
+def _sales_map_from_rows(rows) -> dict[str, float]:
+    """把 (event_time, quantity) 原始行聚合成 CST 业务日 → 销量 map。"""
+    sales_map: dict[str, float] = {}
+    for event_time, quantity in rows:
+        d_str = cst_date_of_utc_naive(event_time).isoformat()
+        sales_map[d_str] = sales_map.get(d_str, 0.0) + abs(float(quantity or 0))
+    return sales_map
+
+
+def _fill_zero_days(days: int, sales_map: dict[str, float]) -> list[dict]:
+    """按 CST 日历把销量 map 补零成连续 days 天的序列（缺失日 = 0）。"""
+    history = []
+    for i in range(days):
+        d_str = (cst_today() - timedelta(days=days - 1 - i)).isoformat()
+        history.append(
+            {
+                "date": d_str,
+                "qty": sales_map.get(d_str, 0.0),
+            }
+        )
+    return history
 
 
 async def _get_daily_sales_history(
@@ -58,34 +82,62 @@ async def _get_daily_sales_history(
         )
     ).all()
 
-    # Build CST-date -> qty map
-    sales_map: dict[str, float] = {}
-    for event_time, quantity in rows:
-        d_str = cst_date_of_utc_naive(event_time).isoformat()
-        sales_map[d_str] = sales_map.get(d_str, 0.0) + abs(float(quantity or 0))
+    return _fill_zero_days(days, _sales_map_from_rows(rows))
 
-    # Fill missing dates with 0
-    history = []
-    for i in range(days):
-        d_str = (cst_today() - timedelta(days=days - 1 - i)).isoformat()
-        history.append(
-            {
-                "date": d_str,
-                "qty": sales_map.get(d_str, 0.0),
-            }
+
+async def get_sales_history_batch(
+    db: AsyncSession,
+    merchant_id: uuid.UUID,
+    targets: list[tuple[int, uuid.UUID | None]],
+    days: int = 90,
+) -> dict[tuple[int, uuid.UUID | None], list[dict]]:
+    """一次查询取回多个 (product_id, sku_id) 目标的逐日销量历史。
+
+    审计 P1-2（advice 查询风暴）：advice 主循环原先逐商品调 predict_demand →
+    _get_daily_sales_history，同一商户 90 天流水被逐商品查 N 遍。这里整商户
+    一条查询拉回、内存按 (product, sku 桶) 分发，过滤条件与归并口径和
+    _get_daily_sales_history 完全一致：
+    - 目标带 sku_id：合并该 SKU 行 + 无 SKU 行（对应 (sku==X)|(sku IS NULL)）；
+    - 目标 sku_id 为 None：只取无 SKU 行；
+    - 排除作废记录，仅 event_type='sale'，CST 业务日聚合，缺失日补零。
+    """
+    start = cst_days_ago_bounds_utc(days)[0]
+    rows = (
+        await db.execute(
+            select(
+                InventoryRecord.product_id,
+                InventoryRecord.sku_id,
+                InventoryRecord.event_time,
+                InventoryRecord.quantity,
+            ).where(
+                InventoryRecord.merchant_id == merchant_id,
+                InventoryRecord.is_voided == False,  # noqa: E712
+                InventoryRecord.event_type == "sale",
+                InventoryRecord.event_time >= start,
+            )
         )
+    ).all()
 
-    return history
+    # 按 (pid, 行自身 sku) 聚合 CST 日销量，分发时再按目标做 NULL 桶归并
+    buckets: dict[tuple[int, uuid.UUID | None], dict[str, float]] = {}
+    for pid, sku, event_time, quantity in rows:
+        d_str = cst_date_of_utc_naive(event_time).isoformat()
+        m = buckets.setdefault((pid, sku), {})
+        m[d_str] = m.get(d_str, 0.0) + abs(float(quantity or 0))
+
+    result: dict[tuple[int, uuid.UUID | None], list[dict]] = {}
+    for target in targets:
+        pid, sku = target
+        merged = dict(buckets.get((pid, sku), {}))
+        if sku is not None:
+            for d_str, qty in buckets.get((pid, None), {}).items():
+                merged[d_str] = merged.get(d_str, 0.0) + qty
+        result[target] = _fill_zero_days(days, merged)
+    return result
 
 
-async def _get_env_factors(db: AsyncSession, merchant_id: uuid.UUID) -> dict:
-    """Get today's environment factors for prediction adjustment."""
-    # EnvironmentRecord.date 是业务日（CST），取业务「今天」而非服务器本地日期
-    today = cst_today()
-    env_query = select(EnvironmentRecord).where(EnvironmentRecord.date == today)
-    env_result = await db.execute(env_query)
-    env = env_result.scalar_one_or_none()
-
+def _env_factors_dict(env, today) -> dict:
+    """把当天 EnvironmentRecord 行映射成预测用环境因子 dict（无行/空值走默认）。"""
     if not env:
         return {
             "temp_high": 25.0,
@@ -100,6 +152,17 @@ async def _get_env_factors(db: AsyncSession, merchant_id: uuid.UUID) -> dict:
         "is_weekend": env.is_weekend if env.is_weekend is not None else today.weekday() >= 5,
         "is_holiday": env.is_holiday if env.is_holiday is not None else False,
     }
+
+
+async def _get_env_factors(db: AsyncSession, merchant_id: uuid.UUID) -> dict:
+    """Get today's environment factors for prediction adjustment."""
+    # EnvironmentRecord.date 是业务日（CST），取业务「今天」而非服务器本地日期
+    today = cst_today()
+    env_query = select(EnvironmentRecord).where(EnvironmentRecord.date == today)
+    env_result = await db.execute(env_query)
+    env = env_result.scalar_one_or_none()
+
+    return _env_factors_dict(env, today)
 
 
 def _rule_based_predict(history: list[dict], env: dict) -> dict:
@@ -325,6 +388,9 @@ async def predict_demand(
     product_id: int,
     sku_id: uuid.UUID | None = None,
     max_days: int = 90,
+    *,
+    env: dict | None = None,
+    history: list[dict] | None = None,
 ) -> dict:
     """Predict tomorrow's demand for a product/SKU.
 
@@ -335,9 +401,17 @@ async def predict_demand(
 
     Returns dict with: predicted_qty, baseline_qty, model, data_days,
                        factors, confidence, lower_bound, upper_bound
+
+    env / history 可由调用方批量预取后注入（审计 P1-2：advice 主循环原先
+    逐商品触发一次环境查询 + 一次历史查询，同一天的环境被查 N 遍）：
+    - env：当天环境因子（全商品共享，_get_env_factors 产出）；
+    - history：该商品逐日销量序列（get_sales_history_batch 产出）。
+    缺省时本函数自查，单独调用行为不变。
     """
-    history = await _get_daily_sales_history(db, merchant_id, product_id, sku_id, max_days)
-    env = await _get_env_factors(db, merchant_id)
+    if history is None:
+        history = await _get_daily_sales_history(db, merchant_id, product_id, sku_id, max_days)
+    if env is None:
+        env = await _get_env_factors(db, merchant_id)
 
     # Count days with actual sales data
     active_days = len([h for h in history if h["qty"] > 0])
@@ -350,7 +424,11 @@ async def predict_demand(
         result = _moving_average_predict(history, env)
     else:
         # Try Prophet first, fall back to moving average
-        prophet_result = _prophet_predict(history, env)
+        # 修复（审计 P1-2）：Prophet 的 fit/predict 是同步 CPU 密集调用，
+        # 原先直接在事件循环上执行，一个 advice 请求（N 个商品）会把整个
+        # 服务卡死到 fit 跑完为止。丢默认线程池执行，与 vision_model_onnx /
+        # asr_iflytek 的既有做法一致；内部异常照旧返回 None 走回退。
+        prophet_result = await asyncio.to_thread(_prophet_predict, history, env)
         result = (
             prophet_result if prophet_result is not None else _moving_average_predict(history, env)
         )

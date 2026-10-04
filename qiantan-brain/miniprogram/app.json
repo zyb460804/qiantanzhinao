@@ -4,26 +4,37 @@
     "pages/voice/voice",
     "pages/inventory/inventory",
     "pages/advisor/advisor",
-    "pages/insight/insight",
     "pages/sandbox/sandbox",
     "pages/dashboard/dashboard",
     "pages/profile/profile",
     "pages/vision/vision",
-    "pages/report/report",
     "pages/purchase/purchase",
     "pages/stocktake/stocktake",
     "pages/pos/pos",
     "pages/calendar/calendar",
     "pages/catalog/catalog",
     "pages/ops/ops",
-    "pages/devices/devices",
     "pages/finance/finance",
     "pages/trace/trace",
-    "pages/doc/doc",
     "pages/supplier/supplier",
-    "pages/staff/staff",
-    "pages/stall-settings/stall-settings",
-    "pages/styleguide/styleguide"
+    "pages/staff/staff"
+  ],
+  "subPackages": [
+    {
+      "root": "pkg-insight",
+      "pages": [
+        "insight/insight",
+        "report/report"
+      ]
+    },
+    {
+      "root": "pkg-settings",
+      "pages": [
+        "devices/devices",
+        "stall-settings/stall-settings",
+        "doc/doc"
+      ]
+    }
   ],
   "window": {
     "navigationBarBackgroundColor": "#FFFFFF",

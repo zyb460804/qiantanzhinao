@@ -24,6 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.security import get_current_merchant
 from app.database import get_db
 from app.models.merchant import Merchant
@@ -187,7 +188,11 @@ async def recognize_product(
     # --- Validate image ---
     content = await image.read()
     if not content:
-        raise HTTPException(status_code=400, detail="图片文件为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="图片文件为空",
+        )
     if len(content) > _MAX_IMAGE_SIZE:
         raise HTTPException(status_code=400, detail="图片大小不能超过10MB")
 
@@ -279,8 +284,9 @@ async def recognize_product(
     # 3b — Strict-production enforcement (P0-3 core deliverable)
     if settings.vision_strict_mode and settings.app_env == "production":
         logger.critical("Vision model unavailable in strict-production mode — returning 503")
-        raise HTTPException(
+        raise BizHTTPException(
             status_code=503,
+            biz_code=ErrorCode.EXTERNAL_DEPENDENCY_FAILED,
             detail=(
                 "视觉识别模型未就绪，生产环境禁止返回空占位结果。"
                 "请检查 VISION_MODEL_PATH 配置并确保模型文件存在。"

@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.security import get_current_merchant
 from app.core.timezone import utc_now
 from app.database import get_db
@@ -25,6 +26,7 @@ from app.models.audit import AuditLog
 from app.models.batch import BatchLifecycle
 from app.models.inventory import InventoryRecord
 from app.models.merchant import Merchant
+from app.routers.staff import require_permission
 from app.schemas.common import AnyResponse
 from app.services.batch import (
     destroy_batch,
@@ -345,6 +347,9 @@ async def record_inspection(
     body: dict,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # X1：质检记录属高危写操作 — 复用 record_waste 权限（owner/manager/stocker），
+    # 此前 cashier 可随意改写任意批次的快检结论。
+    _perm=Depends(require_permission("record_waste")),
 ):
     """Record a quick-test inspection result for a batch."""
     batch = await db.get(BatchLifecycle, batch_id)
@@ -380,6 +385,9 @@ async def lock(
     body: dict = Body(default={}),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # X1：锁定批次会让 POS 立即停售该批次 — batch_lock 为 owner 独有权限，
+    # 此前 cashier 可锁批次导致摊位无法售卖。
+    _perm=Depends(require_permission("batch_lock")),
 ):
     """Lock a batch — POS will immediately stop selling from this batch."""
     try:
@@ -387,7 +395,11 @@ async def lock(
             db, batch_id, merchant.id, reason=body.get("reason", "快检不合格"), locked_by="merchant"
         )
     except ValueError as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=str(e),
+        ) from e
 
     db.add(
         AuditLog(
@@ -415,12 +427,18 @@ async def unlock(
     batch_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # X1：解锁与锁定同权（batch_lock，owner 独有）— 解锁会让不合格批次恢复销售。
+    _perm=Depends(require_permission("batch_lock")),
 ):
     """Unlock a batch (re-inspection passed)."""
     try:
         batch = await unlock_batch(db, batch_id, merchant.id)
     except ValueError as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=str(e),
+        ) from e
     db.add(
         AuditLog(
             merchant_id=merchant.id,
@@ -441,6 +459,8 @@ async def recall(
     body: dict = Body(default={}),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # X1：召回触发存量订单追溯通知 — batch_destroy 为 owner 独有权限。
+    _perm=Depends(require_permission("batch_destroy")),
 ):
     """Recall a locked batch."""
     try:
@@ -448,7 +468,11 @@ async def recall(
             db, batch_id, merchant.id, reason=body.get("reason", "食品安全召回")
         )
     except ValueError as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=str(e),
+        ) from e
     db.add(
         AuditLog(
             merchant_id=merchant.id,
@@ -470,6 +494,8 @@ async def destroy(
     body: dict = Body(default={}),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # X1：销毁不可逆并写报损流水 — batch_destroy 为 owner 独有权限。
+    _perm=Depends(require_permission("batch_destroy")),
 ):
     """Destroy a recalled batch — final disposal with waste record."""
     try:
@@ -477,7 +503,11 @@ async def destroy(
             db, batch_id, merchant.id, reason=body.get("reason", "不合格销毁")
         )
     except ValueError as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=str(e),
+        ) from e
     db.add(
         AuditLog(
             merchant_id=merchant.id,

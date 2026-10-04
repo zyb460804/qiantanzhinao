@@ -11,8 +11,21 @@
  *   原生 canvas 在部分真机上同层渲染失败会浮层错位。
  */
 var app = getApp();
+var skinBehavior = require('../../utils/skin-behavior');
+
+// ── 三 tab 文案（收敛前散落在 loadReport 的 6 个分支里，逐字保持不变）──
+var TAB_RANGE_LABEL = { daily: '今日经营报告', weekly: '近7日经营报告', monthly: '近30日经营报告' };
+var TAB_ERROR_TEXT = {
+  daily: '今日报告加载失败，请下拉重试',
+  weekly: '近7日报告加载失败，请下拉重试',
+  monthly: '近30日报告加载失败，请下拉重试',
+};
+// 趋势降级提示：主报告成功而趋势失败时提示一次（核心指标仍可看）
+var TREND_FALLBACK_NOTICE = '趋势数据加载失败，已显示核心指标';
 
 Page({
+  behaviors: [skinBehavior],
+
   data: {
     activeTab: 'daily',      // daily | weekly | monthly
     loading: true,
@@ -51,7 +64,7 @@ Page({
 
   onLoad: function () {
     this._seenReportDataVersion = app.getReportDataVersion();
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
     this.setData({ refreshTime: this._formatTime(new Date()) });
     this.loadReport('daily');
   },
@@ -147,13 +160,86 @@ Page({
   // ── 数据加载 ─────────────────────────────────────────
 
   /**
-   * @param {string}   tab      - 'daily' | 'weekly' | 'monthly'
-   * @param {function} onSuccess
-   * @param {function} onError
+   * 加载指定 tab 的报告。三个 tab 的请求形状与文案各异，但三态流转相同，
+   * 统一收敛到 _loadTab；这里只负责按 tab 组装 loader。
+   * @param {string}   tab       - 'daily' | 'weekly' | 'monthly'
+   * @param {function} onSuccess - 成功回调（渲染完成后调用；下拉刷新用它收动画）
+   * @param {function} onError   - 失败回调
    */
   loadReport: function (tab, onSuccess, onError) {
     var self = this;
     var tabName = tab || this.data.activeTab || 'daily';
+    // app.request 依赖 app 作为 this，不能脱离对象直接调用。
+    var req = function (options) { return app.request(options); };
+    var label = TAB_RANGE_LABEL[tabName] || TAB_RANGE_LABEL.daily;
+    // 失败结果统一在此组装（三 tab 仅文案与趋势兜底不同）
+    var fail = function (trendData) {
+      return { ok: false, payload: { trendData: trendData, rangeLabel: label, errorText: TAB_ERROR_TEXT[tabName] } };
+    };
+    var loader;
+
+    if (tabName === 'daily') {
+      // 今日报告 + 近7日趋势
+      loader = function () {
+        return Promise.all([
+          req({ url: '/reports/daily' }).catch(function () { return null; }),
+          req({ url: '/reports/trends?days=7' }).catch(function () { return null; }),
+        ]).then(function (results) {
+          var daily = results[0], trends = results[1] || [];
+          if (!daily) return fail(trends);
+          return { ok: true, render: 'daily', notice: results[1] ? '' : TREND_FALLBACK_NOTICE,
+            payload: { dailyData: daily, trendData: trends,
+              rangeLabel: label + ' · ' + (daily.date || ''),
+              refreshTime: self._formatTime(new Date()) } };
+        });
+      };
+    } else if (tabName === 'weekly') {
+      // 周报 + 近7日趋势（周报自带 daily_trends 时优先）
+      loader = function () {
+        return Promise.all([
+          req({ url: '/reports/weekly' }).catch(function () { return null; }),
+          req({ url: '/reports/trends?days=7' }).catch(function () { return null; }),
+        ]).then(function (results) {
+          var weekly = results[0];
+          var trends = weekly && weekly.daily_trends ? weekly.daily_trends : (results[1] || []);
+          if (!weekly) return fail(trends);
+          return { ok: true, render: 'weekly',
+            notice: (weekly.daily_trends || results[1]) ? '' : TREND_FALLBACK_NOTICE,
+            payload: { weeklyData: weekly, trendData: trends,
+              rangeLabel: label + ' · ' + (weekly.period || ''),
+              refreshTime: self._formatTime(new Date()) } };
+        });
+      };
+    } else {
+      // 近30日月报：调用后端 /reports/monthly 端点（趋势只取月报自带）
+      loader = function () {
+        return req({ url: '/reports/monthly' })
+          .catch(function () { return null; })
+          .then(function (monthly) {
+            if (!monthly) return fail([]);
+            var trends = (monthly.daily_trends && monthly.daily_trends.length) ? monthly.daily_trends : [];
+            return { ok: true, render: 'weekly',
+              payload: { weeklyData: monthly, trendData: trends,
+                rangeLabel: label + ' · ' + (monthly.period || ''),
+                refreshTime: self._formatTime(new Date()) } };
+          });
+      };
+    }
+
+    this._loadTab(tabName, loader, onSuccess, onError);
+  },
+
+  /**
+   * 六 tab 三态样板收敛：daily/weekly/monthly × 成功/失败 原本手动重复 6 次，
+   * 统一在此处理 loading→(成功|失败) 流转。
+   * loader 返回 Promise<tabResult>：
+   *   { ok: true,  render: 'daily'|'weekly', payload: {..setData 字段..}, notice?: 'toast 文案' }
+   *   { ok: false, payload: {..错误态 setData 字段（含 errorText）..} }
+   * 对外行为不变：setData 字段名、渲染回调顺序（render → _renderDerived → onSuccess /
+   * _renderDerived → onError）、防竞态（seq + activeTab 双重判定）均与原实现一致。
+   */
+  _loadTab: function (tabName, loader, onSuccess, onError) {
+    var self = this;
     this._reportRequestSeq = (this._reportRequestSeq || 0) + 1;
     var requestSeq = this._reportRequestSeq;
     var isStale = function () { return requestSeq !== self._reportRequestSeq || self.data.activeTab !== tabName; };
@@ -161,117 +247,18 @@ Page({
     // 合并 activeTab + loading 为一次 setData
     this.setData({ activeTab: tabName, loading: true, hasData: false, errorText: '' });
 
-    // app.request 依赖 app 作为 this，不能脱离对象直接调用。
-    var req = function (options) { return app.request(options); };
-
-    if (tabName === 'daily') {
-      // 今日报告 + 近7日趋势
-      Promise.all([
-        req({ url: '/reports/daily' }).catch(function () { return null; }),
-        req({ url: '/reports/trends?days=7' }).catch(function () { return null; }),
-      ]).then(function (results) {
-        if (isStale()) return;
-        var daily = results[0];
-        var trends = results[1] || [];
-        if (daily && !results[1]) wx.showToast({ title: '趋势数据加载失败，已显示核心指标', icon: 'none' });
-
-        if (!daily) {
-          self.setData({
-            loading: false,
-            hasData: false,
-            trendData: trends,
-            rangeLabel: '今日经营报告',
-            errorText: '今日报告加载失败，请下拉重试',
-          });
-          self._renderDerived();
-          if (onError) onError();
-          return;
-        }
-
-        self.setData({
-          dailyData: daily,
-          trendData: trends,
-          rangeLabel: '今日经营报告 · ' + (daily.date || ''),
-          refreshTime: self._formatTime(new Date()),
-          loading: false,
-          hasData: true,
-        });
-        self._renderDaily();
-        self._renderDerived();
-        if (onSuccess) onSuccess();
-      });
-    } else if (tabName === 'weekly') {
-      // 周报 + 近7日趋势
-      Promise.all([
-        req({ url: '/reports/weekly' }).catch(function () { return null; }),
-        req({ url: '/reports/trends?days=7' }).catch(function () { return null; }),
-      ]).then(function (results) {
-        if (isStale()) return;
-        var weekly = results[0];
-        var trends = weekly && weekly.daily_trends ? weekly.daily_trends : (results[1] || []);
-        if (weekly && !weekly.daily_trends && !results[1]) wx.showToast({ title: '趋势数据加载失败，已显示核心指标', icon: 'none' });
-
-        if (!weekly) {
-          self.setData({
-            loading: false,
-            hasData: false,
-            trendData: trends,
-            rangeLabel: '近7日经营报告',
-            errorText: '近7日报告加载失败，请下拉重试',
-          });
-          self._renderDerived();
-          if (onError) onError();
-          return;
-        }
-
-        self.setData({
-          weeklyData: weekly,
-          trendData: trends,
-          rangeLabel: '近7日经营报告 · ' + (weekly.period || ''),
-          refreshTime: self._formatTime(new Date()),
-          loading: false,
-          hasData: true,
-        });
-        self._renderWeekly();
-        self._renderDerived();
-        if (onSuccess) onSuccess();
-      });
-    } else {
-      // 近30日月报：调用后端 /reports/monthly 端点
-      req({ url: '/reports/monthly' })
-        .catch(function () { return null; })
-        .then(function (monthly) {
-          if (isStale()) return;
-          if (!monthly) {
-            self.setData({
-              loading: false,
-              hasData: false,
-              trendData: [],
-              rangeLabel: '近30日经营报告',
-              errorText: '近30日报告加载失败，请下拉重试',
-            });
-            self._renderDerived();
-            if (onError) onError();
-            return;
-          }
-
-          var trends = (monthly.daily_trends && monthly.daily_trends.length)
-            ? monthly.daily_trends
-            : [];
-
-          self.setData({
-            weeklyData: monthly,
-            trendData: trends,
-            rangeLabel: '近30日经营报告 · ' + (monthly.period || ''),
-            refreshTime: self._formatTime(new Date()),
-            loading: false,
-            hasData: true,
-          });
-          self._renderWeekly();
-          self._renderDerived();
-          if (onSuccess) onSuccess();
-        });
-    }
+    loader().then(function (res) {
+      if (isStale()) return;
+      var ok = !!(res && res.ok);
+      // 趋势降级提示：仅核心数据成功而趋势失败时提示一次（与原各 tab 内联逻辑一致）
+      if (ok && res.notice) wx.showToast({ title: res.notice, icon: 'none' });
+      self.setData(Object.assign({ loading: false, hasData: ok }, (res && res.payload) || {}));
+      if (ok && res.render === 'daily') self._renderDaily();
+      else if (ok && res.render === 'weekly') self._renderWeekly();
+      self._renderDerived();
+      if (ok) { if (onSuccess) onSuccess(); }
+      else if (onError) onError();
+    });
   },
 
   // ── 渲染派生数据 (图表、通用派生) ─────────────────────

@@ -29,6 +29,7 @@ from app.models.environment import EnvironmentRecord
 from app.models.expense import Expense as ExpenseRecord
 from app.models.expense import Invoice as ExpenseInvoice
 from app.models.feedback import MerchantFeedback
+from app.models.helper_share import HelperShare
 from app.models.idempotency import IdempotencyRecord
 from app.models.inventory import CurrentInventory, InventoryRecord
 from app.models.market import (
@@ -39,6 +40,7 @@ from app.models.market import (
 )
 from app.models.media import MediaFile
 from app.models.merchant import Merchant
+from app.models.merchant_binding import BindingInvite, MerchantBinding
 from app.models.payment import (
     ChannelBillEntry,
     ChannelBillImport,
@@ -50,6 +52,7 @@ from app.models.pos import DailySettlement, Payment, Reconciliation, SaleOrder, 
 from app.models.preference import MerchantPreference
 from app.models.product import ProductCategory
 from app.models.purchase import PurchaseItem, PurchaseList
+from app.models.push import NotificationLog, PushConsent
 from app.models.recommendation import Recommendation
 from app.models.saas import (
     ApiKey,
@@ -68,6 +71,11 @@ from app.models.voice import VoiceLog
 
 __all__ = [
     "Merchant",
+    "MerchantBinding",
+    "BindingInvite",
+    "HelperShare",
+    "PushConsent",
+    "NotificationLog",
     "ProductCategory",
     "InventoryRecord",
     "CurrentInventory",

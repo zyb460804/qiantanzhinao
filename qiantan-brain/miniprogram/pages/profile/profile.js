@@ -1,6 +1,6 @@
 /**
  * 「我的」页面 v3.2 — 经营快照 + 快捷操作 + 设备同步 + 工具直达/折叠 + 设置入口 + 帮助
- * 摊位设置已拆为独立页面 /pages/stall-settings/stall-settings
+ * 摊位设置已拆为独立页面 /pkg-settings/stall-settings/stall-settings（低频页分包 pkg-settings）
  * v3.2 工具区收敛：17 职能宫格 → 常用 6 直达 + 更多工具折叠；租户入口移除；
  * v3.2.1 员工管理保留在「更多工具」折叠组（顶栏切换只管切身份，增删员工/配权限仍需入口）
  */
@@ -8,6 +8,7 @@ var app = getApp();
 var Theme = require('../../utils/theme');
 var Permissions = require('../../utils/permissions');
 var TimeFormat = require('../../utils/time-format'); // QA2-15 同类：UTC ISO 时间解析/格式化
+var push = require('../../utils/push'); // 经营提醒开关（PRD R5）→ /push/settings、/push/status
 
 Page({
   data: {
@@ -47,7 +48,8 @@ Page({
     ],
     // v3.3 入口去重：经营镜像(快捷操作)/数据导出(财务tab)/临期清货(库存页场景入口)/设备管理(设备与同步区) 均已有更顺的入口
     moreTools: [
-      { page: 'report', name: '经营报告', glyph: '报', tone: 'blue' },
+      // report 已移入 pkg-insight 分包，goDeep 优先取 url 跳转；page 名保留供 Permissions.can 过滤
+      { page: 'report', url: '/pkg-insight/report/report', name: '经营报告', glyph: '报', tone: 'blue' },
       { page: 'sandbox', name: '决策沙盘', glyph: '算', tone: 'corn' },
       { page: 'calendar', name: '经营日历', glyph: '历', tone: 'blue' },
       { page: 'vision', name: '拍照识货', glyph: '识', tone: 'blue' },
@@ -57,12 +59,15 @@ Page({
     ],
     moreOpen: false,
 
-    // ⑤ 摊位设置入口（详情页：/pages/stall-settings/stall-settings）
+    // ⑤ 摊位设置入口（详情页：/pkg-settings/stall-settings/stall-settings）
     merchantName: '',
     stallSummary: '',
 
     // ⑦ 关于
     appVersion: '1.0.0',
+
+    // 经营提醒开关（PRD R5）：默认开启，进页后从 GET /push/status 校正（失败保持默认开）
+    pushEnabled: true,
   },
 
   onShow: function () {
@@ -74,6 +79,7 @@ Page({
     this.loadSnapshot();
     this.loadDevices();
     this.refreshPurchasePending();
+    this._loadPushSetting();
   },
 
   // ── 员工身份切换（权限体系）──────────────────────────────
@@ -365,6 +371,30 @@ Page({
     this.setData({ stallSummary: [city, dialect, hours].filter(Boolean).join(' · ') });
   },
 
+  // ── 经营提醒开关（PRD R5）─────────────────────────────
+  /** 进页从 GET /push/status 读开关状态（失败默认开，静默不打扰） */
+  _loadPushSetting: function () {
+    var self = this;
+    push.fetchStatus().then(function (st) {
+      self.setData({ pushEnabled: st.enabled });
+    });
+  },
+
+  /**
+   * 开关切换 → PUT /push/settings {enabled}。
+   * 关闭后：后端不再推送，utils/push.requestPushConsent 的 status.enabled
+   * 前置也会拦住后续授权弹窗；首页日报卡片不依赖授权，不受影响（PRD R5 验收）。
+   * 接口失败静默容错：UI 回滚为后端真实值，不弹错、不阻塞页面。
+   */
+  onPushToggle: function (e) {
+    var self = this;
+    var enabled = !!(e && e.detail && e.detail.value);
+    this.setData({ pushEnabled: enabled });
+    push.setEnabled(enabled).catch(function () {
+      self.setData({ pushEnabled: !enabled });
+    });
+  },
+
   /** 退出登录 — 调用后端 logout 吊销 token + 清理本地状态 */
   logout: function () {
     wx.showModal({
@@ -408,9 +438,9 @@ Page({
     wx.navigateTo({ url: '/pages/' + page + '/' + page });
   },
 
-  goDevices: function () { wx.navigateTo({ url: '/pages/devices/devices' }); },
+  goDevices: function () { wx.navigateTo({ url: '/pkg-settings/devices/devices' }); },
   goDashboard: function () { wx.navigateTo({ url: '/pages/dashboard/dashboard' }); },
-  goStallSettings: function () { wx.navigateTo({ url: '/pages/stall-settings/stall-settings' }); },
+  goStallSettings: function () { wx.navigateTo({ url: '/pkg-settings/stall-settings/stall-settings' }); },
 
   // ── ⑥ 帮助与反馈 ─────────────────────────────
   showFeedback: function () {
@@ -429,8 +459,8 @@ Page({
     });
   },
 
-  showGuide: function () { wx.navigateTo({ url: '/pages/doc/doc?type=guide' }); },
-  showFAQ: function () { wx.navigateTo({ url: '/pages/doc/doc?type=faq' }); },
+  showGuide: function () { wx.navigateTo({ url: '/pkg-settings/doc/doc?type=guide' }); },
+  showFAQ: function () { wx.navigateTo({ url: '/pkg-settings/doc/doc?type=faq' }); },
   contactService: function () {
     var phone = (app.globalData && app.globalData.servicePhone) || '';
     if (!phone) {
@@ -454,6 +484,6 @@ Page({
       },
     });
   },
-  showPrivacy: function () { wx.navigateTo({ url: '/pages/doc/doc?type=privacy' }); },
-  showTerms: function () { wx.navigateTo({ url: '/pages/doc/doc?type=terms' }); },
+  showPrivacy: function () { wx.navigateTo({ url: '/pkg-settings/doc/doc?type=privacy' }); },
+  showTerms: function () { wx.navigateTo({ url: '/pkg-settings/doc/doc?type=terms' }); },
 });

@@ -3,6 +3,7 @@
  * 三个接口并行请求；单接口失败不影响其他区块。
  */
 var app = getApp();
+var skinBehavior = require('../../utils/skin-behavior');
 
 var ANOMALY_TYPE_LABELS = {
   zero_sales: '连续零销',
@@ -130,6 +131,8 @@ function normalizeNewsvendor(data) {
 }
 
 Page({
+  behaviors: [skinBehavior],
+
   data: {
     skinClass: '',
     loading: true,
@@ -143,7 +146,7 @@ Page({
   },
 
   onLoad: function () {
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
     this._loadAll();
   },
 

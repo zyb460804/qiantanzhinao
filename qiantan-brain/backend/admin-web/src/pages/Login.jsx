@@ -7,21 +7,35 @@ import { useAuth } from '../context/AuthContext'
 export default function Login() {
   const navigate = useNavigate()
   const { login } = useAuth()
+  const [form] = Form.useForm()
   const [loading, setLoading] = React.useState(false)
+  // 同步防重入标记：loading 态要等 React 提交后才会禁用按钮，快速连点或输入框内
+  // 回车（form submit 不经过按钮 disabled）仍会触发 onFinish；用 ref 在事件循环内
+  // 同步拦截，保证登录请求全程只发一个。
+  const submittingRef = React.useRef(false)
 
   const onFinish = async (values) => {
+    if (submittingRef.current) return
+    submittingRef.current = true
     setLoading(true)
     try {
       await login(values.email, values.password)
-      message.success('登录成功')
+      message.success({ content: '登录成功', key: 'login-success' })
       navigate('/dashboard')
     } catch (err) {
       const detail = err.response?.data?.detail || err.message || '登录失败'
-      message.error(typeof detail === 'string' ? detail : '登录失败')
+      // 带 key 弹出（与 api/client.js 的 'auth-expired' 同一约定）：
+      // 同类错误短时间内只更新同一条 toast，不会叠加多条。
+      message.error({ content: typeof detail === 'string' ? detail : '登录失败', key: 'login-error' })
     } finally {
+      submittingRef.current = false
       setLoading(false)
     }
   }
+
+  // 校验跟随输入即时重算（antd 默认 onChange 触发）：
+  // validateFirst 保证同一字段同一时刻只显示一条（按序短路）错误，
+  // 因此输入合法后旧错误自然消失；提交时全量重算，空值只报 required 一条。
 
   return (
     <div
@@ -92,9 +106,16 @@ export default function Login() {
           </Typography.Text>
         </div>
 
-        <Form name="login" onFinish={onFinish} autoComplete="off" size="large">
+        <Form
+          name="login"
+          form={form}
+          onFinish={onFinish}
+          autoComplete="off"
+          size="large"
+        >
           <Form.Item
             name="email"
+            validateFirst
             rules={[
               { required: true, message: '请输入邮箱' },
               { type: 'email', message: '邮箱格式不正确' },
@@ -103,7 +124,10 @@ export default function Login() {
             <Input prefix={<MailOutlined style={{ color: '#bfbfbf' }} />} placeholder="管理员邮箱" />
           </Form.Item>
 
-          <Form.Item name="password" rules={[{ required: true, message: '请输入密码' }]}>
+          <Form.Item
+            name="password"
+            rules={[{ required: true, message: '请输入密码' }]}
+          >
             <Input.Password prefix={<LockOutlined style={{ color: '#bfbfbf' }} />} placeholder="密码" />
           </Form.Item>
 

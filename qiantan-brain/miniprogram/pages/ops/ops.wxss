@@ -8,13 +8,14 @@
 .cat-item:last-child { border-bottom:none; }
 .cat-main { flex:1; min-width:0; }
 .cat-name { display:block; color:var(--ink); font-size:27rpx; font-weight:750; }
-.cat-meta { display:block; margin-top:4rpx; color:var(--muted); font-size:20rpx; }
+.cat-meta { display:block; margin-top:4rpx; color:var(--muted); font-size:22rpx; }
 .cat-amount { font-family:var(--font-num); font-size:25rpx; font-weight:800; flex:0 0 auto; }
 .cat-amount.warn { color:var(--tomato); }
 .cat-balance { font-size:23rpx; font-weight:700; flex:0 0 auto; }
 .cat-balance.warn { color:var(--tomato); }
 .cat-actions { display:flex; gap:8rpx; flex:0 0 auto; }
-.act-btn { padding:6rpx 14rpx; color:var(--green-800); background:var(--green-50); border-radius:99rpx; font-size:20rpx; }
+/* P2-1/P2-2：字号 20→22（中老年可读）+ min-height 64rpx 触控热区 */
+.act-btn { display:inline-flex; align-items:center; justify-content:center; min-height:64rpx; box-sizing:border-box; padding:6rpx 14rpx; color:var(--green-800); background:var(--green-50); border-radius:99rpx; font-size:22rpx; }
 .act-btn:active { opacity:.7; }
 
 /* 报损表单 */
@@ -32,7 +33,7 @@
 .prod-pick-item:active { background:var(--green-50); }
 
 .reason-grid { display:flex; flex-wrap:wrap; gap:10rpx; margin-bottom:14rpx; }
-.reason-chip { padding:10rpx 18rpx; color:var(--muted); background:var(--paper); border:2rpx solid var(--line); border-radius:14rpx; font-size:21rpx; }
+.reason-chip { padding:10rpx 18rpx; color:var(--muted); background:var(--paper); border:2rpx solid var(--line); border-radius:14rpx; font-size:22rpx; }
 .reason-chip.active { color:#fff; background:var(--green-700); border-color:var(--green-700); }
 
 /* 临期 */
@@ -43,7 +44,8 @@
 .clear-card { padding:22rpx; background:var(--paper); border-radius:20rpx; box-shadow:var(--shadow-sm); }
 .clear-head { display:flex; justify-content:space-between; align-items:center; }
 .clear-name { color:var(--ink); font-size:27rpx; font-weight:750; }
-.risk-tag { padding:4rpx 14rpx; border-radius:99rpx; font-size:19rpx; font-weight:700; }
+/* P2-1：19→22rpx（风险标签虽是 tag 形态，但中老年可读优先） */
+.risk-tag { padding:4rpx 14rpx; border-radius:99rpx; font-size:22rpx; font-weight:700; }
 .risk-tag.high { color:#fff; background:var(--tomato); }
 .risk-tag.medium { color:var(--corn-ink); background:var(--corn-soft); }
 .risk-tag.low { color:var(--green-700); background:var(--green-100); }
@@ -56,12 +58,12 @@
 .stmt-stat { flex:1; text-align:center; }
 .stmt-num { display:block; color:var(--ink); font-size:30rpx; font-weight:850; }
 .stmt-num.warn { color:var(--tomato); }
-.stmt-label { display:block; margin-top:4rpx; color:var(--muted); font-size:19rpx; }
+.stmt-label { display:block; margin-top:4rpx; color:var(--muted); font-size:22rpx; }
 .statement-list { max-height:420rpx; overflow-y:auto; }
 .stmt-item { display:flex; justify-content:space-between; align-items:flex-start; padding:16rpx 0; border-bottom:1rpx solid var(--line); }
 .stmt-left { flex:1; min-width:0; }
 .stmt-dir { display:block; color:var(--ink); font-size:24rpx; font-weight:700; }
-.stmt-note { display:block; margin-top:4rpx; color:var(--muted); font-size:19rpx; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.stmt-note { display:block; margin-top:4rpx; color:var(--muted); font-size:22rpx; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .stmt-amount { color:var(--ink); font-family:var(--font-num); font-size:24rpx; font-weight:800; flex:0 0 auto; }
 .stmt-amount.ok { color:var(--green-700); }
 
@@ -94,3 +96,15 @@
 .hours-row { padding: 5rpx; background: var(--paper-2); border-radius: 16rpx; }
 .hours-chip { flex: 1; padding: 12rpx 8rpx; text-align: center; background: transparent; border: 0; }
 .hours-chip.active { color: var(--green-800); background: var(--paper); box-shadow: var(--shadow-sm); }
+
+/* ── T1 欠款催收：逾期徽章 + 催一催转发按钮 ──
+   客户行改两段布局（主行 + 右对齐操作行），三个动作按钮不再挤压客户名 */
+.cust-item { flex-wrap: wrap; }
+.cust-actions { width: 100%; display: flex; justify-content: flex-end; gap: 10rpx; margin-top: 6rpx; }
+.cat-name-row { display: flex; align-items: center; gap: 10rpx; min-width: 0; }
+/* 徽章允许 20rpx（触控热区由行高保证） */
+.overdue-badge { flex: 0 0 auto; padding: 3rpx 12rpx; color: #fff; background: var(--tomato); border-radius: 99rpx; font-size: 20rpx; font-weight: 750; line-height: 1.5; }
+/* open-type=share 必须用原生 button：去默认边框，min-height 64rpx 触控热区 */
+.remind-btn { min-height: 64rpx; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; margin: 0; padding: 6rpx 20rpx; color: #fff; background: var(--green-700); border: 0; border-radius: 99rpx; font-size: 22rpx; font-weight: 700; line-height: 1.4; }
+.remind-btn::after { border: 0; }
+.remind-btn:active { opacity: .7; }

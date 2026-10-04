@@ -5,6 +5,7 @@
  *    - 无 traceCode（导航进入）→ 摊主批次管理视图
  */
 var app = getApp();
+var skinBehavior = require('../../utils/skin-behavior');
 
 var STATUS_LABELS = {
   sellable: '可售', near_expiry: '临期', locked: '已锁定',
@@ -18,6 +19,8 @@ var STATUS_COLORS = {
 };
 
 Page({
+  behaviors: [skinBehavior],
+
   stopMaskTap: function () {},
 
   data: {
@@ -35,7 +38,7 @@ Page({
   },
 
   onLoad: function (options) {
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
     var code = options.code || options.scene || '';
     if (!code && options.q) {
       var params = this._parseQuery(options.q);
@@ -50,7 +53,7 @@ Page({
   },
 
   onShow: function () {
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
     if (this.data.mode === 'owner' && this.data.batches.length === 0) {
       this.loadBatches();
       this.loadChecklist();

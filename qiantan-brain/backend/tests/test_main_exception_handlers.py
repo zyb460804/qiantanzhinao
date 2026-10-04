@@ -1,9 +1,15 @@
-"""main.py 全局异常处理器回归：500 可观测性 + 422 中文摘要。
+"""main.py 全局异常处理器回归：500 可观测性 + 422 中文摘要 + 统一错误信封。
 
 此前未注册 Exception handler，500 时 uvicorn 日志抓不到任何 traceback，
 线上问题无法定位；本文件锁定：
 1. 未处理异常 → 500 统一文案 + logger.exception 完整堆栈（带 request_id）。
 2. pydantic 422 → 中文摘要（missing → 缺少字段X），状态码保持 422。
+3. 统一错误信封（架构审计 P1-4）：所有错误响应
+   ``{"code": <业务码>, "message": <detail 字符串>, "detail": <detail 原样>}``——
+   code 按 app/core/error_codes.py 分段映射（404→40400、409→40900、422→42200、
+   500→50000）；**detail 字段必须原样保留**（小程序 catch 读
+   ``err.body.detail || err.body.message``，加法不改写）。
+4. HTTPException 的 headers（如 401 的 WWW-Authenticate）原样透传。
 """
 
 from __future__ import annotations
@@ -11,7 +17,7 @@ from __future__ import annotations
 import logging
 
 import pytest
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from httpx import ASGITransport, AsyncClient
 
 from app.main import app
@@ -35,14 +41,15 @@ async def test_unhandled_exception_returns_500_with_unified_detail_and_logs_trac
             # 只取 ServerErrorMiddleware 已发送的 500 响应（对齐 uvicorn 行为）。
             transport = ASGITransport(app=app, raise_app_exceptions=False)
             async with AsyncClient(transport=transport, base_url="http://test") as ac:
-                resp = await ac.get(
-                    "/api/v1/__boom__", headers={"X-Request-ID": "req-boom-001"}
-                )
+                resp = await ac.get("/api/v1/__boom__", headers={"X-Request-ID": "req-boom-001"})
     finally:
         del app.router.routes[routes_before:]
 
     assert resp.status_code == 500
     assert resp.json()["detail"] == "服务器开小差了，请稍后再试"
+    # P1-4 信封加法：code/message 就位，detail 原样保留
+    assert resp.json()["code"] == 50000
+    assert resp.json()["message"] == "服务器开小差了，请稍后再试"
 
     error_records = [
         r
@@ -64,6 +71,9 @@ async def test_validation_error_missing_field_returns_chinese_summary(client):
     resp = await client.post("/api/v1/feedback", json={})
     assert resp.status_code == 422
     assert resp.json()["detail"] == "缺少字段content"
+    # P1-4 信封加法：code=42200、message 与 detail 一致
+    assert resp.json()["code"] == 42200
+    assert resp.json()["message"] == "缺少字段content"
 
 
 @pytest.mark.asyncio
@@ -85,6 +95,9 @@ async def test_validation_error_value_error_keeps_original_msg(client):
     # 摘要是面向用户的字符串，不再是 pydantic 错误数组
     assert isinstance(detail, str)
     assert "客户" in detail or "customer" in detail.lower()
+    # P1-4 信封加法
+    assert resp.json()["code"] == 42200
+    assert resp.json()["message"] == detail
 
 
 @pytest.mark.asyncio
@@ -100,3 +113,85 @@ async def test_validation_error_bad_date_returns_chinese_format_hint(client):
     assert isinstance(detail, str)
     assert detail.startswith("date格式不正确")
     assert "Input should be" not in detail
+    # P1-4 信封加法
+    assert resp.json()["code"] == 42200
+    assert resp.json()["message"] == detail
+
+
+@pytest.mark.asyncio
+async def test_http_exception_404_real_endpoint_returns_envelope(client):
+    """不存在的 voice_log_id（voice.py raise HTTPException(404)）→ 统一信封。
+
+    覆盖路由内 ``raise fastapi.HTTPException`` 路径：
+    code=40400、message=detail、detail 原样保留（小程序兼容铁律）。
+    """
+    resp = await client.post(
+        "/api/v1/voice/correct",
+        json={
+            "voice_log_id": "12345678-1234-1234-1234-123456789012",
+            "corrections": {},
+        },
+    )
+    assert resp.status_code == 404
+    body = resp.json()
+    assert body["detail"] == "Voice log not found"
+    assert body["code"] == 40400
+    assert body["message"] == "Voice log not found"
+
+
+@pytest.mark.asyncio
+async def test_route_not_found_404_starlette_internal_returns_envelope(client):
+    """未匹配路由（Starlette 内部 404，非 fastapi.HTTPException）→ 同样落信封。
+
+    验证处理器同时注册在 starlette.exceptions.HTTPException key 上，
+    框架内部 raise（路由未匹配/方法不允许）也走统一信封。
+    """
+    resp = await client.get("/api/v1/__no_such_route__")
+    assert resp.status_code == 404
+    body = resp.json()
+    assert body["detail"] == "Not Found"
+    assert body["code"] == 40400
+    assert body["message"] == "Not Found"
+
+
+@pytest.mark.asyncio
+async def test_http_exception_409_returns_envelope(client):
+    """409 状态冲突（日结锁定类，voice.py/pos.py raise HTTPException(409)）→ 信封。
+
+    临时挂载路由直接 raise，锁定处理器行为：code=40900、detail 原样。
+    """
+    conflict = APIRouter()
+
+    @conflict.post("/api/v1/__conflict__")
+    async def _conflict():
+        raise HTTPException(status_code=409, detail="日结已锁定，不能撤销或修改")
+
+    routes_before = len(app.router.routes)
+    app.include_router(conflict)
+    try:
+        resp = await client.post("/api/v1/__conflict__")
+    finally:
+        del app.router.routes[routes_before:]
+
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["detail"] == "日结已锁定，不能撤销或修改"
+    assert body["code"] == 40900
+    assert body["message"] == "日结已锁定，不能撤销或修改"
+
+
+@pytest.mark.asyncio
+async def test_http_exception_401_keeps_headers_and_envelope(auth_client):
+    """401 未认证 → 信封 code=40100，且 WWW-Authenticate 头原样透传。
+
+    security.get_current_merchant 的 401 携带 headers={"WWW-Authenticate":
+    "Bearer"}，统一信封处理器必须保留（exc.headers 转发），否则破坏
+    OAuth2 客户端的认证协商。
+    """
+    resp = await auth_client.get("/api/v1/voice/logs")
+    assert resp.status_code == 401
+    body = resp.json()
+    assert body["detail"] == "未认证"
+    assert body["code"] == 40100
+    assert body["message"] == "未认证"
+    assert resp.headers.get("WWW-Authenticate") == "Bearer"

@@ -154,8 +154,8 @@ _SPLIT_EVENT_RE = re.compile(
 _SPLIT_AGGREGATE_PREFIXES = ("一共", "总共", "总计", "合计", "加起来", "共")
 
 # Credit / debt keywords
-CREDIT_KEYWORDS = ["记账", "赊账", "欠账", "月结", "先记着", "先记", "挂账", "赊着"]
-REPAY_KEYWORDS = ["结了", "结款", "付款", "还钱", "还款", "回款", "付清", "还清", "给了"]
+CREDIT_KEYWORDS = ["记账", "赊账", "欠账", "月结", "先记着", "先记", "挂账", "赊着", "赊了"]
+REPAY_KEYWORDS = ["结了", "结款", "付款", "还钱", "还款", "回款", "付清", "还清", "给了", "还了"]
 
 # Number-to-word mapping for spoken Chinese numbers
 CN_NUM_MAP = {
@@ -222,9 +222,12 @@ _SEGMENT_SPLIT_RE = re.compile(r"然后|又|再|[，,；;]")
 # Party (customer/supplier) name extraction patterns
 _PARTY_PATTERNS = [
     re.compile(r"([一-龥]{2,6})(?:店|饭店|食堂|公司|单位|家)\s*拿[了了]"),
-    re.compile(r"给([一-龥]{1,6})(?:结了|结款|付款|还钱|还款|回款|给了)"),
+    re.compile(r"给([一-龥]{1,6})(?:结了|结款|付款|还钱|还款|还了|给了)"),
     re.compile(r"([一-龥]{1,6})(?:欠|赊|记账|挂账)"),
     re.compile(r"(?:从|跟|向)([一-龥]{1,6})(?:进|买|采购|拉|批)"),
+    # 主语在前的回款话术：「老王还了50块」「张姐还款200」。
+    # 放最后：先让「给老王还款」这类介词结构走前面的模式。
+    re.compile(r"([一-龥]{1,6})(?:还了|还钱|还款|还清)"),
 ]
 
 
@@ -404,9 +407,10 @@ def _normalize_money(text: str) -> str:
     text = re.sub(rf"({_NUM_TOKEN})\s*块钱", _kuai_qian, text)
 
     # R5b: X块（句读边界或后随买/卖/进等动词时才视作金额；「赚」也算——
-    # 「卖了100块赚了20」的 100 是销售额，20 是毛利）
+    # 「卖了100块赚了20」的 100 是销售额，20 是毛利。「的」入集是赊账话术
+    # 需要：「老王赊了20块的肉」的 20 是金额，不是数量（块不是数量单位））
     text = re.sub(
-        rf"({_NUM_TOKEN})\s*块(?=\s*(?:[，,。;；！!？?、]|$|[买卖进了收又再来还给花赚]))",
+        rf"({_NUM_TOKEN})\s*块(?=\s*(?:[，,。;；！!？?、]|$|[买卖进了收又再来还给花赚的]))",
         _kuai_qian,
         text,
     )
@@ -828,6 +832,75 @@ def _parse_single(text_in: str, product_names: list[str]) -> dict | None:
         if user_word:
             raw_product = user_word
 
+    # 赊账（credit/charge 方向）：赊账关键词命中（赊/欠/记账/挂账/月结…）且
+    # 非回款 → 一律判 credit，无论是否抽到商品/数量。QA 2026-10-03：此前仅
+    # 「unknown 且无数量」才走 credit，「赵老板赊了3斤白菜，15块」因
+    # quantity=3 落进 unknown→purchase 兜底，赊销被记成进货、应收丢失
+    # （「张三赊账拿走2斤白菜」同理）。credit 不碰库存（2026-10-01 设计即
+    # 如此）：商品/数量仅作描述保留，confirm 走 _confirm_credit_event 直写
+    # 欠款本（CustomerReceivable）；带商品但无金额时缺 amount 走既有缺字段
+    # 路径。
+    if is_credit and not is_repay:
+        credit_missing: list[str] = []
+        if party_name is None:
+            credit_missing.append("party")
+        if total_amount is None:
+            credit_missing.append("amount")
+        hint_m = _TIME_HINT_RE.search(original)
+        return {
+            "event_type": "credit",
+            "product": product,
+            "product_word": product or raw_product,
+            "quantity": quantity,
+            "unit": unit,
+            "unit_cost": None,
+            "unit_price": None,
+            "total_cost": None,
+            "total_revenue": None,
+            "total_amount": total_amount,
+            "time_hint": hint_m.group(0) if hint_m else None,
+            "expense_category": None,
+            "party_name": party_name,
+            "is_credit": True,
+            "is_repay": False,
+            "confidence": round(max(0.0, 1.0 - 0.1 * len(credit_missing)), 2),
+            "missing_fields": credit_missing,
+            "warning": None,
+        }
+
+    # 回款（credit/repay 方向）：无交易动词、无数量的纯回款话术整句就是一条
+    # 往来账流水（「老王还了20块」「给老王还了50块」「张姐还款200」）。此前
+    # 这类话术兜底成 purchase 留一张误记进货卡。credit 不碰库存：商品/数量/
+    # 单价全部置空，confirm 直写欠款本（CustomerReceivable）。带数量的回款
+    # 仍是货物事件，走原路径挂 is_repay 标记。
+    if event_type == "unknown" and is_repay and quantity is None:
+        repay_missing: list[str] = []
+        if party_name is None:
+            repay_missing.append("party")
+        if total_amount is None:
+            repay_missing.append("amount")
+        hint_m = _TIME_HINT_RE.search(original)
+        return {
+            "event_type": "credit",
+            "product": None,
+            "product_word": product or raw_product,
+            "quantity": None,
+            "unit": None,
+            "unit_cost": None,
+            "unit_price": None,
+            "total_cost": None,
+            "total_revenue": None,
+            "total_amount": total_amount,
+            "time_hint": hint_m.group(0) if hint_m else None,
+            "expense_category": None,
+            "party_name": party_name,
+            "is_credit": is_credit,
+            "is_repay": is_repay,
+            "confidence": round(max(0.0, 1.0 - 0.1 * len(repay_missing)), 2),
+            "missing_fields": repay_missing,
+            "warning": None,
+        }
+
     # 无标签单价按事件类型落槽；带标签（进价/卖价）各归各，互不覆盖
     if unit_cost is None and unit_price is None and neutral_price is not None:
         if event_type == "purchase":
@@ -935,6 +1008,10 @@ def _segment_kind(seg: str) -> str:
     residual = _PRICE_LABEL_RE.sub("", _LABELED_AMOUNT_RE.sub("", _UNIT_PRICE_RE.sub("", norm)))
     if _EXPLICIT_EVENT_RE.search(residual):
         return "event"
+    # 赊账/回款纯记账分句自带完整语义（对手方+金额），另起一笔；
+    # 否则「卖了白菜10块，老王还了5块」的 5 元会被并进销售污染总额。
+    if _detect_credit(residual) or _detect_repay(residual):
+        return "event"
     # 剥掉价格短语后既无动词也无数量 → 纯报价（「卖鸡蛋5块钱一斤」），并入相邻那笔
     if residual != norm and not _QTY_RE.search(residual):
         return "price"
@@ -1036,8 +1113,8 @@ def _inherit_product(events: list[dict]) -> list[dict]:
     """同一句话内后笔省略商品时继承前笔（「买了西瓜20斤…卖了15斤」仍是西瓜）。"""
     last: tuple[str, str | None] | None = None
     for event in events:
-        if event["event_type"] == "expense":
-            continue  # 费用与商品无关：不继承前笔商品，也不作为延续锚点
+        if event["event_type"] in ("expense", "credit"):
+            continue  # 费用/赊账与商品无关：不继承前笔商品，也不作为延续锚点
         if event["product"]:
             last = (event["product"], event["product_word"])
         elif last is not None and not event["product_word"]:

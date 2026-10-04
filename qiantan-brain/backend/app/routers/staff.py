@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.rate_limiter import (
     check_rate_limit,
     clear_attempts,
@@ -109,7 +110,11 @@ async def _resolve_operator_role(
             else:
                 # 修复（F1）：token 携带 staff_id 但员工已停用/不存在/不属于此商户 → 拒绝。
                 # 原实现仅不进入 if 分支，role 仍保持 token 中的角色，权限残留。
-                raise HTTPException(status_code=403, detail="员工账号已停用或不存在")
+                raise BizHTTPException(
+                    status_code=403,
+                    biz_code=ErrorCode.PERMISSION_DENIED,
+                    detail="员工账号已停用或不存在",
+                )
         except (ValueError, TypeError):
             pass
 
@@ -156,8 +161,9 @@ def require_permission(permission: str):
         if role in ("tenant_admin", "platform_admin") and permission == "manage_staff":
             perms = {permission}
         if permission not in perms:
-            raise HTTPException(
+            raise BizHTTPException(
                 status_code=403,
+                biz_code=ErrorCode.PERMISSION_DENIED,
                 detail=f"角色 {role} 无权限执行 {permission}",
             )
         return PermissionContext(
@@ -213,7 +219,11 @@ async def staff_login(
     staff_id = body.get("staff_id")
     pin_code = body.get("pin_code")
     if not staff_id or not pin_code:
-        raise HTTPException(status_code=400, detail="需要 staff_id 和 pin_code")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="需要 staff_id 和 pin_code",
+        )
     try:
         sid = uuid.UUID(str(staff_id))
     except (ValueError, TypeError) as err:
@@ -228,13 +238,21 @@ async def staff_login(
     await check_rate_limit(request, rl_key)
     if not staff.is_active:
         await record_failed_attempt(request, rl_key)
-        raise HTTPException(status_code=403, detail="员工已停用")
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail="员工已停用",
+        )
     # 应用层断言（V3-H1）：owner 只能由商户本人（merchants）承载，员工表
     # 不允许 owner 行 —— create/update 已禁、迁移 n6d7e8f9a0b1 清理存量、
     # seed 不再生成。此处兜底：未来任何写入路径复活 role='owner' 员工行，
     # 也绝不为其签发带 owner 全权限的员工 token。
     if staff.role == "owner":
-        raise HTTPException(status_code=403, detail="owner 角色不允许员工登录")
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail="owner 角色不允许员工登录",
+        )
     # 常量时间比较（H2）：避免时序侧信道泄露正确 PIN 的前缀
     # P1-4：存量兼容 —— 哈希行走 bcrypt 校验；旧明文行走 compare_digest，
     # 命中后即时透明升级为 bcrypt 哈希落库（无需管理员介入迁移）。
@@ -253,7 +271,11 @@ async def staff_login(
                 await db.commit()
     if not pin_ok:
         await record_failed_attempt(request, rl_key)
-        raise HTTPException(status_code=401, detail="PIN 码错误")
+        raise BizHTTPException(
+            status_code=401,
+            biz_code=ErrorCode.CREDENTIAL_INVALID,
+            detail="PIN 码错误",
+        )
     # 登录成功，清除该限流 key 的失败记录
     await clear_attempts(request, rl_key)
     token = create_access_token(merchant.id, role=staff.role, staff_id=staff.id)
@@ -310,7 +332,15 @@ async def create_staff(
     name = (body.get("name") or "").strip()
     role = body.get("role", "cashier")
     if not name:
-        raise HTTPException(status_code=400, detail="姓名不能为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="姓名不能为空",
+        )
+    # X15（QA 2026-10-04）：员工姓名 ≤50 字，对齐 catalog 商品名口径
+    # （此前 300 字姓名 200 落库，撑爆列表/卡片）。
+    if len(name) > 50:
+        raise HTTPException(status_code=422, detail="员工姓名不能超过 50 个字")
     if role not in ROLE_PERMISSIONS:
         raise HTTPException(status_code=400, detail=f"无效角色: {role}")
     # 安全（垂直提权修复）：owner 只能是商户本人，不允许经员工体系创建
@@ -319,14 +349,22 @@ async def create_staff(
     # 安全（审计 R1）：market_admin 属于管理员角色，仅租户/平台管理员可授予；
     # owner 等普通商户操作者只能创建 manager/cashier/purchaser/stocker 等普通员工。
     if role == "market_admin" and _perm.role not in ("tenant_admin", "platform_admin"):
-        raise HTTPException(status_code=403, detail="仅租户/平台管理员可创建市场管理员")
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail="仅租户/平台管理员可创建市场管理员",
+        )
 
     # QA-21：创建员工时 PIN 必填 —— 此前允许 pin_code 缺失落 NULL，产生一批
     # 无法 PIN 登录却处于 active 状态的员工行。缺失/空 → 422；格式非法仍走
     # _normalize_and_validate_pin 的既有 422 口径（4-6 位数字）。
     pin_hash = _normalize_and_validate_pin(body.get("pin_code"))
     if pin_hash is None:
-        raise HTTPException(status_code=422, detail="请设置员工 PIN")
+        raise BizHTTPException(
+            status_code=422,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="请设置员工 PIN",
+        )
 
     s = StaffMember(
         merchant_id=merchant.id,
@@ -342,7 +380,11 @@ async def create_staff(
     except IntegrityError:
         # QA-12/MC-01：同商户手机号唯一约束（含并发窗口），转义为 409 而非 500
         await db.rollback()
-        raise HTTPException(status_code=409, detail="该手机号已存在员工") from None
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="该手机号已存在员工",
+        ) from None
     await db.refresh(s)
     return {"code": 0, "data": {"staff_id": str(s.id), "name": s.name, "role": s.role}}
 
@@ -366,6 +408,9 @@ async def update_staff(
     s = await db.get(StaffMember, staff_id)
     if not s or s.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="员工不存在")
+    # X15（QA 2026-10-04）：更新路径同款姓名长度上限（≤50 字，对齐创建口径）
+    if "name" in body and len(str(body.get("name") or "").strip()) > 50:
+        raise HTTPException(status_code=422, detail="员工姓名不能超过 50 个字")
     for f in ("name", "phone", "pin_code"):
         if f in body:
             # pin_code 允许显式清空（空字符串）；其余字段空值跳过更新
@@ -386,7 +431,11 @@ async def update_staff(
         # 安全（审计 R1）：市场管理员角色仅租户/平台管理员可授予，普通操作者不能
         # 把已有员工（或自己）提升为 market_admin。
         if body["role"] == "market_admin" and _perm.role not in ("tenant_admin", "platform_admin"):
-            raise HTTPException(status_code=403, detail="仅租户/平台管理员可授予市场管理员角色")
+            raise BizHTTPException(
+                status_code=403,
+                biz_code=ErrorCode.PERMISSION_DENIED,
+                detail="仅租户/平台管理员可授予市场管理员角色",
+            )
         s.role = body["role"]
     if "is_active" in body:
         s.is_active = bool(body["is_active"])
@@ -395,7 +444,11 @@ async def update_staff(
     except IntegrityError:
         # QA-12/MC-01：手机号改成同商户已有号码时的唯一约束兜底
         await db.rollback()
-        raise HTTPException(status_code=409, detail="该手机号已存在员工") from None
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="该手机号已存在员工",
+        ) from None
     return {"code": 0, "data": {"staff_id": str(s.id), "name": s.name, "role": s.role}}
 
 

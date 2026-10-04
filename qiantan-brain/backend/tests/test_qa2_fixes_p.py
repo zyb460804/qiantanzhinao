@@ -121,9 +121,7 @@ async def test_qa2_03_offline_sale_positive_input_ledger_matches_batches(client,
     """端到端：正数 sale 输入 → 流水为负、批次扣减与流水方向一致（台账不再翻倍）。"""
     mid = uuid.UUID(TEST_MERCHANT_ID)
     async with db_session() as session:
-        await _seed_purchase_record_and_batch(
-            session, mid, 1, qty=16, unit_cost="1.0", sku_id=None
-        )
+        await _seed_purchase_record_and_batch(session, mid, 1, qty=16, unit_cost="1.0", sku_id=None)
 
     payload = {
         "items": [
@@ -164,24 +162,24 @@ async def test_qa2_03_offline_sale_positive_input_ledger_matches_batches(client,
         assert float(sale.quantity) == -2.0
 
         batch = (
-            (
-                await session.execute(
-                    select(BatchLifecycle).where(BatchLifecycle.merchant_id == mid)
-                )
-            )
+            (await session.execute(select(BatchLifecycle).where(BatchLifecycle.merchant_id == mid)))
             .scalars()
             .one()
         )
         # 流水净和 = 批次余量 = 14（方向一致，账实相符）
         ledger_sum = (
-            await session.execute(
-                select(InventoryRecord.quantity).where(
-                    InventoryRecord.merchant_id == mid,
-                    InventoryRecord.product_id == 1,
-                    InventoryRecord.is_voided.is_(False),
+            (
+                await session.execute(
+                    select(InventoryRecord.quantity).where(
+                        InventoryRecord.merchant_id == mid,
+                        InventoryRecord.product_id == 1,
+                        InventoryRecord.is_voided.is_(False),
+                    )
                 )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         assert float(sum(ledger_sum)) == float(batch.remaining_qty) == 14.0
 
     # 幂等重试仍为 duplicate（归一化不影响幂等键）
@@ -197,7 +195,7 @@ async def test_qa2_03_offline_sale_positive_input_ledger_matches_batches(client,
 
 async def test_qa2_04_expense_blocked_after_close_and_released_on_reopen(client, db_session):
     """close 后 POST /expenses 按 expense_date 判定 → 409；reopen 后放行。"""
-    today = date.today()
+    today = cst_today()
     await _close_settlement(client, today)
 
     body = {
@@ -228,9 +226,7 @@ async def test_qa2_04_offline_sync_blocked_after_close_whole_batch(client, db_se
     """close 后 offline-sync 整单 409（含日期），任何记录都不落库。"""
     mid = uuid.UUID(TEST_MERCHANT_ID)
     async with db_session() as session:
-        await _seed_purchase_record_and_batch(
-            session, mid, 1, qty=20, unit_cost="1.0", sku_id=None
-        )
+        await _seed_purchase_record_and_batch(session, mid, 1, qty=20, unit_cost="1.0", sku_id=None)
 
     today = cst_today()
     await _close_settlement(client, today)
@@ -321,11 +317,7 @@ async def test_qa2_04_ops_waste_blocked_after_close(client, db_session):
 
     async with db_session() as session:
         batch = (
-            (
-                await session.execute(
-                    select(BatchLifecycle).where(BatchLifecycle.merchant_id == mid)
-                )
-            )
+            (await session.execute(select(BatchLifecycle).where(BatchLifecycle.merchant_id == mid)))
             .scalars()
             .one()
         )

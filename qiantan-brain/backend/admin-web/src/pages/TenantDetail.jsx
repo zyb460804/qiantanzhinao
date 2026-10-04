@@ -32,7 +32,7 @@ const statusColors = { trial: 'orange', active: 'green', suspended: 'red', expir
 
 // ── 顶部摘要 ──────────────────────────────────────────
 
-function TenantSummary({ tenant, loading, onSuspend, onResume }) {
+function TenantSummary({ tenant, loading, onSuspend, onResume, onEdit }) {
   if (loading) return <SkeletonCard rows={2} />
   if (!tenant) return null
   return (
@@ -62,7 +62,7 @@ function TenantSummary({ tenant, loading, onSuspend, onResume }) {
         <Col>
           <Space>
             <PermissionGate permission={PERMISSIONS.TENANT_UPDATE}>
-              <Button icon={<EditOutlined />} onClick={() => document.getElementById('tab-org')?.click()}>
+              <Button icon={<EditOutlined />} onClick={onEdit}>
                 编辑资料
               </Button>
             </PermissionGate>
@@ -96,7 +96,7 @@ function TenantSummary({ tenant, loading, onSuspend, onResume }) {
 
 // ── 概览 Tab ──────────────────────────────────────────
 
-function OverviewTab({ subscriptions, invoices, usage, canAudit }) {
+function OverviewTab({ subscriptions, invoices, usage, canAudit, onNavigate }) {
   const sub = subscriptions?.[0]
   const overdueInvoices = invoices?.filter((i) => i.status === 'overdue') || []
   const availableTabs = [
@@ -122,7 +122,7 @@ function OverviewTab({ subscriptions, invoices, usage, canAudit }) {
                   size="small"
                   hoverable={!tab.disabled}
                   style={{ borderRadius: 8, textAlign: 'center', opacity: tab.disabled ? 0.5 : 1 }}
-                  onClick={tab.disabled ? undefined : () => document.getElementById(`tab-${tab.key}`)?.click()}
+                  onClick={tab.disabled ? undefined : () => onNavigate?.(tab.key)}
                 >
                   <div style={{ fontWeight: 600, fontSize: 14 }}>{tab.label}</div>
                   <Typography.Text type="secondary" style={{ fontSize: 11 }}>
@@ -214,7 +214,7 @@ function OverviewTab({ subscriptions, invoices, usage, canAudit }) {
 
 // ── 组织资料 Tab ──────────────────────────────────────
 
-function OrgTab({ tenant, plans, onSave }) {
+function OrgTab({ tenant, plans, onSave, editIntent = 0 }) {
   const [editing, setEditing] = useState(false)
   const [form] = Form.useForm()
 
@@ -231,15 +231,24 @@ function OrgTab({ tenant, plans, onSave }) {
     }
   }, [tenant, form])
 
+  // 顶部「编辑资料」按钮：切换到本 Tab 并直接进入编辑态
+  useEffect(() => {
+    if (editIntent > 0) setEditing(true)
+  }, [editIntent])
+
   const handleSave = async (values) => {
-    await onSave(values)
-    setEditing(false)
-    message.success('保存成功')
+    try {
+      await onSave(values)
+      setEditing(false)
+      message.success('保存成功')
+    } catch {
+      // 保存失败保持编辑态；错误提示由全局拦截器负责展示
+    }
   }
 
   if (editing) {
     return (
-      <Card title="编辑租户资料" id="tab-org" style={{ borderRadius: 10 }}>
+      <Card title="编辑租户资料" style={{ borderRadius: 10 }}>
         <Form form={form} layout="vertical" onFinish={handleSave} style={{ maxWidth: 600 }}>
           <Form.Item name="name" label="名称" rules={[{ required: true }]}>
             <Input />
@@ -286,7 +295,6 @@ function OrgTab({ tenant, plans, onSave }) {
   return (
     <Card
       title="组织资料"
-      id="tab-org"
       style={{ borderRadius: 10 }}
       extra={
         <PermissionGate permission={PERMISSIONS.TENANT_UPDATE}>
@@ -326,7 +334,7 @@ function OrgTab({ tenant, plans, onSave }) {
 function BillingTab({ subscriptions, invoices, loading }) {
   if (loading) return <SkeletonCard rows={5} />
   return (
-    <div id="tab-sub">
+    <div>
       <Card title="订阅记录" style={{ borderRadius: 10, marginBottom: 16 }}>
         {subscriptions?.length > 0 ? (
           <Table
@@ -400,7 +408,7 @@ function BillingTab({ subscriptions, invoices, loading }) {
 function UsageTab({ usage, loading }) {
   if (loading) return <SkeletonCard rows={5} />
   return (
-    <Card title="用量与配额" id="tab-usage" style={{ borderRadius: 10 }}>
+    <Card title="用量与配额" style={{ borderRadius: 10 }}>
       {usage?.quotas?.length > 0 ? (
         <Row gutter={[16, 16]}>
           {usage.quotas.map((q) => (
@@ -469,7 +477,7 @@ function DevicesTab({ tenantId: _tenantId }) {
   const devices = data?.items || []
   if (!devices.length) {
     return (
-      <Card title="设备与同步" id="tab-device" style={{ borderRadius: 10 }}>
+      <Card title="设备与同步" style={{ borderRadius: 10 }}>
         <EmptyState description="暂无设备数据" />
       </Card>
     )
@@ -478,7 +486,7 @@ function DevicesTab({ tenantId: _tenantId }) {
   const onlineCount = devices.filter((d) => d.online_status).length
 
   return (
-    <div id="tab-device">
+    <div>
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         <Col xs={12} sm={8}>
           <Card size="small" style={{ borderRadius: 8 }}>
@@ -570,7 +578,7 @@ function AIUsageTab({ tenantId: _tenantId }) {
     .filter((row) => row.vision > 0 || row.voice > 0 || row.advice > 0)
 
   return (
-    <div id="tab-ai">
+    <div>
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         <Col xs={24} sm={8}>
           <Card size="small" style={{ borderRadius: 8 }}>
@@ -641,7 +649,7 @@ function RiskAuditTab({ tenantId: _tenantId }) {
   const highAudit = (data?.total_audit_events_last_30d || 0) > 100
 
   return (
-    <div id="tab-risk">
+    <div>
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         <Col xs={24} sm={8}>
           <Card size="small" style={{ borderRadius: 8 }}>
@@ -705,6 +713,9 @@ export default function TenantDetail() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [activeTab, setActiveTab] = useState('overview')
+  // 顶部「编辑资料」按钮：切换到组织资料 Tab 并直接进入编辑态。
+  // 用递增计数器而非布尔值，保证连续点击也能重复触发 OrgTab 的 effect。
+  const [orgEditIntent, setOrgEditIntent] = useState(0)
 
   const fetchAll = useCallback(async () => {
     setLoading(true)
@@ -739,14 +750,14 @@ export default function TenantDetail() {
     await fetchAll()
   }
 
-  const handleSuspend = async (_reason) => {
-    await api.put(`/tenants/${id}`, { status: 'suspended' })
+  const handleSuspend = async (reason) => {
+    await api.put(`/tenants/${id}`, { status: 'suspended', reason })
     message.success('租户已停用')
     await fetchAll()
   }
 
-  const handleResume = async (_reason) => {
-    await api.put(`/tenants/${id}`, { status: 'active' })
+  const handleResume = async (reason) => {
+    await api.put(`/tenants/${id}`, { status: 'active', reason })
     message.success('租户已恢复')
     await fetchAll()
   }
@@ -767,13 +778,19 @@ export default function TenantDetail() {
       key: 'overview',
       label: '概览',
       children: (
-        <OverviewTab subscriptions={subscriptions} invoices={invoices} usage={usage} canAudit={canAudit} />
+        <OverviewTab
+          subscriptions={subscriptions}
+          invoices={invoices}
+          usage={usage}
+          canAudit={canAudit}
+          onNavigate={setActiveTab}
+        />
       ),
     },
     {
       key: 'org',
       label: '组织资料',
-      children: <OrgTab tenant={tenant} plans={plans} onSave={handleSave} />,
+      children: <OrgTab tenant={tenant} plans={plans} onSave={handleSave} editIntent={orgEditIntent} />,
     },
     {
       key: 'sub',
@@ -818,6 +835,10 @@ export default function TenantDetail() {
         loading={loading}
         onSuspend={handleSuspend}
         onResume={handleResume}
+        onEdit={() => {
+          setActiveTab('org')
+          setOrgEditIntent((n) => n + 1)
+        }}
       />
 
       <Card style={{ borderRadius: 10 }} bodyStyle={{ padding: '0 24px' }}>

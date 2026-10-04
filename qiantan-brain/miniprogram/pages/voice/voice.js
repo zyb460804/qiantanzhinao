@@ -1,6 +1,13 @@
 /**
  * 语音记账页面 v3.2 — 页内纠错卡 / 多意图 / 草稿保护 / 上传进度 / 离线暂存
  *
+ * v3.5 要点（X4：未建档词典商品的确认失败分类）：
+ *   - 实测「进了2斤土豆」（商品在全局品类词典但本商户未建档）confirm 时后端先报
+ *     「库存不足」而非「未找到商品」，上轮的「未找到商品→去添加」引导成死代码。
+ *   - _confirmEvent 失败分类改为双条件：「未找到商品/请先在商品目录」→ 去添加建档；
+ *     「库存不足」+ purchase/无方向 → 弹「“X”还没有进货记录」引导先记一笔进货
+ *     （新增 _showPurchaseGuide）；其余错误维持现状。
+ *
  * v3.3 要点（确认卡 / 纠错卡体验增强）：
  *   - 纠错卡新增「类型」四选一（进货/销售/损耗/支出），提交进 corrections.event_type，
  *     修正 ASR 把「卖」听成「买」、摊位费被记成进货这类方向错误。
@@ -34,8 +41,16 @@ var app = getApp();
 var streamText = require('../../utils/stream-text').streamText;
 var storage = require('../../utils/storage');
 var recorder = require('../../utils/recorder');
+// 经营日报主动触达（PRD R2）：确认入库后的自然授权时机申请一次性订阅
+var push = require('../../utils/push');
+// 解析结果归一化纯逻辑（extractEvents / isUnrecognizableEvent / decideParsedState），
+// 抽至 utils/voice-parse.js 以便 Node 单测；行为与页内实现一致。
+var voiceParse = require('../../utils/voice-parse');
+var skinBehavior = require('../../utils/skin-behavior');
 
 Page({
+  behaviors: [skinBehavior],
+
   data: {
     state: 'idle', mode: 'voice', skin: 'noon',
     asrText: '', streamingText: '', textInput: '',
@@ -51,15 +66,16 @@ Page({
     parseWarning: '',          // 后端 warning 字段（如部分内容没听清）
     confirmedCount: 0,         // 多意图已确认笔数
     showRecords: false,        // 确认卡是否可操作（独立于 state，重说录音时保持可点）
-    // ── 纠错卡「类型」四选一（v3.3）：对应 corrections.event_type，与后端枚举严格一致 ──
+    // ── 纠错卡「类型」五选一（v3.4 增赊账/回款）：对应 corrections.event_type，与后端枚举严格一致 ──
     typeOptions: [
       { value: 'purchase', label: '进货' },
       { value: 'sale', label: '销售' },
       { value: 'waste', label: '损耗' },
       { value: 'expense', label: '支出' },
+      { value: 'credit', label: '赊账/回款' },
     ],
-    // ── 页内纠错卡（v3.2）──
-    correction: null,          // {voice_log_id, record, product, quantity, unit, amount, event_type, candidates, submitting}
+    // ── 页内纠错卡（v3.2；v3.4 credit 类型补 party 客户名）──
+    correction: null,          // {voice_log_id, record, product, quantity, unit, amount, event_type, party, candidates, submitting}
   },
 
   // 方言代码与展示名映射（与后端 asr_iflytek.py DIALECT_MAP 权威键严格一致）
@@ -98,9 +114,8 @@ Page({
   },
 
   onPullDownRefresh: function () {
-    // 下拉刷新今日计数和最近记录；500ms 后停止动画，避免转圈无响应。
-    this.loadTodayCount();
-    setTimeout(function () { wx.stopPullDownRefresh(); }, 500);
+    // P2 修复：去掉固定 500ms 等待——今日计数与最近记录都回来（或失败兜底）即停动画。
+    this.loadTodayCount(function () { wx.stopPullDownRefresh(); });
   },
 
   _clearTypingTimer: function () {
@@ -110,11 +125,6 @@ Page({
       this._typingTimerId.cancel();
     }
     this._typingTimerId = null;
-  },
-
-  applySkin: function (skin) {
-    if (skin !== 'morning' && skin !== 'evening') skin = 'noon';
-    this.setData({ skin: skin });
   },
 
   _syncDialectLabel: function () {
@@ -312,88 +322,20 @@ Page({
       }).catch(function () { self.setData({ state: 'error' }); });
   },
 
-  // ── 解析结果归一化（多意图兼容）──────────────────
-  // 后端契约：多意图时 data.events 为数组（length>1，event=events[0] 兼容），
-  // 单意图/旧版后端仅有 data.parsed。这里统一成事件数组：
-  // 单条 → parsedEvents=null（渲染/逻辑与旧版完全一致）；多条 → parsedEvents 逐笔渲染。
-  _extractEvents: function (data) {
-    if (!data) return [];
-    var raw = data.events;
-    var list = [];
-    var i;
-    if (Array.isArray(raw) && raw.length > 0) {
-      for (i = 0; i < raw.length; i++) {
-        if (!raw[i]) continue;
-        var ev = Object.assign({}, raw[i]);
-        if (!ev.voice_log_id && data.voice_log_id) ev.voice_log_id = data.voice_log_id;
-        ev._key = ev.voice_log_id || ('ev-' + i);
-        ev._confirmed = false;
-        list.push(ev);
-      }
-    } else if (data.parsed || data.event) {
-      var one = Object.assign({}, data.parsed || data.event);
-      if (!one.voice_log_id && data.voice_log_id) one.voice_log_id = data.voice_log_id;
-      one._key = one.voice_log_id || 'ev-0';
-      one._confirmed = false;
-      list.push(one);
-    }
-    return list;
-  },
-
-  // QA-36：无意义文本（如「哈哈哈哈哈」）会解析出 product/数量/金额全缺的空事件、
-  // 置信度不足。这类事件不允许按 success 态渲染确认卡——判定口径：
-  // 无商品，或数量与金额全空（支出类契约只有 total_amount，不受影响），或置信度 < 0.8。
-  _isUnrecognizableEvent: function (ev) {
-    if (!ev) return true;
-    var isEmpty = function (v) { return v === undefined || v === null || v === ''; };
-    var noProduct = !ev.product;
-    var noQtyAndAmount = isEmpty(ev.quantity) && isEmpty(ev.total_amount);
-    var lowConfidence = !(Number(ev.confidence) >= 0.8);
-    return noProduct || noQtyAndAmount || lowConfidence;
-  },
-
-  // 把 upload / parse-text 的响应落到页面：单条走旧 state 判定，多条按整体置信度。
+  // ── 解析结果落到页面（归一化纯逻辑在 utils/voice-parse.js，可单测）──
+  // 单条走旧 state 判定，多条按整体置信度；具体口径见 voice-parse.decideParsedState。
   _applyParsed: function (data, defaultState) {
-    var events = this._extractEvents(data);
+    var result = voiceParse.decideParsedState(data, defaultState);
+    var events = result.events;
     if (events.length === 0) { this.setData({ state: 'error' }); return; }
-    var allConfident = true;
-    for (var i = 0; i < events.length; i++) {
-      if ((events[i].confidence || 0) < 0.8 || (events[i].missing_fields || []).length > 0) {
-        allConfident = false; break;
-      }
-    }
-    // QA-36：单条事件缺关键字段或低置信时按「未能识别」呈现——不给 success 态
-    // （此前 parseText 传入的 defaultState('success') 会覆盖 missing/confidence 判断），
-    // 提示条引导摊主核对卡片或重说；卡片仍可点「修改内容」走纠错链路。
-    var unrecognized = events.length === 1 && this._isUnrecognizableEvent(events[0]);
-    var state = events.length > 1
-      ? (allConfident ? 'success' : 'confirm_needed')
-      : (unrecognized
-        ? 'confirm_needed'
-        : (allConfident ? (defaultState || 'success') : 'confirm_needed'));
-    var warning = data.warning || '';
-    if (unrecognized && !warning) {
-      warning = '这句没认出有效内容（缺商品/数量/金额），请点「修改内容」补全，或重新说一遍';
-    }
-    if (events.length > 1) {
-      this.setData({
-        parsed: events[0],
-        parsedEvents: events,
-        parseWarning: warning,
-        confirmedCount: 0,
-        showRecords: true,
-        state: state,
-      });
-    } else {
-      this.setData({
-        parsed: events[0],
-        parsedEvents: null,
-        parseWarning: warning,
-        confirmedCount: 0,
-        showRecords: true,
-        state: state,
-      });
-    }
+    this.setData({
+      parsed: events[0],
+      parsedEvents: events.length > 1 ? events : null,
+      parseWarning: result.warning,
+      confirmedCount: 0,
+      showRecords: true,
+      state: result.state,
+    });
     this.loadTodayCount();
     // 复核修复（QA：多笔解析时最后一张卡的确认按钮被底部导航遮挡需手动滚动）：
     // 解析完自动滚到汇总条，让第一张确认卡进入视口，摊主不再以为「点了没反应」；
@@ -406,6 +348,15 @@ Page({
     }
   },
 
+  // ── 订阅消息自然授权时机①（PRD R2）：语音记账确认入库后申请一次 ──
+  // 前置（本地 declined / 后端开关）与结果上报都封装在 utils/push 里；
+  // try-catch + catch 双保险静默：授权链路任何异常都不影响记账主流程。
+  _askPushConsent: function () {
+    try {
+      push.requestPushConsent().catch(function () { /* 静默 */ });
+    } catch (e) { /* 静默 */ }
+  },
+
   // ── 确认入账（单条 / 多意图逐条共用）────────────────
   confirmRecord: function (e) {
     // record-card 回传 {record}；多意图时据此定位对应一笔，单条时兜底 this.data.parsed。
@@ -414,11 +365,75 @@ Page({
     return this._confirmEvent(record);
   },
 
+  // ── 未建档商品引导（P2）：confirm / correct 失败 detail 含「未找到商品…」时，
+  // 从引号内解析商品名（后端文案为「未找到商品“青椒”，请先在商品目录添加…」），
+  // 弹「去添加」modal 直达商品目录。页内不再重复 toast（app 层已 toast 后端 detail），
+  // 同一失败路径只出其一；确认链路（_confirmEvent）与纠错卡保存（submitCorrection）共用本方法。
+  _showCatalogGuide: function (detail) {
+    var m = /[“"「]([^”"」]+)[”"」]/.exec(typeof detail === 'string' ? detail : '');
+    var name = m && m[1] ? m[1].trim() : '';
+    // 后端兜底名「未知商品」没有引导价值，退回通用文案
+    if (name === '未知商品') name = '';
+    wx.showModal({
+      title: name ? '未找到商品“' + name + '”' : '这个商品还没建档',
+      content: name
+        ? '是否现在去商品目录建档？添加一次（名字+单位即可），以后语音就能直接认出它。'
+        : '去商品目录添加一次（名字+单位即可），以后语音就能直接认出它。现在去添加吗？',
+      confirmText: '去添加',
+      success: function (r) {
+        if (r.confirm) wx.navigateTo({ url: '/pages/catalog/catalog' });
+      },
+      // fail/取消：安静返回，卡片与解析结果保持原状，摊主可改后再试
+    });
+  },
+
+  // ── 「还没进货」引导（X4）──────────────────────
+  // 触发条件：confirm 失败 detail 含「库存不足」，且解析记录 event_type 为
+  // purchase / 无方向。判定依据：未建档词典商品（如「进了2斤土豆」，土豆在全局
+  // 品类词典但本商户未建档）confirm 时后端先走存量校验报「库存不足」，不会报
+  // 「未找到商品」，因此这类场景引导先记一笔进货——既补库存也顺带完成首次建档。
+  // 本地无“已购品类”缓存可查（storage 仅有商户目录名 skuNames），按
+  // purchase + 库存不足 简化判定，不额外发请求探测。页内不重复 toast（app 层已
+  // toast 后端 detail），同一失败只出「引导 modal」一个交互。
+  _showPurchaseGuide: function (record, detail) {
+    // 品名优先取解析结果，缺失时从 detail 引号内兜底解析（与 _showCatalogGuide 同规则）
+    var name = String((record && (record.product || record.product_word)) || '').trim();
+    if (!name) {
+      var m = /[“"「]([^”"」]+)[”"」]/.exec(typeof detail === 'string' ? detail : '');
+      name = (m && m[1] ? m[1] : '').trim();
+    }
+    if (name === '未知商品') name = '';
+    var self = this;
+    wx.showModal({
+      title: name ? '“' + name + '”还没有进货记录' : '这个商品还没有进货记录',
+      content: name
+        ? '先记一笔进货（如「进了' + name + '20斤40块」），库存有了才能卖，账才对得上。现在记一笔吗？'
+        : '先记一笔进货（如「进了土豆20斤40块」），库存有了才能卖，账才对得上。现在记一笔吗？',
+      confirmText: '去记进货',
+      success: function (r) {
+        if (!r.confirm) return;
+        // 保持当前语音页（voice 本身是 tab 页，等价于 switchTab 回
+        // /pages/voice/voice 的“保持当前页”路径）：切到文字输入并预填「进了+品名」，
+        // 摊主补上数量/金额即可入第一笔进货。
+        self.setData({ mode: 'text', correction: null, parsed: null, parsedEvents: null });
+        var ta = { detail: { value: '进了' + name } };
+        try { self.onTextInput(ta); } catch (e) {}
+      },
+      // fail/取消：安静返回，卡片与解析结果保持原状，可换说法重试或去纠错卡修改
+    });
+  },
+
   _confirmEvent: function (record, opts) {
     opts = opts || {};
     // 修复：缺失必填字段不允许确认，避免后端落一条数量为 0 的脏账。
     var missing = record.missing_fields || [];
     if (missing.length > 0) {
+      // X4 补口：缺的是「商品」本身（说了个词典里没有的词，解析不出品名）时，
+      // 「请先补充缺失字段」对摊主没有可操作性——直接给「去添加」建档引导。
+      if (missing.indexOf('product') >= 0 && record.product_word) {
+        this._showCatalogGuide('未找到商品“' + record.product_word + '”，请先在商品目录添加该商品或品类');
+        return Promise.reject(new Error('missing_product'));
+      }
       wx.showToast({ title: '请先补充缺失字段后再确认', icon: 'none' });
       return Promise.reject(new Error('missing_fields'));
     }
@@ -444,6 +459,7 @@ Page({
         if (done >= events.length) {
           wx.showToast({ title: events.length + ' 笔都记好了', icon: 'success' });
           self.resetToIdle();
+          self._askPushConsent();
         } else if (!opts.silent) {
           wx.showToast({ title: '已记 ' + done + '/' + events.length + ' 笔', icon: 'success' });
         }
@@ -453,34 +469,43 @@ Page({
         // 否则摊主看到 toast 但列表仍是旧数据，以为没点上。
         self.loadTodayCount();
         self.resetToIdle();
+        self._askPushConsent();
       }
     }).catch(function (err) {
       // 修复：app.request 已在层弹后端 detail（如商品未在品类表中找到），此处不再覆盖 toast，
       // 让摊主看到真正失败原因。
-      // P1-1/P1-2 UI 引导：两类高频失败给「下一步动作」，不再让摊主卡死在这条记录上。
+      // X4 错误分类改为双条件（其余错误维持现状，只吃 app 层 toast）：
+      // ① detail 含「未找到商品 / 请先在商品目录」→ 品名不在后端词典 → 既有「去添加」建档引导；
+      // ② detail 含「库存不足」→ 实测「进了2斤土豆」（土豆在全局品类词典但本商户未建档）时，
+      //    confirm 先走存量校验报「库存不足」而非「未找到商品」，仅靠 ① 会让「去添加」成死代码。
+      //    其中 purchase / 无方向 事件 → 弹「“X”还没有进货记录」引导先记一笔进货
+      //    （storage 只有商户目录名缓存、无“已购品类”缓存，按 purchase+库存不足 简化判定，
+      //    不做文案关键词以外的过度设计）；
+      //    sale 等显式方向 → 维持既有「去记进货」文案（现状不变）。
       var detail = err && err.body && (err.body.detail || err.body.message);
       detail = typeof detail === 'string' ? detail : '';
-      if (detail.indexOf('库存不足') >= 0) {
-        wx.showModal({
-          title: '还没记过这笔货的进货',
-          content: '先记一笔进货（例如「进了土豆20斤40块」），库存有了再卖，账才对得上。现在切换到文字输入吗？',
-          confirmText: '去记进货',
-          success: function (r) {
-            if (!r.confirm) return;
-            self.setData({ mode: 'text', correction: null, parsed: null, parsedEvents: null });
-            var ta = { detail: { value: '进了' } };
-            try { self.onTextInput(ta); } catch (e) {}
-          },
-        });
-      } else if (detail.indexOf('未找到商品') >= 0 || detail.indexOf('请先在商品目录') >= 0) {
-        wx.showModal({
-          title: '这个商品还没建档',
-          content: '去商品目录添加一次（名字+单位即可），以后语音就能直接认出它。现在去添加吗？',
-          confirmText: '去添加',
-          success: function (r) {
-            if (r.confirm) wx.navigateTo({ url: '/pages/catalog/catalog' });
-          },
-        });
+      if (detail.indexOf('未找到商品') >= 0 || detail.indexOf('请先在商品目录') >= 0) {
+        // ① 品名完全不在词典：解析商品名弹「去添加」引导，直达商品目录建档
+        self._showCatalogGuide(detail);
+      } else if (detail.indexOf('库存不足') >= 0) {
+        var eventType = record.event_type || '';
+        if (eventType === 'purchase' || eventType === '') {
+          // ② purchase/无方向 + 库存不足：引导先记一笔进货（顺带完成首次建档）
+          self._showPurchaseGuide(record, detail);
+        } else {
+          // ③ 显式 sale 等方向 + 库存不足：维持既有「去记进货」文案
+          wx.showModal({
+            title: '还没记过这笔货的进货',
+            content: '先记一笔进货（例如「进了土豆20斤40块」），库存有了再卖，账才对得上。现在切换到文字输入吗？',
+            confirmText: '去记进货',
+            success: function (r) {
+              if (!r.confirm) return;
+              self.setData({ mode: 'text', correction: null, parsed: null, parsedEvents: null });
+              var ta = { detail: { value: '进了' } };
+              try { self.onTextInput(ta); } catch (e) {}
+            },
+          });
+        }
       }
       // 一键全部确认（silent）时失败即停：把错误抛回串行链，剩余笔留给逐条处理。
       if (opts.silent) throw err;
@@ -514,7 +539,7 @@ Page({
     this._stateBeforeRespeak = this.data.state;
     // 类型默认取解析值；旧后端若给了未知枚举则不预选，避免「没动类型也悄悄改类型」
     // （submitCorrection 只在与解析值不同时才提交 corrections.event_type）。
-    var knownTypes = ['purchase', 'sale', 'waste', 'expense'];
+    var knownTypes = ['purchase', 'sale', 'waste', 'expense', 'credit'];
     this.setData({
       correction: {
         voice_log_id: record.voice_log_id,
@@ -524,6 +549,7 @@ Page({
         unit: record.unit || '斤',
         amount: record.total_amount != null ? String(record.total_amount) : '',
         event_type: knownTypes.indexOf(record.event_type) >= 0 ? record.event_type : '',
+        party: record.party_name || '',
         candidates: this._buildProductCandidates(record),
         submitting: false,
       },
@@ -581,6 +607,10 @@ Page({
   },
   onCorrectProduct: function (e) {
     this.setData({ correction: Object.assign({}, this.data.correction, { product: e.detail.value }) });
+  },
+  // 赊账/回款（v3.4）：客户名输入 —— credit 事件 confirm 必填
+  onCorrectParty: function (e) {
+    this.setData({ correction: Object.assign({}, this.data.correction, { party: e.detail.value }) });
   },
   onCorrectQuantity: function (e) {
     this.setData({ correction: Object.assign({}, this.data.correction, { quantity: e.detail.value }) });
@@ -678,7 +708,10 @@ Page({
     var missing = record.missing_fields || [];
 
     var product = (c.product || '').trim();
-    if (missing.indexOf('product') >= 0 && !product) {
+    // P1-1 修复：手动把缺商品的记录切成「赊账/回款」后，商品/数量输入框已隐藏、
+    // c.product 恒空——校验按当前所选类型放行 credit，否则永远卡在「请先选好商品」。
+    // 原生 credit 事件的 missing 只有 party/amount，本就不含 product/quantity，不受影响。
+    if (c.event_type !== 'credit' && missing.indexOf('product') >= 0 && !product) {
       wx.showToast({ title: '请先选好商品', icon: 'none' }); return;
     }
 
@@ -686,7 +719,7 @@ Page({
     if (c.quantity !== '' && isNaN(qNum)) {
       wx.showToast({ title: '数量请输入数字', icon: 'none' }); return;
     }
-    if (missing.indexOf('quantity') >= 0 && c.quantity === '') {
+    if (c.event_type !== 'credit' && missing.indexOf('quantity') >= 0 && c.quantity === '') {
       wx.showToast({ title: '请补充数量', icon: 'none' }); return;
     }
 
@@ -699,12 +732,25 @@ Page({
       wx.showToast({ title: '金额需在 0~1000000 元之间', icon: 'none' }); return;
     }
 
+    // 赊账/回款（v3.4）：客户名必填（后端 confirm 同校验，先拦省一次往返）
+    var party = (c.party || '').trim();
+    // P2 兜底：voice.wxml 客户名输入未设 maxlength，提交前截断 50 字符，
+    // 防超长文本打穿后端 party_name 长度限制。
+    if (party.length > 50) party = party.slice(0, 50);
+    if (c.event_type === 'credit' && !party) {
+      wx.showToast({ title: '请填客户名字，如：老王', icon: 'none' }); return;
+    }
+
     var corrections = {};
     if (product && product !== (record.product || '')) corrections.product = product;
     if (c.quantity !== '' && qNum !== record.quantity) corrections.quantity = qNum;
     if (c.amount !== '' && aNum !== record.total_amount) corrections.total_amount = aNum;
-    // 类型/方向纠错（v3.3）：只在纠错卡里改过且与解析值不同时才提交（四值枚举）。
+    // 类型/方向纠错（v3.3）：只在纠错卡里改过且与解析值不同时才提交（五值枚举）。
     if (c.event_type && c.event_type !== (record.event_type || '')) corrections.event_type = c.event_type;
+    // 客户名纠错（v3.4）：credit 事件专用，只在改过且与解析值不同时提交
+    if (c.event_type === 'credit' && party && party !== (record.party_name || '')) {
+      corrections.party_name = party;
+    }
 
     if (Object.keys(corrections).length === 0) {
       wx.showToast({ title: '没有改动，直接点「确认入账」即可', icon: 'none' });
@@ -735,10 +781,18 @@ Page({
       var target = Object.assign({}, newParsed, { voice_log_id: c.voice_log_id });
       // 修正后立即尝试确认；若仍缺字段会被 _confirmEvent 防呆拦下。
       return self._confirmEvent(target);
-    }).catch(function () {
+    }).catch(function (err) {
       // app 层已弹后端 detail，不覆盖；卡片留在原地等摊主改。
       if (self.data.correction) {
         self.setData({ correction: Object.assign({}, self.data.correction, { submitting: false }) });
+      }
+      // P2：纠错卡「保存并确认」走 /voice/correct，商品不在目录时后端同样返回
+      // 400「未找到商品“X”，请先在商品目录添加…」——与确认链路共用同一套
+      // 「去添加」建档引导；卡片保留，建档回来可直接重试。
+      var detail = err && err.body && (err.body.detail || err.body.message);
+      detail = typeof detail === 'string' ? detail : '';
+      if (detail.indexOf('未找到商品') >= 0 || detail.indexOf('请先在商品目录') >= 0) {
+        self._showCatalogGuide(detail);
       }
     });
   },
@@ -758,17 +812,25 @@ Page({
   },
   sayAgain: function () { this.resetToIdle(); },
 
-  loadTodayCount: function () {
+  // done（可选）：完成回调——今日计数与最近记录两请求都 settle（成功或失败兜底）后
+  // 触发一次，下拉刷新用它把 stopPullDownRefresh 从固定延时改为数据回来即停。
+  loadTodayCount: function (done) {
     var self = this;
-    app.request({ url: '/voice/today-count' })
-      .then(function (res) { self.setData({ todayCount: (res && res.today_count) || 0 }); }).catch(function () {});
-    this.loadRecentLogs();
+    var tasks = [
+      app.request({ url: '/voice/today-count' })
+        .then(function (res) { self.setData({ todayCount: (res && res.today_count) || 0 }); })
+        .catch(function () {}),
+      this.loadRecentLogs(),
+    ];
+    // 两请求各自带 catch，Promise.all 必 resolve；无回调的既有调用保持原行为。
+    if (typeof done === 'function') Promise.all(tasks).then(done);
   },
 
   loadRecentLogs: function () {
     var self = this;
-    app.request({ url: '/voice/logs', data: { page: 1, limit: 20 } })
-      .then(function (res) { self.setData({ recentLogs: (res || []).slice(0, 5) }); }).catch(function () {});
+    return app.request({ url: '/voice/logs', data: { page: 1, limit: 20 } })
+      .then(function (res) { self.setData({ recentLogs: (res || []).slice(0, 5) }); })
+      .catch(function () {});
   },
 
   voidRecord: function (e) {

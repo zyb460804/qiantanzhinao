@@ -3,11 +3,14 @@
  * 对接 /env/solar-term 节气接口 + /env/forecast 天气预报, 数据实时渲染。
  */
 var app = getApp();
+var skinBehavior = require('../../utils/skin-behavior');
 
 var WEEK_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
 var WEEK_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 
 Page({
+  behaviors: [skinBehavior],
+
   data: {
     skin: 'noon',
     loading: true,
@@ -34,11 +37,6 @@ Page({
     }).catch(function () {
       wx.stopPullDownRefresh();
     });
-  },
-
-  applySkin: function (skin) {
-    if (skin !== 'morning' && skin !== 'evening') skin = 'noon';
-    this.setData({ skin: skin });
   },
 
   loadData: function () {

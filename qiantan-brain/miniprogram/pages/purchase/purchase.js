@@ -1,10 +1,15 @@
 /** 采购清单 — AI建议→编辑→验收→入库→付款→对账 */
 var app = getApp();
+var skinBehavior = require('../../utils/skin-behavior');
+// 金额千分位格式化（WXML 不能直接调函数，JS 层算好 *Text 字段再 setData）
+var fmtMoney = require('../../utils/format').money;
 
 function money(v) { return Math.round(Number(v || 0) * 100) / 100; }
 function hasValue(v) { return v !== undefined && v !== null && v !== ''; }
 
 Page({
+  behaviors: [skinBehavior],
+
   // 阻止弹窗/卡片内部 tap 冒泡到外层关闭区域。
   stopMaskTap: function () {},
   data: {
@@ -44,7 +49,7 @@ Page({
 
   onShow: function () {
     var self = this;
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
     this.loadSuppliers();
     this._importPurchaseDraft().then(function () {
       return self.loadList();
@@ -205,7 +210,9 @@ Page({
       payment_status: data.payment_status || 'unpaid',
       paid_amount: Number(data.paid_amount) || 0,
       total_estimated_cost: money(Number(data.total_estimated_cost) || 0),
+      total_estimated_cost_text: fmtMoney(Number(data.total_estimated_cost) || 0),
       total_actual_cost: money(totalActual),
+      total_actual_cost_text: fmtMoney(totalActual),
       item_count: data.item_count || items.length,
       purchased_count: purchasedCount,
       created_at: data.created_at, confirmed_at: data.confirmed_at, accepted_at: data.accepted_at,
@@ -382,7 +389,8 @@ Page({
     item.deviation_percent = item.recommended_qty > 0 ? Math.round((num - item.recommended_qty) / item.recommended_qty * 100) : 0;
     item.deviation_tone = item.deviation_percent > 0 ? 'up' : (item.deviation_percent < 0 ? 'down' : 'flat');
     items[idx] = item;
-    this.setData({ 'listData.items': items, 'listData.total_actual_cost': this._recomputeTotal(items) });
+    var total = this._recomputeTotal(items);
+    this.setData({ 'listData.items': items, 'listData.total_actual_cost': total, 'listData.total_actual_cost_text': fmtMoney(total) });
   },
 
   editCost: function (e) {
@@ -395,7 +403,8 @@ Page({
     var item = Object.assign({}, items[idx], { actual_unit_cost: num });
     item.actual_subtotal = money(item.actual_qty * num);
     items[idx] = item;
-    this.setData({ 'listData.items': items, 'listData.total_actual_cost': this._recomputeTotal(items) });
+    var total = this._recomputeTotal(items);
+    this.setData({ 'listData.items': items, 'listData.total_actual_cost': total, 'listData.total_actual_cost_text': fmtMoney(total) });
   },
 
   saveItem: function (e) {
@@ -413,7 +422,8 @@ Page({
     item.actual_subtotal = money(item.actual_qty * item.actual_unit_cost);
     items[idx] = item;
     var apiData = { actual_qty: item.actual_qty, actual_unit_cost: item.actual_unit_cost };
-    this.setData({ 'listData.items': items, 'listData.total_actual_cost': this._recomputeTotal(items), editingItemId: '', submitting: true });
+    var total = this._recomputeTotal(items);
+    this.setData({ 'listData.items': items, 'listData.total_actual_cost': total, 'listData.total_actual_cost_text': fmtMoney(total), editingItemId: '', submitting: true });
     var self = this;
     app.request({ url: '/purchase/item/' + itemId, method: 'PUT', data: apiData }).then(function () {
       self.setData({ submitting: false });
@@ -557,7 +567,8 @@ Page({
       .then(function () {
         return app.request({ url: '/purchase/' + list.list_id + '/acceptance/confirm', method: 'POST', data: {} });
       }).then(function (result) {
-        self.setData({ submitting: false, confirmed: true, confirmResult: result, acceptanceMode: false, acceptanceError: '' });
+        var decorated = Object.assign({}, result || {}, { total_actual_cost_text: fmtMoney(result && result.total_actual_cost) });
+        self.setData({ submitting: false, confirmed: true, confirmResult: decorated, acceptanceMode: false, acceptanceError: '' });
         wx.showToast({ title: '验收并入库完成', icon: 'success' });
         self.loadList();
       }).catch(function (err) {
@@ -582,9 +593,16 @@ Page({
     if (this.data.submitting || !this.data.listData) return;
     // If in acceptance mode, use the acceptance flow
     if (this.data.acceptanceMode) { this.submitAcceptance(); return; }
+    // P2：已入库/已完成清单不允许再次确认入库（底部按钮已隐藏，此处兜底拦掉接口调用）。
+    // 静默返回，不弹 toast（按钮隐藏后正常路径到不了这里）。
+    var listStatus = this.data.listData.status;
+    if (listStatus === 'stored' || listStatus === 'completed') return;
     this.setData({ submitting: true });
     app.request({ url: '/purchase/' + this.data.listData.list_id + '/confirm', method: 'POST', data: {} })
-      .then(function (data) { self.setData({ submitting: false, confirmed: true, confirmResult: data }); })
+      .then(function (data) {
+        var result = Object.assign({}, data || {}, { total_actual_cost_text: fmtMoney(data && data.total_actual_cost) });
+        self.setData({ submitting: false, confirmed: true, confirmResult: result });
+      })
       .catch(function (err) {
         self.setData({ submitting: false });
         // H2：区分网络/业务错误，确认入库失败不再静默

@@ -220,7 +220,11 @@ async def void_voice_confirmed_record(
     if not record:
         # expense 语音单没有库存流水：撤销时删除 confirm 落下的经营费用行
         # （锚点 parsed_event.expense_id），费用从月报口径同步消失。
+        # credit 语音单（纯赊账/回款）同样没有库存流水：按 voice:{id}: 前缀
+        # 聚合往来账净额后冲平（sale+赊账的单走下方统一 sync，这里对无
+        # 往来账的单是 no-op）。
         await _delete_linked_expense(db, log, reason, operator)
+        await sync_voice_receivables(db, log, adjustment_key=f"voice:{log.id}:void")
         log.status = "voided"
         return None, None
 

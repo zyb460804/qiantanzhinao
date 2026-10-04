@@ -8,10 +8,10 @@ GitHub-learned formulas (ForecastIQ, FreshStock AI).
 
 import logging
 import uuid
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.timezone import (
     cst_date_of_utc_naive,
@@ -21,18 +21,22 @@ from app.core.timezone import (
     utc_today_start,
 )
 from app.models.ai_action import AIAction
+from app.models.catalog import ProductAlias, ProductSKU
 from app.models.environment import EnvironmentRecord
 from app.models.inventory import InventoryRecord
 from app.models.product import ProductCategory
 from app.models.recommendation import Recommendation
 from app.services.behavior import get_merchant_profile, personalize_recommendation
 from app.services.env_engine import EnvFactors, estimate_demand
-from app.services.forecast import predict_demand
+from app.services.forecast import (
+    _env_factors_dict,
+    get_sales_history_batch,
+    predict_demand,
+)
 from app.services.inventory_optimizer import (
     InventoryOptimizer,
     _estimate_waste_percentage,
 )
-from app.services.sku_service import resolve_sku_id
 
 
 logger = logging.getLogger(__name__)
@@ -353,13 +357,123 @@ def generate_daily_advice(
     }
 
 
+async def _resolve_sku_ids(
+    db: AsyncSession,
+    merchant_id: uuid.UUID,
+    products: list[ProductCategory],
+) -> dict[int, uuid.UUID | None]:
+    """批量解析品类 → 本商户 SKU id（审计 P1-2：替代循环内逐品类 resolve_sku_id）。
+
+    与 sku_service.resolve_sku_id(product_id=...) 语义一致：该函数的
+    product_id 分支只是取品类名后再走「标准名精确匹配 → 别名匹配 → None」，
+    而品类对象这里已在手。两次查询覆盖全部品类，替代 N×(1-2) 次。
+    口径对齐：标准名匹配只看在售 SKU（is_active），别名匹配不限制 SKU 状态。
+    """
+    sku_by_name: dict[str, ProductSKU] = {}
+    for sku in (
+        (
+            await db.execute(
+                select(ProductSKU).where(
+                    ProductSKU.merchant_id == merchant_id,
+                    ProductSKU.is_active == True,  # noqa: E712
+                )
+            )
+        )
+        .scalars()
+        .all()
+    ):
+        sku_by_name.setdefault(sku.name, sku)
+
+    alias_to_sku: dict[str, uuid.UUID] = {}
+    for alias, sku_id in (
+        await db.execute(
+            select(ProductAlias.alias, ProductAlias.sku_id).where(
+                ProductAlias.merchant_id == merchant_id,
+            )
+        )
+    ).all():
+        alias_to_sku.setdefault(alias, sku_id)
+
+    resolved: dict[int, uuid.UUID | None] = {}
+    for product in products:
+        name = (product.name or "").strip()
+        sku = sku_by_name.get(name) if name else None
+        if sku is not None:
+            resolved[product.id] = sku.id
+        else:
+            resolved[product.id] = alias_to_sku.get(name) if name else None
+    return resolved
+
+
+async def _current_qty_by_product(
+    db: AsyncSession, merchant_id: uuid.UUID
+) -> dict[tuple[int, uuid.UUID | None], Any]:
+    """按 (product_id, sku_id) 聚合当前库存（全部数量变动之和）。
+
+    口径与原逐品类查询一致：不筛 event_type、不筛 is_voided（原查询同样未排除）。
+    """
+    rows = (
+        await db.execute(
+            select(
+                InventoryRecord.product_id,
+                InventoryRecord.sku_id,
+                func.sum(InventoryRecord.quantity),
+            )
+            .where(InventoryRecord.merchant_id == merchant_id)
+            .group_by(InventoryRecord.product_id, InventoryRecord.sku_id)
+        )
+    ).all()
+    return {(pid, sku): total or 0 for pid, sku, total in rows}
+
+
+async def _sale_totals_by_product(
+    db: AsyncSession,
+    merchant_id: uuid.UUID,
+    since_utc,
+) -> dict[tuple[int, uuid.UUID | None], Any]:
+    """按 (product_id, sku_id) 聚合 since_utc 起的销售绝对量总和（一条 GROUP BY）。"""
+    rows = (
+        await db.execute(
+            select(
+                InventoryRecord.product_id,
+                InventoryRecord.sku_id,
+                func.sum(func.abs(InventoryRecord.quantity)),
+            )
+            .where(
+                InventoryRecord.merchant_id == merchant_id,
+                InventoryRecord.event_type == "sale",
+                InventoryRecord.event_time >= since_utc,
+            )
+            .group_by(InventoryRecord.product_id, InventoryRecord.sku_id)
+        )
+    ).all()
+    return {(pid, sku): total or 0 for pid, sku, total in rows}
+
+
+def _bucket_qty(
+    buckets: dict[tuple[int, uuid.UUID | None], Any],
+    pid: int,
+    sku_id: uuid.UUID | None,
+) -> float:
+    """取出某品类的桶合计：未绑定 SKU 只取 NULL 桶，已绑定取 NULL + 本 SKU 桶。
+
+    与原查询的 (sku == X) | (sku IS NULL) / sku IS NULL 过滤等价。
+    桶内保留 SQL 的 Decimal 合计，合并后再转 float，数值与单条 SUM 一致。
+    """
+    total = buckets.get((pid, None), 0)
+    if sku_id is not None:
+        total = total + buckets.get((pid, sku_id), 0)
+    return float(total)
+
+
 async def build_daily_advice(db: AsyncSession, merchant_id: uuid.UUID) -> dict:
     """编排「每日建议」的数据抓取与生成，供路由层薄封装调用。
 
     把原先写在 router 里的 ~80 行查询与循环搬到这里，
     路由只负责「取依赖 → 调本函数 → 包信封返回」。
-    这样单测可直接打本函数、不依赖 HTTP 层，也顺带灭掉了 N+1 的
-    可读性问题（查询仍逐商品发起，后续可在服务层统一聚合）。
+    这样单测可直接打本函数、不依赖 HTTP 层。审计 P1-2 修复后，
+    逐商品统计（SKU 解析 / 库存 / 7d / 30d / forecast 历史与环境因子）
+    已在服务层统一批量聚合，主循环不再发起任何 SQL。
     """
     # EnvironmentRecord.date 是业务日（CST），取业务「今天」而非服务器本地日期
     today = cst_today()
@@ -455,6 +569,24 @@ async def build_daily_advice(db: AsyncSession, merchant_id: uuid.UUID) -> dict:
     }
 
     # 5. 逐商品计算库存 / 销量 / 建议
+    # ── 批量预取（审计 P1-2 查询风暴）：SKU 解析、当前库存、7/30 日销量、
+    #    forecast 历史与环境因子全部提到循环外，各用一条聚合查询拉回后在内存
+    #    分发。过滤口径与原逐商品查询严格一致（同字段、同窗口、同 sku 归并），
+    #    返回数值不变；SQL 条数从 ~5-6×品类数 降到固定 ~7 条。
+    sku_ids = await _resolve_sku_ids(db, merchant_id, products)
+
+    qty_buckets = await _current_qty_by_product(db, merchant_id)
+    seven_days_ago = cst_days_ago_bounds_utc(7)[0]
+    sales_7d_buckets = await _sale_totals_by_product(db, merchant_id, seven_days_ago)
+    thirty_days_ago = cst_days_ago_bounds_utc(30)[0]
+    sales_30d_buckets = await _sale_totals_by_product(db, merchant_id, thirty_days_ago)
+
+    history_targets = [(p.id, sku_ids[p.id]) for p in products]
+    sales_histories = await get_sales_history_batch(db, merchant_id, history_targets, days=90)
+    # 环境因子复用顶部已查的当天 EnvironmentRecord 行（审计 P1-2：原先每个商品的
+    # predict_demand 内部都重查一次）。映射口径与 forecast._get_env_factors 一致。
+    env_for_forecast = _env_factors_dict(env_row, today)
+
     recommendations: list[dict] = []
     saved_rec_ids: list[Recommendation] = []
     # 待生成的 AIAction 规格列表（第一阶段先创建 Recommendation 并 flush 拿到 id，
@@ -462,68 +594,32 @@ async def build_daily_advice(db: AsyncSession, merchant_id: uuid.UUID) -> dict:
     pending_action_specs: list[dict] = []
     for product in products:
         pid = product.id
-        # 解析本商户主 SKU（category:sku 当前一对一）
-        sku_id = await resolve_sku_id(db, merchant_id, product_id=pid)
-
-        # 查询过滤：以 product_id 为基，若已绑定 SKU 则同时纳入该 SKU 的无 SKU 历史数据。
-        base_filters = [
-            InventoryRecord.merchant_id == merchant_id,
-            InventoryRecord.product_id == pid,
-        ]
-        sku_filter: ColumnElement[bool]
-        if sku_id is not None:
-            sku_filter = (InventoryRecord.sku_id == sku_id) | (InventoryRecord.sku_id.is_(None))
-        else:
-            sku_filter = InventoryRecord.sku_id.is_(None)
+        # 解析本商户主 SKU（category:sku 当前一对一，已批量预取）
+        sku_id = sku_ids[pid]
 
         # 当前库存：全部数量变动求和
-        current_qty = float(
-            (
-                await db.execute(
-                    select(func.sum(InventoryRecord.quantity)).where(*base_filters, sku_filter)
-                )
-            ).scalar()
-            or 0
-        )
+        current_qty = _bucket_qty(qty_buckets, pid, sku_id)
 
         # 7 日 / 30 日销量均值（CST 业务日窗口，event_time 为 naive UTC）
-        seven_days_ago = cst_days_ago_bounds_utc(7)[0]
-        total_sales_7d = float(
-            (
-                await db.execute(
-                    select(func.sum(func.abs(InventoryRecord.quantity))).where(
-                        *base_filters,
-                        sku_filter,
-                        InventoryRecord.event_type == "sale",
-                        InventoryRecord.event_time >= seven_days_ago,
-                    )
-                )
-            ).scalar()
-            or 0
-        )
+        total_sales_7d = _bucket_qty(sales_7d_buckets, pid, sku_id)
         moving_avg_7d = round(total_sales_7d / 7, 1)
 
-        thirty_days_ago = cst_days_ago_bounds_utc(30)[0]
-        total_sales_30d = float(
-            (
-                await db.execute(
-                    select(func.sum(func.abs(InventoryRecord.quantity))).where(
-                        *base_filters,
-                        sku_filter,
-                        InventoryRecord.event_type == "sale",
-                        InventoryRecord.event_time >= thirty_days_ago,
-                    )
-                )
-            ).scalar()
-            or 0
-        )
+        total_sales_30d = _bucket_qty(sales_30d_buckets, pid, sku_id)
         moving_avg_30d = round(total_sales_30d / 30, 1)
 
         max_daily = max(moving_avg_7d * 1.5, moving_avg_30d * 1.5, 10)
 
-        # 在线预测（Prophet，失败自动回退规则引擎）
+        # 在线预测（Prophet，失败自动回退规则引擎）；env / history 已批量预取注入，
+        # 不再逐商品触发环境查询（同一天的环境原先被查 N 次）与历史查询
         try:
-            forecast_result = await predict_demand(db, merchant_id, pid, sku_id=sku_id)
+            forecast_result = await predict_demand(
+                db,
+                merchant_id,
+                pid,
+                sku_id=sku_id,
+                env=env_for_forecast,
+                history=sales_histories.get((pid, sku_id)),
+            )
         except Exception as fe:
             logger.warning("forecast.predict_demand failed, using rule engine: %s", fe)
             forecast_result = None

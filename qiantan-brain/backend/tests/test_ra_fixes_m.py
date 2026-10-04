@@ -26,6 +26,7 @@ from app.models.catalog import ProductSKU
 from app.routers.catalog import _sanitize_display_name
 from app.services.batch import create_batch
 
+
 pytestmark = pytest.mark.asyncio
 
 MERCHANT_ID = uuid.UUID(TEST_MERCHANT_ID)
@@ -36,7 +37,9 @@ MERCHANT_ID = uuid.UUID(TEST_MERCHANT_ID)
 # ---------------------------------------------------------------------------
 
 
-async def _seed_costed_stock(db_session, quantity: Decimal = Decimal("10"), unit_cost: Decimal = Decimal("2.5")):
+async def _seed_costed_stock(
+    db_session, quantity: Decimal = Decimal("10"), unit_cost: Decimal = Decimal("2.5")
+):
     """建一个带成本的批次（白菜/product_id=1），供销售/报损消耗与成本化。"""
     async with db_session() as session:
         await create_batch(

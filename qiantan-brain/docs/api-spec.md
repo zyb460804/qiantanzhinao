@@ -1,473 +1,127 @@
-# 千摊智脑 API 接口文档
+# API 规范（模块地图版）
 
-> 版本: 0.1.0 | 更新日期: 2026-07-11
-> Base URL: `http://localhost:8000/api/v1`
-
-所有接口遵循 REST 风格,返回统一信封格式。本文档与代码同步,共 **8 个路由模块、25 个端点**。
-
----
-
-## 一、通用约定
-
-### 1.1 统一响应信封
-
-```json
-{
-  "code": 0,
-  "message": "success",
-  "data": { ... }
-}
-```
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `code` | int | `0` = 成功,非零 = 业务错误 |
-| `message` | string | 状态描述 |
-| `data` | object/array/null | 业务数据负载 |
-
-### 1.2 错误处理
-
-| HTTP 状态 | 含义 |
-|-----------|------|
-| 200 | 请求成功(可能 code≠0 表示业务错误) |
-| 422 | 参数校验失败(缺失/类型错误) |
-| 422 | 请求体解析失败 |
-| 500 | 服务端内部错误 |
-
-### 1.3 商户标识
-
-几乎所有业务接口需要 `merchant_id`(UUID)。当前 MVP 默认商户 ID 由种子脚本创建。
+> 本文档描述后端 API 的**结构性契约**：模块划分、统一错误信封、分页约定与鉴权口径。
+> 它**不再逐个手抄端点**——端点级契约（路径参数、请求体、响应 schema）以**运行时 OpenAPI 文档为准**：后端启动后访问 `http://localhost:8000/docs`（Swagger UI）或 `http://localhost:8000/redoc`。
+>
+> 数字口径：2026-10-01 从代码提取（`grep -c "@router\." app/routers/*.py` 等）。代码演进后以 /docs 实测为准。
 
 ---
 
-## 二、语音记账模块 `/voice`
+## 1. 定位
 
-### POST `/voice/upload`
-上传录音文件。MVP 阶段 ASR 模拟,需配合 `/parse-text` 完成解析。
+千摊智脑后端是一套 FastAPI 单体服务，同时服务三类调用方：
 
-**请求**:`multipart/form-data`
-| 字段 | 类型 | 必填 | 说明 |
-|------|------|------|------|
-| `merchant_id` | UUID | 是 | 商户ID |
-| `audio` | file | 是 | 音频文件(.mp3/.wav,≤60s) |
+- **微信小程序**（摊主/员工）：调用 `/api/v1/*` 业务路由，Bearer JWT 鉴权（微信 code2session 换发）；
+- **Web 管理后台**（平台管理员）：调用 `/api/admin/*` 路由，HttpOnly Cookie 会话；
+- **边缘设备 / 租户门户**：前者走 `/api/v1/edge/*` 设备密钥鉴权，后者走 `/api/v1/tenant/*` 自助门户。
 
-**响应**:
-```json
-{
-  "code": 0,
-  "data": {
-    "voice_log_id": "uuid",
-    "asr_text": "",
-    "parsed": null
-  }
-}
-```
-
-### POST `/voice/parse-text`
-直接提交文本进行语义解析(联调主入口)。
-
-**请求**:`application/json`
-```json
-{
-  "merchant_id": "uuid",
-  "text": "今天进了白菜50斤，三毛钱一斤"
-}
-```
-
-**响应**:
-```json
-{
-  "code": 0,
-  "data": {
-    "voice_log_id": "uuid",
-    "asr_text": "今天进了白菜50斤，三毛钱一斤",
-    "parsed": {
-      "event_type": "purchase",
-      "product": "白菜",
-      "product_id": 1,
-      "quantity": 50,
-      "unit": "斤",
-      "unit_cost": 0.3,
-      "total_cost": 15.0,
-      "confidence": 0.85,
-      "missing_fields": [],
-      "voice_log_id": "uuid"
-    }
-  }
-}
-```
-
-| parsed 字段 | 类型 | 说明 |
-|-------------|------|------|
-| `event_type` | string | `purchase`/`sale`/`waste`/`unknown` |
-| `product` | string? | 商品名(可能为空) |
-| `product_id` | int? | 数据库品类ID |
-| `quantity` | float? | 数量 |
-| `unit` | string | 单位(默认"斤") |
-| `unit_cost` | float? | 进价(采购时) |
-| `unit_price` | float? | 售价(销售时) |
-| `total_cost`/`total_revenue` | float? | 总金额 |
-| `confidence` | float | 0~1 置信度 |
-| `missing_fields` | string[] | 缺失字段名 |
-
-### GET `/voice/logs`
-查询语音记账历史。
-
-**查询参数**:
-| 参数 | 类型 | 默认 | 说明 |
-|------|------|------|------|
-| `merchant_id` | UUID | — | 商户ID |
-| `page` | int | 1 | 页码 |
-| `limit` | int | 20 | 每页条数 |
-
-**响应**:`data` 为 voice_log 数组,含 `asr_text`、`parsed_event`、`status`、`created_at`。
-
-### POST `/voice/correct`
-修正解析结果。
-
-**请求**:
-```json
-{
-  "voice_log_id": "uuid",
-  "corrections": { "product": "菠菜" }
-}
-```
-
-### POST `/voice/confirm`
-确认解析结果,触发库存入库。
-
-**请求**:
-```json
-{ "voice_log_id": "uuid" }
-```
-
-**效果**:写入 `inventory_records`,更新 `voice_logs.status = "confirmed"`。
+当前共 **36 个路由模块、约 248 个端点**：业务路由 24 模块 192 端点（含 behavior 的 feedback 子路由）、admin 路由 11 模块 50 端点、租户门户 1 模块 4 端点，另有 main.py 注册的 2 个应用级健康检查端点。
 
 ---
 
-## 三、视觉识别模块 `/vision`
+## 2. 模块 API 地图
 
-### GET `/vision/categories`
-获取支持的 15 类商品列表。
+### 2.1 业务路由（`/api/v1`，24 模块 192 端点）
 
-### POST `/vision/recognize`
-上传商品图片返回识别结果(边缘端 YOLOv8-nano 推理,后端为代理)。
+| 模块 | 前缀 | 职责 | 端点数 |
+|------|------|------|-------|
+| accounts | `/api/v1/accounts` | 客户往来账（赊账欠款本/回款） | 6 |
+| advice | `/api/v1` | AI 每日建议 + 沙盘 what-if/场景模拟 | 3 |
+| ai_actions | `/api/v1/ai-actions` | AI 建议的执行记录与统计 | 4 |
+| anomalies | `/api/v1/anomalies` | 销量异常检测 | 2 |
+| auth | `/api/v1/auth` | 商户登录（微信 code2session）、token 与 PIN | 7 |
+| behavior | `/api/v1/behavior` | 摊主行为画像与反馈（另有 feedback 子路由挂 `/api/v1/feedback`） | 2 (+1) |
+| catalog | `/api/v1/catalog` | SKU/别名/规格/单位换算/供应商比价 | 28 |
+| device | `/api/v1/devices` | 树莓派设备注册/心跳/价签同步 | 7 |
+| edge | `/api/v1/edge` | 边缘端数据摄入与设备鉴权（Device ID + API Key） | 7 |
+| environment | `/api/v1/env` | 天气与环境系数 | 5 |
+| expense | `/api/v1/expenses` | 费用记账（摊位费/水电等） | 7 |
+| food_safety | `/api/v1/food-safety` | 批次追溯/证书/问题上报 | 13 |
+| insights | `/api/v1/insights` | 智能分析（动态定价/报童最优进货量） | 2 |
+| inventory | `/api/v1/inventory` | 库存查询/批次/盘点 | 14 |
+| market_admin | `/api/v1/market-admin` | 市场管理端（商户入场/巡检/投诉/通知） | 9 |
+| operations | `/api/v1/ops` | 损耗/临期促销/客户赊账/数据导出 | 16 |
+| pos | `/api/v1/pos` | 收银下单/多支付方式/退款/日结 | 12 |
+| purchase | `/api/v1/purchase` | 采购清单/下单/验收/退货/供应商付款 | 11 |
+| reconciliation | `/api/v1/reconciliation` | 微信/支付宝渠道账单对账 | 9 |
+| reports | `/api/v1/reports` | 日报/周报/月报（支持历史回看） | 5 |
+| staff | `/api/v1/staff` | 员工/6 角色/14 项权限 | 7 |
+| twin | `/api/v1/twin` | 数字孪生（库存镜像/趋势/风险雷达） | 4 |
+| vision | `/api/v1/vision` | 拍照识货（YOLO 识别→入库/出库） | 3 |
+| voice | `/api/v1/voice` | 语音/文字记账：上传、解析、确认、纠错、作废 | 8 |
 
-**请求**:`multipart/form-data`
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `merchant_id` | UUID | 商户ID |
-| `image` | file | 商品图片 |
+### 2.2 平台管理路由（`/api/admin`，11 模块 50 端点）
 
-**响应**:
-```json
-{
-  "code": 0,
-  "data": {
-    "detections": [
-      { "product_id": 1, "name": "白菜", "confidence": 0.92 }
-    ],
-    "suggested_product": { "product_id": 1, "name": "白菜" },
-    "processing_time_ms": 85
-  }
-}
-```
+| 模块 | 前缀 | 职责 | 端点数 |
+|------|------|------|-------|
+| admins | `/api/admin/admins` | 平台管理员 CRUD + 角色分配 | 3 |
+| auth | `/api/admin` | 管理后台登录/登出/权限矩阵 | 4 |
+| dashboard | `/api/admin` | 平台数据看板统计 | 3 |
+| audit | `/api/admin` | 管理员操作审计日志 | 1 |
+| export | `/api/admin/export` | 平台数据 CSV 导出 | 1 |
+| invoices | `/api/admin/invoices` | 发票（生成/标记已付/自动生成） | 6 |
+| operations | `/api/admin/operations` | 运维监控（健康检查/死信队列/设备） | 10 |
+| plans | `/api/admin/plans` | 套餐 CRUD + 配额 + 功能开关 | 4 |
+| subscriptions | `/api/admin/subscriptions` | 订阅（创建/升级/取消/激活） | 6 |
+| tenants | `/api/admin/tenants` | 租户管理 + 接入向导 | 7 |
+| usage | `/api/admin/usage` | 按租户用量监控 + 人工记账 | 5 |
 
----
+### 2.3 租户门户（`/api/v1/tenant`，1 模块 4 端点）
 
-## 四、库存管理模块 `/inventory`
+| 模块 | 前缀 | 职责 | 端点数 |
+|------|------|------|-------|
+| tenant/portal | `/api/v1/tenant` | 租户自助：订阅/用量/发票/密钥 | 4 |
 
-### GET `/inventory/current`
-查询当前库存(聚合后)。
+### 2.4 应用级端点（main.py 直挂）
 
-**查询参数**:`merchant_id`(UUID)
-
-**响应**:
-```json
-{
-  "code": 0,
-  "data": [
-    {
-      "product_id": 1,
-      "product_name": "白菜",
-      "current_qty": 35.0,
-      "unit": "斤",
-      "avg_cost": 0.35
-    }
-  ]
-}
-```
-
-### GET `/inventory/history`
-查询库存变动历史。
-
-**查询参数**:
-| 参数 | 类型 | 说明 |
-|------|------|------|
-| `merchant_id` | UUID | 商户ID |
-| `product_id` | int? | 品类筛选 |
-| `start` | date? | 起始日期 |
-| `end` | date? | 结束日期 |
-| `page`/`limit` | int | 分页 |
-
-### GET `/inventory/alerts`
-临期/缺货预警列表。
+| 端点 | 职责 |
+|------|------|
+| `GET /api/v1/health` | 存活探针 |
+| `GET /api/v1/health/detailed` | 依赖明细健康检查 |
 
 ---
 
-## 五、经营建议模块 `/advice` + `/simulate`
+## 3. 错误信封契约
 
-### GET `/advice/daily`
-今日经营建议(三行式可解释格式)。读取环境数据 + 库存 + 历史销量,为每个活跃品类生成建议。
+统一信封由 `backend/app/core/error_codes.py` 定义，main.py 全局异常处理器生成：
 
-**查询参数**:`merchant_id`(UUID)
+- **成功**：`{"code": 0, "message": "...", "data": ...}`（`code=0` 为成功保留值）
+- **错误**：`{"code": <五位数业务码>, "message": <detail 字符串>, "detail": <detail 原样>}`
 
-**响应**:
-```json
-{
-  "code": 0,
-  "data": {
-    "recommendations": [
-      {
-        "product_id": 1,
-        "product_name": "白菜",
-        "suggestion": "建议明日采购白菜22斤",
-        "basis": [
-          { "factor": "近7日平均销量", "value": "18斤", "impact": "+" },
-          { "factor": "周末客流", "value": "预计增加12%", "impact": "+" },
-          { "factor": "当前库存", "value": "不足1天", "impact": "+" }
-        ],
-        "risk_warning": "若明日降雨概率超过50%，建议减少至15斤",
-        "recommended_qty": 22,
-        "confidence": 0.78
-      }
-    ],
-    "env_summary": {
-      "temp_high": 28, "rainfall_prob": 20, "is_weekend": false
-    },
-    "recommendation_ids": ["uuid", "uuid"]
-  }
-}
-```
+分段规则（五位数 = HTTP 状态码 × 100，后两位预留段内细分）：
 
-### POST `/simulate/what-if`
-单方案 What-if 模拟(价格弹性 + 损耗 + 基准对比)。
+| 业务码 | 语义 | HTTP |
+|--------|------|------|
+| 40000 | 参数类 | 400 |
+| 40100 | 未认证/凭证失效 | 401 |
+| 40300 | 越权 | 403 |
+| 40400 | 资源不存在 | 404 |
+| 40900 | 状态冲突（如日结锁定后冲正） | 409 |
+| 42200 | 校验失败 | 422 |
+| 42900 | 配额/频控 | 429 |
+| 50000 | 服务端错误 | 500 及其余 5xx |
 
-**请求**:
-```json
-{
-  "merchant_id": "uuid",
-  "product_id": 1,
-  "scenario": {
-    "purchase_qty": 50,
-    "unit_cost": 0.3,
-    "unit_price": 1.5
-  }
-}
-```
-
-**响应**:
-```json
-{
-  "code": 0,
-  "data": {
-    "input": { "purchase_qty": 50, "unit_cost": 0.3, "unit_price": 1.5 },
-    "output": {
-      "estimated_sales": 35.0,
-      "estimated_revenue": 52.50,
-      "total_cost": 15.00,
-      "waste_qty": 12.8,
-      "waste_loss": 1.92,
-      "net_profit": 35.58,
-      "margin_rate": 2.37,
-      "waste_rate": 0.26
-    },
-    "comparison": {
-      "baseline_net_profit": 28.00,
-      "improvement": 7.58,
-      "verdict": "有利：模拟方案优于基准方案",
-      "recommendation": "预计净收益36元，损耗率26%在可接受范围内"
-    }
-  }
-}
-```
-
-### POST `/simulate/scenario`
-多方案对比(保守/基准/激进三档)。
-
-**请求**:同 what-if,返回 `data.multi` 数组含三个方案的净收益/损耗率对比。
+兼容性铁律：错误响应**只能加字段不能改形状**——小程序端 catch 读 `err.body.detail || err.body.message`，`detail` 必须原样保留。精确段内码通过 `BizHTTPException(biz_code=...)` 携带（如 40901 日结锁定）。
 
 ---
 
-## 六、环境数据模块 `/env`
+## 4. 分页约定
 
-### GET `/env/today`
-今日环境数据(缓存优先 → 和风API → mock 降级)。
+列表端点统一 `page` / `limit` 参数，收口在 `app/core/pagination.py`：
 
-**查询参数**:`city`(string,默认"上海")
-
-**响应**:
-```json
-{
-  "code": 0,
-  "data": {
-    "date": "2026-07-11",
-    "temp_high": 32.5,
-    "temp_low": 26.0,
-    "weather_type": "多云",
-    "rainfall_prob": 30.0,
-    "is_holiday": false,
-    "is_weekend": false,
-    "day_of_week": 4,
-    "source": "qweather"
-  }
-}
-```
-
-`source` 取值:`cached` / `qweather` / `mock`
-
-### GET `/env/forecast`
-未来 3 日预报。
-
-### GET `/env/history`
-环境数据历史(分页)。
+- `page` 从 1 起，`page < 1` 归 1；
+- `limit` 合法区间 **[1, 100]**，超上限 clamp 到 100（防大 limit 拉全表），回显 clamp 后的值；
+- **RA-12**：`limit ≤ 0` 返回空列表 `{"code": 0, "data": [], "meta": {"page": page, "limit": 0}}`，而非报错或回退默认值（防 SQLite `LIMIT -N` 泄全量）；
+- 响应 `meta` 回显 `{"page": ..., "limit": ...}`。
 
 ---
 
-## 七、数字孪生模块 `/twin`
+## 5. 认证与权限
 
-### GET `/twin/dashboard`
-首页聚合 KPI(今日收入/支出/毛利/风险评分)。
-
-**响应**:
-```json
-{
-  "code": 0,
-  "data": {
-    "today_revenue": 156.0,
-    "today_cost": 85.0,
-    "today_profit": 71.0,
-    "risk_score": 45,
-    "total_inventory_qty": 235,
-    "expiring_count": 3
-  }
-}
-```
-
-### GET `/twin/inventory-mirror`
-库存镜像(按品类聚合)。
-
-**响应**:
-```json
-{
-  "code": 0,
-  "data": {
-    "by_category": [
-      { "category": "叶菜类", "total_qty": 85, "product_count": 3 },
-      { "category": "根茎类", "total_qty": 60, "product_count": 2 }
-    ]
-  }
-}
-```
-
-### GET `/twin/business-mirror`
-经营镜像(7/30 日趋势)。
-
-**响应**:含 `sales_7d` 数组,每项 `{date, revenue, cost, profit}`。
-
-### GET `/twin/risk-mirror`
-风险镜像(六维度评分)。
-
-**响应**:
-```json
-{
-  "code": 0,
-  "data": {
-    "inventory_risk": 65,
-    "weather_risk": 45,
-    "waste_risk": 70,
-    "capital_risk": 30,
-    "category_concentration_risk": 40,
-    "customer_flow_risk": 25,
-    "overall_risk": 46
-  }
-}
-```
+小程序侧 Bearer JWT（微信 code2session 换发，`app/core/security.py`），admin 侧 HttpOnly Cookie（邮箱 + bcrypt）；业务请求经门禁链 `JWT 认证 → 租户状态 → 订阅有效性 → 套餐功能开关 → 配额检查`（`app/core/tenant_context.py`），敏感操作受员工 14 项细粒度权限矩阵约束（`app/routers/staff.py` + `app/models/staff.py`）。
 
 ---
 
-## 八、经验云模块 `/cloud`
+## 6. 端点级契约声明
 
-> 注：千摊经验云功能已于 2026-08-16 下线，`/cloud` 路由已删除，本节为历史设计留档。
-
-匿名跨商户知识聚合(隐私保护,最小样本数 3)。
-
-### GET `/cloud/weather-rules`
-天气对销量的影响规则(基于全平台数据相关性)。
-
-### GET `/cloud/benchmarks`
-品类经营基准(同行平均周转率/损耗率,需≥3商户样本)。
-
-**查询参数**:`category_group`(string?)
-
-### GET `/cloud/top-products`
-本周热卖品类 Top N。
-
----
-
-## 九、行为学习模块 `/behavior`
-
-### GET `/behavior/profile`
-商户行为画像(保守/平衡/激进三型)。
-
-**查询参数**:`merchant_id`(UUID)
-
-**响应**:
-```json
-{
-  "code": 0,
-  "data": {
-    "purchase_style": "balanced",
-    "style_label": "平衡型",
-    "adoption_rate": 0.65,
-    "avg_overbuy_ratio": 0.12,
-    "total_recommendations": 40,
-    "adopted_count": 26
-  }
-}
-```
-
-`purchase_style` 取值:`conservative` / `balanced` / `aggressive`
-
-### POST `/behavior/feedback`
-提交建议采纳反馈(用于行为学习)。
-
-**请求**:
-```json
-{
-  "recommendation_id": "uuid",
-  "was_adopted": true,
-  "actual_qty": 20
-}
-```
-
----
-
-## 十、健康检查
-
-### GET `/api/v1/health`
-服务健康检查(无需认证)。
-
-**响应**:
-```json
-{ "code": 0, "message": "ok", "data": { "version": "0.1.0" } }
-```
-
----
-
-## 附录:小程序请求约定
-
-小程序 `app.js` 的 `request()` 封装:
-- 自动拼接 Base URL + 路径
-- 自动展开 `{code, data}` 信封,Promise resolve 时直接返回 `data`
-- 默认商户 ID 通过 `getMerchantId()` 获取
+> **以运行时 `/docs`（OpenAPI 3）为唯一权威**：路径参数、请求/响应 schema、枚举值、必填项均以运行时生成的内容为准。本文的模块地图与计数是代码快照，用于导航与容量评估；两者冲突时以 `/docs` 为准，并欢迎提 issue 修正本文数字。

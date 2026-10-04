@@ -2,8 +2,11 @@
  * 决策沙盘页 — What-if 模拟 + 三种方案对比（纯 CSS 横条）
  */
 var app = getApp();
+var skinBehavior = require('../../utils/skin-behavior');
 
 Page({
+  behaviors: [skinBehavior],
+
   data: {
     // 商品选择
     products: [],
@@ -26,7 +29,7 @@ Page({
   },
 
   onLoad: function () {
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
     this.loadProducts();
   },
 

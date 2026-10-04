@@ -1,6 +1,10 @@
 var app = getApp();
 var offlineSync = require('../../utils/offline-sync');
 var TimeFormat = require('../../utils/time-format'); // QA2-15：UTC ISO → CST「MM-DD HH:mm」
+var skinBehavior = require('../../utils/skin-behavior');
+// P1 优化：展示层金额千分位（fmt.money）+ 价格异常判定（fmt.isAbnormalPrice）。
+// 注意：结算/金额计算仍用下方本地 money()（四舍五入到分），fmt 只生成 *Text 展示字段。
+var fmt = require('../../utils/format');
 
 // 金额四舍五入到分。加 Number.EPSILON 规避 JS 浮点边界值（1.005、2.675）被错位。
 function money(value) {
@@ -19,12 +23,30 @@ function cstToday() {
   return cst.getUTCFullYear() + '-' + String(cst.getUTCMonth() + 1).padStart(2, '0') + '-' + String(cst.getUTCDate()).padStart(2, '0');
 }
 
+// P1-3：商品搜索/分页。全量列表存 this._allProducts（不进 setData），渲染只放过滤后的前 100 条，
+// 页面触底增量追加，避免数百 SKU 一次性 setData 造成首屏卡顿。
+var PRODUCT_PAGE_SIZE = 100;
+function filterProducts(list, query) {
+  var q = (query || '').trim().toLowerCase();
+  if (!q) return list;
+  return list.filter(function (item) {
+    var name = item.sku_name || item.product_name || '';
+    return String(name).toLowerCase().indexOf(q) >= 0;
+  });
+}
+
 Page({
+  behaviors: [skinBehavior],
+
   // 阻止弹窗/卡片内部 tap 冒泡到外层关闭区域。
   stopMaskTap: function () {},
   data: {
     skin: 'noon', loading: true, submitting: false,
     products: [], cart: [], grossAmount: 0, discountAmount: 0, payableAmount: 0,
+    // P1 优化：金额千分位展示字段（与上方数值字段一一对应，WXML 只绑 *Text）
+    grossText: '0.00', discountText: '0.00', payableText: '0.00',
+    // P1-3：商品搜索词 + 可售总数（products 只承载当前渲染的分页子集）
+    productQuery: '', productTotal: 0,
     // 支付
     paymentMethod: 'wechat',
     multiPay: false,  // 组合支付开关
@@ -69,10 +91,12 @@ Page({
   onUnload: function () {
     if (this._netListener) wx.offNetworkStatusChange(this._netListener);
     this._netListener = null;
+    // P1-3：清掉搜索防抖计时器，避免卸载后 setData。
+    if (this._searchTimer) { clearTimeout(this._searchTimer); this._searchTimer = null; }
   },
 
   onShow: function () {
-    this.setData({ skin: app.resolveSkin() });
+    this.applySkin(app.resolveSkin());
     this.loadData();
     this.loadRecentCustomers();   // P2：预加载赊账客户历史
     this.loadSettlement();        // P1：回显今日日结状态，避免误覆盖
@@ -95,21 +119,70 @@ Page({
         if (price === null || price === undefined) price = item.own_sku_price;
         if (price === null || price === undefined) price = item.default_sale_price;
         if (price === null || price === undefined) price = money(Number(item.avg_cost || 0) * 1.3);
+        var finalPrice = money(price);
         return Object.assign({}, item, {
           sku_name: item.own_sku_name || item.sku_name,
           sku_id: item.own_sku_id || item.sku_id || null,
-          sale_price: money(price),
+          sale_price: finalPrice,
+          // P1 优化：商品卡展示字段——千分位价格文本 + 价格异常标记（≥1万 或 ≥成本1000倍）
+          priceText: '¥' + fmt.money(finalPrice),
+          priceWarn: fmt.isAbnormalPrice(finalPrice, item.avg_cost),
           price_is_promotion: item.promotion_price !== null && item.promotion_price !== undefined,
           price_is_estimated: (item.sale_price === null || item.sale_price === undefined) && (item.own_sku_price === null || item.own_sku_price === undefined) && !item.default_sale_price,
         });
       });
-      self.setData({ products: products, records: self.mergePendingRecords(res[1] || []), loading: false, loadError: false });
+      // P1-3：全量商品存实例字段（不进 setData），渲染层只拿「过滤后前 100 条」。
+      self._allProducts = products;
+      self._applyProductList();
+      self.setData({ records: self.mergePendingRecords(res[1] || []), loading: false, loadError: false });
     }).catch(function (err) {
       // P2：区分网络错误与业务错误，避免把「无网络」误显示为「暂无库存」。
       var isNet = err && err.type === 'network_error';
-      self.setData({ loading: false, loadError: true, products: [], records: self.mergePendingRecords([]) });
+      self._allProducts = [];
+      self._applyProductList();
+      self.setData({ loading: false, loadError: true, records: self.mergePendingRecords([]) });
       wx.showToast({ title: isNet ? '网络异常，请检查网络后重试' : '加载商品失败', icon: 'none' });
     });
+  },
+
+  // ==================== 商品搜索 / 分页（P1-3） ====================
+
+  // 以当前搜索词过滤 _allProducts，重置为前 100 条渲染。loadData / 搜索 / 清空统一走这里，
+  // 保证刷新后仍保留搜索态。
+  _applyProductList: function () {
+    var base = filterProducts(this._allProducts || [], this.data.productQuery);
+    this._displayBase = base;
+    this._displayed = Math.min(base.length, PRODUCT_PAGE_SIZE);
+    this.setData({
+      products: base.slice(0, this._displayed),
+      productTotal: (this._allProducts || []).length
+    });
+  },
+
+  onProductSearchInput: function (e) {
+    var self = this;
+    var value = e.detail.value;
+    // 200ms 防抖，避免每个按键都全量过滤 + setData。
+    if (this._searchTimer) clearTimeout(this._searchTimer);
+    this._searchTimer = setTimeout(function () {
+      self._searchTimer = null;
+      self.setData({ productQuery: value });
+      self._applyProductList();
+    }, 200);
+  },
+
+  onProductSearchClear: function () {
+    if (this._searchTimer) { clearTimeout(this._searchTimer); this._searchTimer = null; }
+    this.setData({ productQuery: '' });
+    this._applyProductList();
+  },
+
+  // 页面触底增量追加下一批 100 条（基于当前过滤集）。
+  onReachBottom: function () {
+    if (!this._displayBase || this._displayed >= this._displayBase.length) return;
+    var next = this._displayBase.slice(this._displayed, this._displayed + PRODUCT_PAGE_SIZE);
+    this._displayed += next.length;
+    this.setData({ products: this.data.products.concat(next) });
   },
 
   loadHeldOrders: function () {
@@ -184,11 +257,16 @@ Page({
     if (Number(product.sale_price) <= 0) {
       wx.showModal({ title: '设置售价', editable: true, placeholderText: '请输入每' + product.unit + '售价', success: function (r) {
         var price = Number(r.content);
-        if (r.confirm && price > 0) {
+        // X16：售价合法区间与后端口径对齐为 (0, 1000000]（0 与 100 万均不含/含边界——
+        // 后端为 0~100 万含上界，原前端只校验 >0、无上限，边界提示不一致）。
+        // 校验失败只弹这一个 toast，且不加购、不发 PUT（_persistSkuPrice 的后端错误
+        // 兜底 toast 与 app 层 422 toast 由此不再触发，消除双 toast）；
+        // NaN/Infinity 不满足区间条件，同样落到此提示分支。
+        if (r.confirm && price > 0 && price <= 1000000) {
           // P2：弹框输入的售价同步写回 SKU 档案，避免下次加购重复输入。
           self._persistSkuPrice(product, price);
           self.addToCart(product, price);
-        } else if (r.confirm) wx.showToast({ title: '售价必须大于0', icon: 'none' });
+        } else if (r.confirm) wx.showToast({ title: '售价需大于0且不超过100万', icon: 'none' });
       }});
       return;
     }
@@ -197,6 +275,8 @@ Page({
 
   // P2：调用已有 PUT /catalog/skus/{id} 写回 default_sale_price。
   // 失败不阻塞加购（仅本次有效），由 toast 提示。
+  // X16：加购入口已按 (0, 1000000] 前端校验，正常不会带超限价格走到这里；
+  // 本方法的失败 toast 仅作绕过前端（极端/并发场景）时的兜底，保留不删。
   _persistSkuPrice: function (product, price) {
     if (!product || !product.sku_id) return;
     app.request({
@@ -223,7 +303,8 @@ Page({
       // P1：current_qty <= 0 才视为库存不足；余量不足 1 斤时，默认加购全部余量。
       if (stock <= 0) { wx.showToast({ title: '库存不足', icon: 'none' }); return; }
       var initQty = stock < 1 ? money(stock) : 1;
-      cart.push({ product_id: product.product_id, sku_id: product.sku_id, product_name: product.sku_name || product.product_name, quantity: initQty, max_qty: product.current_qty, unit: product.unit, unit_price: money(price) });
+      // avg_cost 仅供购物车行「价格异常」判定用（不参与结算，order.items 不携带）
+      cart.push({ product_id: product.product_id, sku_id: product.sku_id, product_name: product.sku_name || product.product_name, quantity: initQty, max_qty: product.current_qty, unit: product.unit, unit_price: money(price), avg_cost: product.avg_cost });
     }
     this.updateCart(cart);
   },
@@ -254,9 +335,20 @@ Page({
 
   updateCart: function (cart) {
     var gross = 0;
-    cart.forEach(function (item) { item.line_total = money(item.quantity * item.unit_price); gross += item.line_total; });
+    cart.forEach(function (item) {
+      item.line_total = money(item.quantity * item.unit_price);
+      // P1 优化：购物车行展示字段——千分位单价/小计 + 价格异常标记；原数值字段保持不动
+      item.unitPriceText = fmt.money(item.unit_price);
+      item.lineTotalText = fmt.money(item.line_total);
+      item.priceWarn = fmt.isAbnormalPrice(item.unit_price, item.avg_cost);
+      gross += item.line_total;
+    });
     var discount = Math.min(this.data.discountAmount, gross);
-    this.setData({ cart: cart, grossAmount: money(gross), discountAmount: money(discount), payableAmount: money(gross - discount) });
+    var grossR = money(gross), discountR = money(discount), payableR = money(gross - discount);
+    this.setData({
+      cart: cart, grossAmount: grossR, discountAmount: discountR, payableAmount: payableR,
+      grossText: fmt.money(grossR), discountText: fmt.money(discountR), payableText: fmt.money(payableR)
+    });
     this._updatePaySplit();
   },
 
@@ -264,7 +356,11 @@ Page({
     var self = this;
     wx.showModal({ title: '整单优惠', editable: true, content: String(this.data.discountAmount), placeholderText: '输入优惠金额', success: function (r) {
       var value = money(r.content);
-      if (r.confirm && value >= 0 && value <= self.data.grossAmount) { self.setData({ discountAmount: value, payableAmount: money(self.data.grossAmount - value) }); self._updatePaySplit(); }
+      if (r.confirm && value >= 0 && value <= self.data.grossAmount) {
+        var payable = money(self.data.grossAmount - value);
+        self.setData({ discountAmount: value, payableAmount: payable, discountText: fmt.money(value), payableText: fmt.money(payable) });
+        self._updatePaySplit();
+      }
       else if (r.confirm) wx.showToast({ title: '优惠金额不合法', icon: 'none' });
     }});
   },
@@ -409,7 +505,7 @@ Page({
     if (order.payments) payload.payments = order.payments;
 
     app.request({ url: '/pos/orders', method: 'POST', data: payload }).then(function () {
-      self.setData({ submitting: false, cart: [], grossAmount: 0, discountAmount: 0, payableAmount: 0, multiPay: false, paySplit: {} });
+      self.setData({ submitting: false, cart: [], grossAmount: 0, discountAmount: 0, payableAmount: 0, grossText: '0.00', discountText: '0.00', payableText: '0.00', multiPay: false, paySplit: {} });
       wx.showToast({ title: '¥' + order.payable + ' 已入账', icon: 'none' });
       self.loadData();
     }).catch(function (err) {
@@ -419,7 +515,7 @@ Page({
         var pending = wx.getStorageSync('pendingPosOrders') || [];
         pending.unshift(order);
         wx.setStorageSync('pendingPosOrders', pending);
-        self.setData({ cart: [], grossAmount: 0, discountAmount: 0, payableAmount: 0, multiPay: false, paySplit: {}, pendingCount: self.data.pendingCount + 1 });
+        self.setData({ cart: [], grossAmount: 0, discountAmount: 0, payableAmount: 0, grossText: '0.00', discountText: '0.00', payableText: '0.00', multiPay: false, paySplit: {}, pendingCount: self.data.pendingCount + 1 });
         wx.showToast({ title: '离线保存，网络恢复后自动入账', icon: 'none' });
         self.loadData();
       } else {
@@ -495,7 +591,7 @@ Page({
     // P2：customer_name 走后端 HoldOrderRequest 字段，使赊账挂单可被识别。
     if (customerName) payload.customer_name = customerName;
     app.request({ url: '/pos/orders/hold', method: 'POST', data: payload }).then(function () {
-      self.setData({ submitting: false, cart: [], grossAmount: 0, discountAmount: 0, payableAmount: 0 });
+      self.setData({ submitting: false, cart: [], grossAmount: 0, discountAmount: 0, payableAmount: 0, grossText: '0.00', discountText: '0.00', payableText: '0.00' });
       wx.showToast({ title: customerName ? '赊账挂单已保存' : '订单已挂起', icon: 'none' });
       self.loadHeldOrders();
     }).catch(function (err) {

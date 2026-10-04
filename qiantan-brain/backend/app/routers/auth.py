@@ -1,20 +1,32 @@
-"""鉴权路由（P0-1）：微信登录、获取当前商户、刷新令牌。
+"""鉴权路由（P0-1）：微信登录、获取当前商户、刷新令牌 + 多摊位绑定/切换。
 
 小程序流程：
   wx.login() → 拿到 code → POST /api/v1/auth/wechat-login {code}
   → 后端 code2session 换 openid → 绑定/创建 Merchant → 签发 JWT
   → 此后所有请求带 Authorization: Bearer <jwt>
+
+多摊位（MVP）：同一微信号可归属多个商户（每摊位=一商户）。
+  - owner 归属：Merchant.wechat_openid（登录即选中，行为与历史完全一致）
+  - member 归属：merchant_bindings 表（邀请码兑换建立）
+  登录响应 data.merchants 附带可用商户列表；/auth/merchants、
+  /auth/switch-merchant、/auth/bindings* 提供列表/切换/绑定能力。
 """
 
 from __future__ import annotations
 
+import secrets
+import uuid
+from datetime import UTC, datetime, timedelta
+
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.rate_limiter import check_wechat_login_rate_limit
 from app.core.security import (
     create_access_token,
@@ -25,9 +37,9 @@ from app.core.security import (
 )
 from app.database import get_db
 from app.models.merchant import Merchant
+from app.models.merchant_binding import BindingInvite, MerchantBinding
 from app.models.saas import Tenant
 from app.schemas.auth import (
-    LoginData,
     LogoutResponse,
     MerchantInfo,
     MerchantUpdateRequest,
@@ -35,7 +47,6 @@ from app.schemas.auth import (
     RefreshResponse,
     TokenData,
     WechatLoginRequest,
-    WechatLoginResponse,
 )
 from app.schemas.common import AnyResponse
 
@@ -86,7 +97,120 @@ def _merchant_to_info(m: Merchant) -> MerchantInfo:
     )
 
 
-@router.post("/wechat-login", response_model=WechatLoginResponse)
+# ── 多摊位（MVP）：同一微信号绑定/切换多个商户 ─────────────────
+#
+# 归属语义：
+#   - owner：Merchant.wechat_openid == openid（登录逻辑不变，仍选它）
+#   - member：merchant_bindings 行（owner 在另一摊位签码、本微信号兑换）
+# 安全基线：openid 只信当前 token 主体商户行（merchant.wechat_openid），
+# 绝不取请求体；switch 签发前必须完成真实归属校验，无归属统一 404。
+
+INVITE_TTL_MINUTES = 10  # 邀请码有效期（分钟）
+INVITE_REUSE_WINDOW_SECONDS = 60  # 邀请码签发幂等节流窗口（秒）
+
+
+class SwitchMerchantRequest(BaseModel):
+    """切换摊位请求体（schemas/auth.py 冻结，就地定义）。"""
+
+    merchant_id: str
+
+
+class RedeemInviteRequest(BaseModel):
+    """兑换多摊位邀请码请求体。"""
+
+    code: str
+
+
+def _utcnow_naive() -> datetime:
+    """naive UTC 时间（与 core.security.revoke_token 的归一化约定一致，
+    避免 tz-aware datetime 写 naive TIMESTAMP 列抛 DataError）。"""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _ensure_wechat_principal(merchant: Merchant) -> str:
+    """多摊位端点的主体校验：必须是摊主本人的微信身份。
+
+    判定（P0-1 九轮审计修复，堵二段提权）：
+    - 员工 token（staff_id / role != owner）一律 403：否则收银员可借
+      switch-merchant 拿到摊主其它摊位的 owner token（跨摊位提权）；
+    - token 携带 openid claim（wechat_login / refresh / switch-merchant
+      三处签发点均写入请求者真实 openid）时，claim 必须等于当前商户行的
+      wechat_openid —— 即「摊主本人用自己微信登录的 token」。member 经
+      binding 切换拿到的 token（sub/role 是目标商户 owner 语义、openid
+      是 member 自己）在此被拦截 → 403「仅摊主本人可管理多摊位」，
+      member 只能做日常经营，不能列/切/签码摊主的摊位；
+    - 过渡期回退：claim 缺失（历史存量 token、worker/测试手工签发）时，
+      保持与旧行为等价的判定 —— 商户行 wechat_openid 非空即放行。
+      服务器侧新签 token 必带 claim，该回退不构成提权面；待存量 token
+      全部过期后可收紧为强制要求 claim 存在。
+
+    返回值即 openid（绑定主体，不信任请求体）；调用方据此做归属校验
+    与 binding 写入。
+    """
+    role = getattr(merchant, "_token_role", None) or merchant.role
+    staff_id = getattr(merchant, "_token_staff_id", None)
+    if staff_id is not None or role != "owner":
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail="仅摊主本人可管理多摊位",
+        )
+    if not merchant.wechat_openid:
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail="当前商户未绑定微信身份",
+        )
+    token_openid = getattr(merchant, "_token_openid", None)
+    if token_openid is not None and token_openid != merchant.wechat_openid:
+        # member 经 switch 得到的 token：role/sub 是目标商户 owner 语义，
+        # 但 openid 是 member 本人 ≠ 商户行 owner openid → 不是摊主本人。
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail="仅摊主本人可管理多摊位",
+        )
+    return merchant.wechat_openid
+
+
+async def _list_merchant_choices(
+    db: AsyncSession, openid: str, current_merchant_id: uuid.UUID
+) -> list[dict]:
+    """微信号可用商户列表：owner（openid 归属）∪ member（binding）。
+
+    is_current 标记 token 当前指向的商户；同一商户既有 owner 归属又有
+    binding 时以 owner 为准去重；member 条目按绑定时间排序展示。
+    """
+    choices: dict[uuid.UUID, dict] = {}
+
+    result = await db.execute(select(Merchant).where(Merchant.wechat_openid == openid))
+    for m in result.scalars():
+        choices[m.id] = {
+            "merchant_id": str(m.id),
+            "name": m.name,
+            "role": "owner",
+            "is_current": m.id == current_merchant_id,
+        }
+
+    result = await db.execute(
+        select(Merchant, MerchantBinding.display_name)
+        .join(MerchantBinding, MerchantBinding.merchant_id == Merchant.id)
+        .where(MerchantBinding.wechat_openid == openid)
+        .order_by(MerchantBinding.created_at)
+    )
+    for m, display_name in result.all():
+        if m.id in choices:
+            continue  # owner 归属优先，避免同商户双条目
+        choices[m.id] = {
+            "merchant_id": str(m.id),
+            "name": display_name or m.name,
+            "role": "member",
+            "is_current": m.id == current_merchant_id,
+        }
+    return list(choices.values())
+
+
+@router.post("/wechat-login", response_model=AnyResponse)
 async def wechat_login(
     body: WechatLoginRequest,
     request: Request,
@@ -100,6 +224,13 @@ async def wechat_login(
       - 进入本函数前先做 IP 维度滑动窗口频控（60 秒 10 次，成功与失败
         都计数），阻断"任意 code 批量创建商户"的资源滥用。dev 环境的
         mock 登录特性保留：合法 code 仍可换 mock openid 正常登录。
+
+    多摊位（MVP，向后兼容）：token 仍签给原逻辑选中的商户（openid 的
+    owner 商户；无则新建，行为与历史完全一致）；响应 data 追加
+    merchants 列表（owner ∪ member 归属）。响应信封从
+    ApiResponse[LoginData] 放宽为 AnyResponse —— schemas/auth.py 冻结，
+    新增字段需绕过 response_model 过滤；既有字段（token/expires_in/
+    is_new/merchant）的取值与序列化结构保持逐字段一致。
     """
     # 频控先行：超限 429，不再触碰 code2session 与数据库
     await check_wechat_login_rate_limit(request)
@@ -144,15 +275,20 @@ async def wechat_login(
     await db.commit()
     await db.refresh(merchant)
 
-    token = create_access_token(merchant.id, merchant.role)
-    return WechatLoginResponse(
+    # 多摊位：该微信号可用的商户列表（owner 归属必含刚选中的 merchant）
+    merchants = await _list_merchant_choices(db, openid, merchant.id)
+
+    # P0-1（九轮审计）：token 写入请求者真实 openid —— 多摊位主体校验依据。
+    token = create_access_token(merchant.id, merchant.role, openid=openid)
+    return AnyResponse(
         code=0,
-        data=LoginData(
-            token=token,
-            expires_in=settings.jwt_expire_minutes * 60,
-            is_new=is_new,
-            merchant=_merchant_to_info(merchant),
-        ),
+        data={
+            "token": token,
+            "expires_in": settings.jwt_expire_minutes * 60,
+            "is_new": is_new,
+            "merchant": _merchant_to_info(merchant).model_dump(),
+            "merchants": merchants,
+        },
     )
 
 
@@ -208,10 +344,15 @@ async def refresh(
                 await revoke_token(db, str(jti), exp)
         except HTTPException:
             pass  # 旧 token 已过期/无效，不阻断 refresh 流程
-    # 从当前请求的 token claim 读 role/staff_id，避免员工 refresh 后被升级为 owner
+    # 从当前请求的 token claim 读 role/staff_id，避免员工 refresh 后被升级为 owner；
+    # P0-1（九轮审计）：openid claim 同样原样轮转 —— member 切换上下文的 token
+    # refresh 后仍是 member 语义（管理端点继续 403），摊主本人 token 保持可用。
     new_role = getattr(merchant, "_token_role", None) or merchant.role
     new_staff_id = getattr(merchant, "_token_staff_id", None)
-    token = create_access_token(merchant.id, role=new_role, staff_id=new_staff_id)
+    new_openid = getattr(merchant, "_token_openid", None)
+    token = create_access_token(
+        merchant.id, role=new_role, staff_id=new_staff_id, openid=new_openid
+    )
     return RefreshResponse(
         code=0,
         data=TokenData(token=token, expires_in=settings.jwt_expire_minutes * 60),
@@ -277,3 +418,221 @@ async def update_preferences(
     merchant.preferences = current
     await db.commit()
     return {"code": 0, "data": current}
+
+
+# ── 多摊位端点：列表 / 切换 / 邀请 / 兑换 / 我的绑定 ────────────
+
+
+@router.get("/merchants", response_model=AnyResponse)
+async def list_my_merchants(
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+):
+    """列出当前微信号可用的商户（多摊位切换器数据源）。
+
+    归属 = owner（token 主体商户行上的 wechat_openid）∪ member（bindings）。
+    is_current 标记当前 token 指向的商户。
+    """
+    openid = _ensure_wechat_principal(merchant)
+    merchants = await _list_merchant_choices(db, openid, merchant.id)
+    return AnyResponse(code=0, data=merchants)
+
+
+@router.post("/switch-merchant", response_model=AnyResponse)
+async def switch_merchant(
+    body: SwitchMerchantRequest,
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+):
+    """切换当前操作摊位：真实归属校验通过后签发目标商户 token。
+
+    安全要点：
+      - 归属校验先行：目标商户 wechat_openid == 当前 openid（owner）或
+        存在对应 merchant_bindings 行（member），二者皆无 → 404，
+        与"商户不存在"同文案，不泄漏目标商户的存在性；
+      - openid 取自当前 token 主体商户行，不信任请求体；
+      - 员工 token 一律 403（防止收银员跨摊位拿 owner token 提权）。
+    响应结构与 wechat-login 一致（含 merchants，is_current 指向目标）。
+    """
+    openid = _ensure_wechat_principal(merchant)
+
+    try:
+        target_id = uuid.UUID(body.merchant_id)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="商户不存在") from None
+
+    target = await db.get(Merchant, target_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="商户不存在")
+
+    if target.wechat_openid != openid:
+        bound = await db.execute(
+            select(MerchantBinding).where(
+                MerchantBinding.wechat_openid == openid,
+                MerchantBinding.merchant_id == target_id,
+            )
+        )
+        if bound.scalar_one_or_none() is None:
+            raise HTTPException(status_code=404, detail="商户不存在")
+
+    # P0-1（九轮审计）：签给目标商户的 token 携带**请求者本人** openid。
+    # member 经 binding 切来的 token（openid=自己 ≠ 目标商户 owner openid）
+    # 会被 _ensure_wechat_principal 拦在管理端点外 —— 只能日常经营；
+    # 摊主本人切自己的摊位则 openid 相等，管理端点继续可用。
+    token = create_access_token(target.id, target.role, openid=openid)
+    merchants = await _list_merchant_choices(db, openid, target.id)
+    return AnyResponse(
+        code=0,
+        data={
+            "token": token,
+            "expires_in": settings.jwt_expire_minutes * 60,
+            "is_new": False,
+            "merchant": _merchant_to_info(target).model_dump(),
+            "merchants": merchants,
+        },
+    )
+
+
+@router.post("/bindings/invite", response_model=AnyResponse)
+async def create_binding_invite(
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+):
+    """为当前商户签发多摊位绑定邀请码（仅摊主本人，10 分钟有效）。
+
+    幂等节流：60 秒内重复请求返回同一张未过期、未使用的邀请码
+    （防抖动 + 防刷码）。code 形如 secrets.token_hex(5).upper()，
+    10 个大写十六进制字符。
+    """
+    _ensure_wechat_principal(merchant)
+    now = _utcnow_naive()
+
+    result = await db.execute(
+        select(BindingInvite)
+        .where(
+            BindingInvite.merchant_id == merchant.id,
+            BindingInvite.used_at.is_(None),
+            BindingInvite.expires_at > now,
+            BindingInvite.created_at >= now - timedelta(seconds=INVITE_REUSE_WINDOW_SECONDS),
+        )
+        .limit(1)
+    )
+    invite = result.scalar_one_or_none()
+
+    if invite is None:
+        # code 撞唯一键时重试（16^10 空间，概率可忽略，3 次足够）
+        for _ in range(3):
+            invite = BindingInvite(
+                merchant_id=merchant.id,
+                code=secrets.token_hex(5).upper(),
+                expires_at=now + timedelta(minutes=INVITE_TTL_MINUTES),
+                created_at=now,
+            )
+            db.add(invite)
+            try:
+                await db.flush()
+                break
+            except IntegrityError:
+                await db.rollback()
+                invite = None
+        if invite is None:
+            raise HTTPException(status_code=500, detail="邀请码生成失败，请稍后重试")
+
+    await db.commit()
+    await db.refresh(invite)
+    return AnyResponse(
+        code=0,
+        data={"code": invite.code, "expires_at": invite.expires_at.isoformat()},
+    )
+
+
+@router.post("/bindings/redeem", response_model=AnyResponse)
+async def redeem_binding_invite(
+    body: RedeemInviteRequest,
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+):
+    """兑换邀请码：把当前微信号绑为目标商户的 member。
+
+    校验顺序（决定幂等 vs 报错）：
+      1. code 不存在 → 400「邀请码无效」
+      2. 已过期（expires_at <= now）→ 400「邀请码已过期」
+      3. 当前 openid 已 owner/member 归属目标商户 → 幂等成功返回
+         （覆盖"同一 code 重复兑换"场景：首次兑换已消费 code 并建 binding）
+      4. code 已被他人使用（used_at 非空）→ 400「邀请码已被使用」
+      5. 建立 binding + 标记 code used_at → 成功
+
+    并发兜底：UNIQUE(wechat_openid, merchant_id) 冲突时回滚按幂等成功处理。
+    """
+    openid = _ensure_wechat_principal(merchant)
+    code = body.code.strip().upper()
+    now = _utcnow_naive()
+
+    result = await db.execute(select(BindingInvite).where(BindingInvite.code == code))
+    invite = result.scalar_one_or_none()
+    if invite is None:
+        raise HTTPException(status_code=400, detail="邀请码无效")
+    if invite.expires_at <= now:
+        raise HTTPException(status_code=400, detail="邀请码已过期")
+
+    target = await db.get(Merchant, invite.merchant_id)
+    if target is None:
+        # 邀请码指向的商户已被删除：与无效码同等对待
+        raise HTTPException(status_code=400, detail="邀请码无效")
+
+    already_bound = target.wechat_openid == openid
+    if not already_bound:
+        result = await db.execute(
+            select(MerchantBinding).where(
+                MerchantBinding.wechat_openid == openid,
+                MerchantBinding.merchant_id == target.id,
+            )
+        )
+        already_bound = result.scalar_one_or_none() is not None
+
+    if not already_bound and invite.used_at is not None:
+        raise HTTPException(status_code=400, detail="邀请码已被使用")
+
+    if not already_bound:
+        db.add(MerchantBinding(wechat_openid=openid, merchant_id=target.id))
+        invite.used_at = now
+        try:
+            await db.commit()
+        except IntegrityError:
+            # 并发重复兑换：唯一约束兜底，另一请求已建 binding → 幂等成功
+            await db.rollback()
+
+    merchants = await _list_merchant_choices(db, openid, merchant.id)
+    return AnyResponse(
+        code=0,
+        data={
+            "merchant_id": str(target.id),
+            "name": target.name,
+            "merchants": merchants,
+        },
+    )
+
+
+@router.get("/bindings", response_model=AnyResponse)
+async def list_my_bindings(
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+):
+    """我的 member 绑定列表（不含 owner 归属的当前商户）。"""
+    openid = _ensure_wechat_principal(merchant)
+    result = await db.execute(
+        select(MerchantBinding, Merchant)
+        .join(Merchant, MerchantBinding.merchant_id == Merchant.id)
+        .where(MerchantBinding.wechat_openid == openid)
+        .order_by(MerchantBinding.created_at)
+    )
+    data = [
+        {
+            "merchant_id": str(m.id),
+            "name": b.display_name or m.name,
+            "display_name": b.display_name,
+            "created_at": b.created_at.isoformat(),
+        }
+        for b, m in result.all()
+    ]
+    return AnyResponse(code=0, data=data)

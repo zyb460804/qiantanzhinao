@@ -19,6 +19,7 @@ dev 环境 mock 登录是有意特性，全部保留：合法 code 仍可正常�
 import sys
 from pathlib import Path
 
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import pytest
@@ -27,6 +28,7 @@ from sqlalchemy import func, select
 
 from app.core import rate_limiter as rl
 from app.models.merchant import Merchant
+
 
 pytestmark = pytest.mark.asyncio
 

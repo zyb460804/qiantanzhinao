@@ -12,6 +12,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.security import get_current_merchant
 from app.database import get_db
 from app.models.audit import AuditLog
@@ -139,7 +140,11 @@ async def pay_supplier(
     idempotency_key = body.idempotency_key
     payable_ids = body.payable_ids or []
     if not payable_ids:
-        raise HTTPException(status_code=400, detail="付款必须选择应付账款")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="付款必须选择应付账款",
+        )
 
     supplier = await db.get(Supplier, supplier_id)
     if not supplier or supplier.merchant_id != merchant.id:

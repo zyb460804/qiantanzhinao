@@ -21,6 +21,7 @@
 """
 
 import uuid
+from decimal import Decimal
 
 import pytest
 from sqlalchemy import select
@@ -32,7 +33,6 @@ from app.models.catalog import ProductSKU
 from app.models.voice import VoiceLog
 from app.services.batch import create_batch
 from app.services.voice_parser import parse_voice_events, parse_voice_text
-from decimal import Decimal
 
 
 pytestmark = pytest.mark.asyncio
@@ -135,9 +135,7 @@ class TestQa201AsrTextSanitized:
 
     async def test_clean_text_unchanged(self, client):
         """正常文本净化为无操作（既有用例口径不变）。"""
-        resp = await client.post(
-            "/api/v1/voice/parse-text", json={"text": "进了土豆20斤"}
-        )
+        resp = await client.post("/api/v1/voice/parse-text", json={"text": "进了土豆20斤"})
         assert resp.status_code == 200
         assert resp.json()["data"]["asr_text"] == "进了土豆20斤"
 
@@ -239,7 +237,9 @@ class TestQa05ChannelSalesInSettlement:
                         "idempotency_key": "qa2-05-offline-sale-1",
                         "event_type": "sale",
                         "product_id": 1,
-                        "quantity": -2,
+                        # QA 2026-10-03 N3：offline-sync 拒绝负数量 sale（客户端
+                        # 按 QA2-03 约定传正数，服务端归一为出库），出库记账不变
+                        "quantity": 2,
                         "unit": "斤",
                         "unit_price": 3,
                         "total_amount": 6,
@@ -267,9 +267,7 @@ class TestQa05ChannelSalesInSettlement:
                 log_id = row["id"]
         assert log_id is not None
 
-        void = await client.post(
-            f"/api/v1/voice/{log_id}/void", json={"reason": "QA2-05 撤销回归"}
-        )
+        void = await client.post(f"/api/v1/voice/{log_id}/void", json={"reason": "QA2-05 撤销回归"})
         assert void.status_code == 200, void.text
 
         settle = await client.get(f"/api/v1/pos/daily-settlement/{cst_today().isoformat()}")
@@ -286,9 +284,7 @@ class TestQa05ChannelSalesInSettlement:
 def _id3_mp3(tag_body: bytes, payload: bytes) -> bytes:
     """构造合法 ID3v2 头的 mp3：10 字节头（synchsafe 标签长）+ 标签体 + 载荷。"""
     size = len(tag_body)
-    synchsafe = bytes(
-        [(size >> 21) & 0x7F, (size >> 14) & 0x7F, (size >> 7) & 0x7F, size & 0x7F]
-    )
+    synchsafe = bytes([(size >> 21) & 0x7F, (size >> 14) & 0x7F, (size >> 7) & 0x7F, size & 0x7F])
     return b"ID3\x03\x00\x00" + synchsafe + tag_body + payload
 
 
@@ -315,9 +311,7 @@ class TestQa211Mp3ContainerSmuggling:
     async def test_id3_with_tag_body_then_mz_rejected(self, client, monkeypatch, tmp_path):
         """带非空 ID3v2 标签体（长度字段正确）夹带 MZ → 剥标签后仍命中 400。"""
         await self._patch_audio_dir(monkeypatch, tmp_path)
-        resp = await self._upload(
-            client, _id3_mp3(b"\x00" * 32, b"MZ\x90\x00" + b"A" * 128)
-        )
+        resp = await self._upload(client, _id3_mp3(b"\x00" * 32, b"MZ\x90\x00" + b"A" * 128))
         assert resp.status_code == 400
 
     async def test_id3_with_pe_signature_rejected(self, client, monkeypatch, tmp_path):
@@ -356,9 +350,7 @@ class TestQa212WasteReportKeyword:
 
     async def test_parse_text_returns_warning(self, client):
         """API：报损话术 → 无事件 + 引导 warning。"""
-        resp = await client.post(
-            "/api/v1/voice/parse-text", json={"text": "白菜报损6.4斤其他"}
-        )
+        resp = await client.post("/api/v1/voice/parse-text", json={"text": "白菜报损6.4斤其他"})
         assert resp.status_code == 200
         data = resp.json()["data"]
         assert data["events"] == []
@@ -368,9 +360,7 @@ class TestQa212WasteReportKeyword:
 
     async def test_confirm_rejects_baosun_log(self, client):
         """报损残留的 pending 记录 confirm 自然拒绝，不错账。"""
-        resp = await client.post(
-            "/api/v1/voice/parse-text", json={"text": "白菜报损6.4斤其他"}
-        )
+        resp = await client.post("/api/v1/voice/parse-text", json={"text": "白菜报损6.4斤其他"})
         log_id = resp.json()["data"]["voice_log_id"]
         confirm = await client.post("/api/v1/voice/confirm", json={"voice_log_id": log_id})
         assert confirm.status_code == 400
@@ -434,9 +424,7 @@ class TestQa214PriceRoundHalfUp:
             json={
                 "client_id": "qa2-14-995",
                 "payment_method": "cash",
-                "items": [
-                    {"product_id": 1, "quantity": 1, "unit": "斤", "unit_price": 999999.995}
-                ],
+                "items": [{"product_id": 1, "quantity": 1, "unit": "斤", "unit_price": 999999.995}],
             },
         )
         assert resp.status_code == 200, resp.text
@@ -454,9 +442,7 @@ class TestQa214PriceRoundHalfUp:
             json={
                 "client_id": "qa2-14-994",
                 "payment_method": "cash",
-                "items": [
-                    {"product_id": 1, "quantity": 1, "unit": "斤", "unit_price": 999999.994}
-                ],
+                "items": [{"product_id": 1, "quantity": 1, "unit": "斤", "unit_price": 999999.994}],
             },
         )
         assert resp.status_code == 200, resp.text
@@ -472,9 +458,7 @@ class TestQa214PriceRoundHalfUp:
             json={
                 "client_id": "qa2-14-999",
                 "payment_method": "cash",
-                "items": [
-                    {"product_id": 1, "quantity": 1, "unit": "斤", "unit_price": 999999.999}
-                ],
+                "items": [{"product_id": 1, "quantity": 1, "unit": "斤", "unit_price": 999999.999}],
             },
         )
         assert resp.status_code == 200, resp.text
@@ -494,9 +478,7 @@ class TestQa214PriceRoundHalfUp:
         )
         assert create.status_code == 200, create.text
         listing = await client.get("/api/v1/catalog/skus")
-        row = next(
-            r for r in listing.json()["data"] if r["name"] == "QA2测价菜"
-        )
+        row = next(r for r in listing.json()["data"] if r["name"] == "QA2测价菜")
         assert row["default_sale_price"] == 999999.99
 
     async def test_pos_over_cap_still_rejected(self, client, db_session):
@@ -507,9 +489,7 @@ class TestQa214PriceRoundHalfUp:
             json={
                 "client_id": "qa2-14-over",
                 "payment_method": "cash",
-                "items": [
-                    {"product_id": 1, "quantity": 1, "unit": "斤", "unit_price": 1000000.01}
-                ],
+                "items": [{"product_id": 1, "quantity": 1, "unit": "斤", "unit_price": 1000000.01}],
             },
         )
         assert resp.status_code == 422
@@ -543,9 +523,7 @@ class TestQa218VerbParticleAndHyphenSku:
         # 先语音进货建档品类+批次（sale confirm 需要可消耗库存）
         await _parse_and_confirm(client, "进了F测-加权菜10斤30块")
 
-        resp = await client.post(
-            "/api/v1/voice/parse-text", json={"text": "卖了F测加权菜2斤20元"}
-        )
+        resp = await client.post("/api/v1/voice/parse-text", json={"text": "卖了F测加权菜2斤20元"})
         assert resp.status_code == 200
         parsed = resp.json()["data"]["parsed"]
         assert parsed["product"] == "F测-加权菜"  # SKU 标准名入账，原词保留在 product_word
@@ -576,9 +554,7 @@ class TestQa218VerbParticleAndHyphenSku:
         SKU 匹配把不相干词绑定到 SKU 上（sku_id 必须为空）。
         """
         await _create_sku(db_session, "F测-加权菜")
-        resp = await client.post(
-            "/api/v1/voice/parse-text", json={"text": "进了F测西瓜菜10斤30块"}
-        )
+        resp = await client.post("/api/v1/voice/parse-text", json={"text": "进了F测西瓜菜10斤30块"})
         parsed = resp.json()["data"]["parsed"]
         assert parsed["sku_id"] is None
         assert parsed["product"] != "F测-加权菜"

@@ -58,7 +58,11 @@
       { "type": "folder", "value": "backend" },
       { "type": "folder", "value": "docs" },
       { "type": "suffix", "value": ".pyc" },
-      { "type": "suffix", "value": ".txt" }
+      { "type": "suffix", "value": ".txt" },
+      { "type": "folder", "value": "miniprogram/.mimosa" },
+      { "type": "folder", "value": "miniprogram/pages/.mimosa" },
+      { "type": "folder", "value": ".mimosa" },
+      { "type": "folder", "value": "pages/.mimosa" }
     ],
     "include": []
   }

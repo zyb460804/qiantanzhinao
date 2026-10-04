@@ -2,7 +2,7 @@ import { useEffect, useState, useCallback } from 'react'
 import { Table, Card, Input, Select, Space, Tag, Typography, Button, message, Badge } from 'antd'
 import { SearchOutlined, PlusOutlined, ReloadOutlined, DownloadOutlined, ExportOutlined } from '@ant-design/icons'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import api from '../api/client'
+import api, { API_BASE } from '../api/client'
 import PageHeader from '../components/PageHeader'
 import ConfirmWithReason from '../components/ConfirmWithReason'
 import { PERMISSIONS } from '../permissions'
@@ -10,6 +10,13 @@ import PermissionGate from '../permissions/PermissionGate'
 
 const statusColors = { trial: 'orange', active: 'green', suspended: 'red', expired: 'default' }
 const statusLabels = { trial: '试用中', active: '正常', suspended: '已停用', expired: '已过期' }
+
+// URL 分页参数读入时收敛到合法区间，避免 ?page=-3 / ?pageSize=9999 之类的脏参数
+function clampInt(value, min, max, fallback) {
+  const n = Number.parseInt(value, 10)
+  if (!Number.isFinite(n)) return fallback
+  return Math.min(Math.max(n, min), max)
+}
 
 // 健康度计算（简易版）
 function getHealthBadge(tenant) {
@@ -26,9 +33,12 @@ export default function Tenants() {
   const [data, setData] = useState([])
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
-  const [page, setPage] = useState(Number(searchParams.get('page')) || 1)
-  const [pageSize, setPageSize] = useState(Number(searchParams.get('pageSize')) || 20)
+  const [page, setPage] = useState(() => clampInt(searchParams.get('page'), 1, 100000, 1))
+  const [pageSize, setPageSize] = useState(() => clampInt(searchParams.get('pageSize'), 1, 100, 20))
   const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || undefined)
+  // searchInput 仅驱动输入框显示；search 为已提交值，参与 fetchData，
+  // 避免每次按键都触发请求（仅在回车/清空时提交）。
+  const [searchInput, setSearchInput] = useState(searchParams.get('search') || '')
   const [search, setSearch] = useState(searchParams.get('search') || '')
   const [selectedRowKeys, setSelectedRowKeys] = useState([])
 
@@ -65,11 +75,12 @@ export default function Tenants() {
     fetchData()
   }, [fetchData])
 
-  const handleExport = () => {
-    window.open('/api/admin/export/tenants', '_blank')
+  const handleExport = (reason) => {
+    const suffix = reason ? `?reason=${encodeURIComponent(reason)}` : ''
+    window.open(`${API_BASE}/export/tenants${suffix}`, '_blank')
   }
 
-  const handleBatchExport = async (_reason) => {
+  const handleBatchExport = async (reason) => {
     try {
       const blob = await api.post(
         '/export/tenants/batch',
@@ -77,6 +88,7 @@ export default function Tenants() {
           ids: selectedRowKeys,
           search: search || undefined,
           status: statusFilter || undefined,
+          reason,
         },
         { responseType: 'blob' },
       )
@@ -90,8 +102,9 @@ export default function Tenants() {
       window.URL.revokeObjectURL(url)
       message.success(`已导出 ${selectedRowKeys.length} 个租户`)
       setSelectedRowKeys([])
-    } catch (err) {
-      message.error(err?.response?.data?.detail || '批量导出失败')
+    } catch {
+      // 错误提示由全局拦截器统一弹出（blob 响应本地解析不出 detail），
+      // 此处不再重复 toast，仅吞掉 rejection。
     }
   }
 
@@ -176,18 +189,21 @@ export default function Tenants() {
         {/* 工具栏 */}
         <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap', alignItems: 'center' }}>
           <Input
-            placeholder="搜索名称 / slug"
+            placeholder="搜索名称 / slug（回车提交）"
             prefix={<SearchOutlined />}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
             onPressEnter={() => {
+              // 只改状态：search / page 变化会重建 fetchData 并触发 effect 重新拉取，
+              // 不在此处直接调用 fetchData()，避免与 effect 触发的那次重复请求。
+              setSearch(searchInput)
               setPage(1)
-              syncUrl({ search, page: 1 })
-              fetchData()
+              syncUrl({ search: searchInput || undefined, page: 1 })
             }}
             style={{ width: 240 }}
             allowClear
             onClear={() => {
+              setSearchInput('')
               setSearch('')
               setPage(1)
               syncUrl({ search: undefined, page: 1 })

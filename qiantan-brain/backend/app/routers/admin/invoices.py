@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -74,6 +74,8 @@ class InvoiceCreate(BaseModel):
     due_days: int = Field(default=30, ge=0, le=365)
     line_items: list[dict[str, object]] | None = None
     notes: str | None = Field(default=None, max_length=2000)
+    # 操作原因（可选）：前端 ConfirmWithReason 强制填写，随请求体传回并落入审计日志
+    reason: str | None = Field(default=None, max_length=500)
 
 
 class InvoiceUpdate(BaseModel):
@@ -81,6 +83,8 @@ class InvoiceUpdate(BaseModel):
     payment_method: str | None = None
     transaction_id: str | None = None
     notes: str | None = None
+    # 操作原因（可选）：前端 ConfirmWithReason 强制填写，随请求体传回并落入审计日志
+    reason: str | None = Field(None, max_length=500)
 
 
 class MarkPaidRequest(BaseModel):
@@ -196,7 +200,12 @@ async def create_invoice(
         "create",
         resource_type="invoice",
         resource_id=str(inv.id),
-        detail={"invoice_no": inv.invoice_no, "amount": str(inv.amount), "tenant": tenant.name},
+        detail={
+            "invoice_no": inv.invoice_no,
+            "amount": str(inv.amount),
+            "tenant": tenant.name,
+            "reason": (req.reason or "").strip() or None,
+        },
         request=request,
     )
     await db.commit()
@@ -244,7 +253,11 @@ async def update_invoice(
         "update",
         resource_type="invoice",
         resource_id=str(inv.id),
-        detail={"invoice_no": inv.invoice_no, "status": f"{old_status} -> {inv.status}"},
+        detail={
+            "invoice_no": inv.invoice_no,
+            "status": f"{old_status} -> {inv.status}",
+            "reason": (update.reason or "").strip() or None,
+        },
         request=request,
     )
     await db.commit()
@@ -301,6 +314,7 @@ async def mark_invoice_paid(
 async def generate_invoice_from_subscription(
     sub_id: uuid.UUID,
     request: Request,
+    reason: str | dict[str, str] | None = Body(None),
     db: AsyncSession = Depends(get_db),
     admin: PlatformAdmin = Depends(get_current_admin),
     _perm=Depends(require_admin_permission(INVOICE_CREATE)),
@@ -322,7 +336,13 @@ async def generate_invoice_from_subscription(
     不新增第二张）；周期起点漂移形成的重叠期票由 get_overlapping_invoice
     预检拒绝（409），宁可拒开不可重开。确需补开历史周期发票请走手工开票
     接口（POST /api/admin/invoices，显式传 period_start，键冲突返回 409）。
+
+    reason（可选）：前端 ConfirmWithReason 填写的操作原因，落入审计日志；
+    兼容裸 JSON 字符串或 {"reason": "..."} 对象两种请求体。
     """
+    # 兼容两种请求体：裸 JSON 字符串或 {"reason": "..."} 对象
+    reason = reason.get("reason") if isinstance(reason, dict) else reason
+
     sub = await db.get(Subscription, sub_id)
     if sub is None:
         raise HTTPException(status_code=404, detail="订阅不存在")
@@ -402,6 +422,7 @@ async def generate_invoice_from_subscription(
             "invoice_no": inv.invoice_no,
             "amount": str(amount),
             "created": created,
+            "reason": (reason or "").strip() or None,
         },
         request=request,
     )

@@ -47,6 +47,9 @@ class TestRecordAcceptance:
             await _create_recommendation(session, 1, 30)
         gen = await client.post("/api/v1/purchase/from-advice", json={})
         list_id = gen.json()["data"]["list_id"]
+        # X13：acceptance 现要求 confirmed 及以后，先走 confirm-order 正规步骤。
+        conf = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+        assert conf.status_code == 200, conf.text
 
         # Get item ID
         items_res = await client.get(f"/api/v1/purchase/today?list_id={list_id}")
@@ -112,6 +115,9 @@ class TestRecordAcceptance:
             await _create_recommendation(session, 1, 50)
         gen = await client.post("/api/v1/purchase/from-advice", json={})
         list_id = gen.json()["data"]["list_id"]
+        # X13：先 confirm-order（draft 直接验收 409）。
+        conf = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+        assert conf.status_code == 200, conf.text
 
         async with db_session() as session:
             items = (
@@ -173,6 +179,9 @@ class TestConfirmAcceptance:
             await _create_recommendation(session, 1, 30)
         gen = await client.post("/api/v1/purchase/from-advice", json={})
         list_id = gen.json()["data"]["list_id"]
+        # X13：先 confirm-order（draft 直接验收 409）。
+        conf = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+        assert conf.status_code == 200, conf.text
 
         async with db_session() as session:
             items = (
@@ -267,6 +276,9 @@ class TestConfirmAcceptance:
             await _create_recommendation(session, 1, 20)
         gen = await client.post("/api/v1/purchase/from-advice", json={})
         list_id = gen.json()["data"]["list_id"]
+        # X13：先 confirm-order（draft 直接验收 409）。
+        conf = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+        assert conf.status_code == 200, conf.text
 
         async with db_session() as session:
             items = (
@@ -330,6 +342,9 @@ class TestConfirmAcceptance:
             await _create_recommendation(session, 1, 10)
         gen = await client.post("/api/v1/purchase/from-advice", json={})
         list_id = gen.json()["data"]["list_id"]
+        # X13：先 confirm-order（draft 直接验收 409）。
+        conf = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+        assert conf.status_code == 200, conf.text
 
         async with db_session() as session:
             items = (
@@ -422,6 +437,9 @@ async def test_acceptance_rejects_accepted_qty_above_arrival(client, db_session)
         await _create_recommendation(session, 1, 10)
     generated = await client.post("/api/v1/purchase/from-advice", json={})
     list_id = generated.json()["data"]["list_id"]
+    # X13：先 confirm-order（draft 直接验收 409）。
+    conf = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+    assert conf.status_code == 200, conf.text
     async with db_session() as session:
         item = (
             (
@@ -449,6 +467,9 @@ async def test_zero_accepted_qty_does_not_fallback_to_planned_qty(client, db_ses
         await _create_recommendation(session, 1, 10)
     generated = await client.post("/api/v1/purchase/from-advice", json={})
     list_id = generated.json()["data"]["list_id"]
+    # X13：先 confirm-order（draft 直接验收 409）。
+    conf = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+    assert conf.status_code == 200, conf.text
     async with db_session() as session:
         item = (
             (
@@ -608,6 +629,9 @@ class TestPurchaseReturnReducesBatches:
             await _create_recommendation(session, 1, qty)
         gen = await client.post("/api/v1/purchase/from-advice", json={})
         list_id = gen.json()["data"]["list_id"]
+        # X13：先 confirm-order（draft 直接验收 409）。
+        conf = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+        assert conf.status_code == 200, conf.text
 
         async with db_session() as session:
             items = (
@@ -682,9 +706,7 @@ class TestPurchaseReturnReducesBatches:
             ).scalar()
             assert float(book_qty) == 18.0  # 账面 = 批次余量（不超卖）
 
-    async def test_partial_return_keeps_item_purchased_until_exhausted(
-        self, client, db_session
-    ):
+    async def test_partial_return_keeps_item_purchased_until_exhausted(self, client, db_session):
         """分两次退清：每次批次同步缩减，退清后 item 状态 → returned。"""
         item_id = await self._confirmed_item(client, db_session, qty=10)
 

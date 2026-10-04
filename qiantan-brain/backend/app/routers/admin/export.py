@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +24,7 @@ _EXPORT_TYPES = ["tenants", "subscriptions", "invoices"]
 async def export_data(
     data_type: str,
     request: Request,
+    reason: str | None = Query(None, max_length=500, description="操作原因，写入审计日志"),
     db: AsyncSession = Depends(get_db),
     admin: PlatformAdmin = Depends(get_current_admin),
     _perm=Depends(require_admin_permission(EXPORT_DATA)),
@@ -41,7 +42,10 @@ async def export_data(
         "export",
         resource_type="export",
         resource_id=data_type,
-        detail={"data_type": data_type},
+        detail={
+            "data_type": data_type,
+            "reason": (reason or "").strip() or None,
+        },
         request=request,
     )
     await db.commit()

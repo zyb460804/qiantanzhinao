@@ -98,7 +98,7 @@
     <view class="row" style="gap:16rpx;">
       <view class="btn-sm btn-primary">小按钮</view>
       <view class="btn-icon"><icon name="plus" size="sm" /></view>
-      <view class="btn-primary" style="opacity:.5;">禁用态</view>
+      <button class="btn-primary" disabled>禁用态</button>
     </view>
   </view>
 

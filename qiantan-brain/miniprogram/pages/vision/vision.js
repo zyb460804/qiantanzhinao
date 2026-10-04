@@ -7,8 +7,11 @@ var app = getApp();
 // 语音解析器支持的基础单位白名单（与 backend/app/services/voice_parser.py
 // _extract_quantity 保持一致）。两/份/克 等不在其中，会被默认回退为「斤」。
 var PARSED_UNITS = ['斤', '公斤', '千克', '个', '把', '箱', '袋', '件'];
+var skinBehavior = require('../../utils/skin-behavior');
 
 Page({
+  behaviors: [skinBehavior],
+
   data: {
     imagePath: '',
     recognizing: false,
@@ -45,7 +48,7 @@ Page({
   },
 
   onShow: function () {
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
     if (this.data.categories.length === 0) {
       this.loadCategories();
     }

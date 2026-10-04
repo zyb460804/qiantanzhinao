@@ -73,7 +73,10 @@ class TestEnvEngine:
     def test_holiday_spring_festival(self):
         """Spring Festival has special coefficient."""
         # With empty config, falls back to default 1.35 for Spring Festival
-        coef = get_holiday_coefficient(True, "春节", date.today(), {})
+        # 时间炸弹修复：传真实 date(2026, 3, 10) 会在国庆/春节等实际假期窗口
+        # 命中 national_holiday 系数（2026-10-01 实测得 1.1 而非 1.35），
+        # 每年固定日期必红。固定为普通工作日，语义即「非实际假期日」。
+        coef = get_holiday_coefficient(True, "春节", date(2026, 3, 10), {})
         assert coef == 1.35
 
     def test_holiday_coefficient_with_config(self):
@@ -84,15 +87,16 @@ class TestEnvEngine:
                 "national_holiday": {"coefficient": 1.20},
             },
         }
-        assert get_holiday_coefficient(True, "春节", date.today(), config) == 1.35
-        assert get_holiday_coefficient(True, "国庆", date.today(), config) == 1.20
+        # 同上：固定普通工作日，避免实际日历假期覆盖传入的事件系数
+        assert get_holiday_coefficient(True, "春节", date(2026, 3, 10), config) == 1.35
+        assert get_holiday_coefficient(True, "国庆", date(2026, 3, 10), config) == 1.20
         # Non-holidays return 1.0
-        assert get_holiday_coefficient(False, None, date.today(), config) == 1.00
+        assert get_holiday_coefficient(False, None, date(2026, 3, 10), config) == 1.00
 
     def test_estimate_demand_basic(self):
         """Basic demand estimation with normal conditions."""
         factors = EnvFactors(
-            date=date.today(),
+            date=date(2026, 3, 10),
             temp_high=22,
             temp_low=15,
             rainfall_prob=10,
@@ -133,7 +137,7 @@ class TestEnvEngine:
     def test_estimate_demand_clamped_at_max(self):
         """Prediction is capped at max_historical * 1.3."""
         factors = EnvFactors(
-            date=date.today(),
+            date=date(2026, 3, 10),
             temp_high=25,
             rainfall_prob=0,
             is_holiday=False,

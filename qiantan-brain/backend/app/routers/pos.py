@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import date, datetime, timedelta
+from collections.abc import Sequence
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import TypedDict
 
@@ -19,13 +20,16 @@ from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.idempotency import short_idem_key
+from app.core.pagination import sanitize_limit, sanitize_page
 from app.core.security import get_current_merchant
 from app.core.tenant_context import QuotaCheck
 from app.core.timezone import cst_day_bounds_utc, cst_now, cst_today, utc_now
 from app.database import get_db
 from app.models.audit import AuditLog
 from app.models.catalog import ProductSKU
+from app.models.helper_share import HelperShare
 from app.models.inventory import InventoryRecord
 from app.models.merchant import Merchant
 from app.models.payment import ChannelBillImport
@@ -45,7 +49,9 @@ from app.services.batch import (
     consume_batches_fifo_costed,
     return_to_batches,
 )
+from app.services.cogs import weighted_avg_purchase_costs
 from app.services.reconciliation import get_or_create_task, reconcile_task
+from app.services.settlement_guard import ensure_settlement_open, lock_merchant_row
 from app.services.sku_service import resolve_sku_id
 
 
@@ -129,15 +135,50 @@ def _order_data(order: SaleOrder, *, duplicate: bool = False) -> dict:
         "discount_amount": float(order.discount_amount or 0),
         "status": order.status,
         "customer_name": order.customer_name,
+        # QA 2026-10-03（P3 可观测性）：离线幂等键 client_id 回传，NULL 回 None。
+        # 订单列表此前不回传，离线补传的订单无法在列表里对上本地单号。
+        "client_id": str(order.client_id) if order.client_id else None,
         "duplicate": duplicate,
     }
+
+
+def _held_order_data(order: SaleOrder, *, duplicate: bool = False) -> dict:
+    """挂单响应体。duplicate=True 时 message 注明已存在（幂等重放既有挂单）。"""
+    return {
+        "code": 0,
+        "message": "挂单已存在，返回既有挂单" if duplicate else "订单已挂起",
+        "data": {
+            "order_id": str(order.id),
+            "order_no": order.order_no,
+            "status": order.status,
+            "total_amount": float(order.total_amount),
+            "held_at": order.held_at.isoformat() if order.held_at else None,
+            "duplicate": duplicate,
+        },
+    }
+
+
+async def _find_held_order_by_client_id(
+    db: AsyncSession, merchant_id: uuid.UUID, client_id: str | None
+) -> SaleOrder | None:
+    """查同商户同 client_id 的挂单态订单（X8 幂等回查专用）。"""
+    if not client_id:
+        return None
+    return await db.scalar(
+        select(SaleOrder).where(
+            SaleOrder.merchant_id == merchant_id,
+            SaleOrder.client_id == client_id,
+            SaleOrder.status == "held",
+        )
+    )
 
 
 def _require_product_id(item: SaleOrderItem, *, action: str = "处理订单") -> int:
     """Reject legacy/corrupt rows before an operation writes inventory."""
     if item.product_id is None:
-        raise HTTPException(
+        raise BizHTTPException(
             status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
             detail=f"订单行 {item.id} 缺少商品关联，无法{action}，请联系管理员修复历史数据",
         )
     return item.product_id
@@ -197,16 +238,32 @@ def _resolve_unit_price(
             raw = Decimal(float(request_price))
         except (ValueError, OverflowError):
             # 解析失败转 422：内部异常不链入响应（B904）
-            raise HTTPException(status_code=422, detail="售价格式不正确") from None
+            raise BizHTTPException(
+                status_code=422,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail="售价格式不正确",
+            ) from None
         if not raw.is_finite():
-            raise HTTPException(status_code=422, detail="售价格式不正确")
+            raise BizHTTPException(
+                status_code=422,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail="售价格式不正确",
+            )
         price = raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         if price > MAX_UNIT_PRICE:
-            raise HTTPException(status_code=422, detail="售价必须在 0 ~ 1000000 之间")
+            raise BizHTTPException(
+                status_code=422,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail="售价必须在 0 ~ 1000000 之间",
+            )
         return price
     if sku and sku.default_sale_price is not None:
         return Decimal(sku.default_sale_price).quantize(Decimal("0.01"))
-    raise HTTPException(status_code=400, detail=f"{product_name}尚未设置售价")
+    raise BizHTTPException(
+        status_code=400,
+        biz_code=ErrorCode.AMOUNT_INVALID,
+        detail=f"{product_name}尚未设置售价",
+    )
 
 
 async def _resolve_stock_quantity(
@@ -238,8 +295,9 @@ async def _resolve_stock_quantity(
     if conversion is not None:
         converted, base_unit = conversion
         return Decimal(str(converted)).quantize(Decimal("0.01")), base_unit or sku.canonical_unit
-    raise HTTPException(
+    raise BizHTTPException(
         status_code=409,
+        biz_code=ErrorCode.STATE_CONFLICT,
         detail=(
             f"{product_name}下单单位({from_unit})与库存单位({sku.canonical_unit})不一致，"
             "需先在商品目录设置单位换算"
@@ -294,8 +352,9 @@ async def _create_order_items_and_consume(
         )
         consumed = consumption["quantity"]
         if consumed < stock_qty:
-            raise HTTPException(
+            raise BizHTTPException(
                 status_code=409,
+                biz_code=ErrorCode.INSUFFICIENT_STOCK,
                 detail=f"{product.name}库存不足，需要{stock_qty}{stock_unit}，可售{consumed}{stock_unit}",
             )
 
@@ -372,16 +431,25 @@ async def _apply_payments(
         for p in payments:
             amt = Decimal(str(p.amount)).quantize(Decimal("0.01"))
             if amt <= 0:
-                raise HTTPException(status_code=400, detail="每笔支付金额必须大于0")
+                raise BizHTTPException(
+                    status_code=400,
+                    biz_code=ErrorCode.AMOUNT_INVALID,
+                    detail="每笔支付金额必须大于0",
+                )
             if p.method not in allowed_methods:
                 raise HTTPException(status_code=400, detail=f"不支持的支付方式: {p.method}")
             if p.method == "credit" and not (customer_name or "").strip():
-                raise HTTPException(status_code=400, detail="赊账订单必须填写客户名称")
+                raise BizHTTPException(
+                    status_code=400,
+                    biz_code=ErrorCode.PARAM_MISSING,
+                    detail="赊账订单必须填写客户名称",
+                )
             normalized_payments.append((p.method, amt))
             total_paid += amt
         if abs(total_paid - payable) > Decimal("0.01"):
-            raise HTTPException(
+            raise BizHTTPException(
                 status_code=400,
+                biz_code=ErrorCode.AMOUNT_INVALID,
                 detail=f"支付金额合计 {total_paid} 与应收 {payable} 不匹配",
             )
         credit_total = Decimal("0")
@@ -470,7 +538,7 @@ async def create_sale_order(
     _quota=Depends(QuotaCheck("api_calls")),
 ):
     """Create an idempotent POS order with single or combined payment."""
-    await _check_settlement_locked(db, merchant.id)
+    await ensure_settlement_open(db, merchant.id, cst_today())
     # QA-10/F-02：rollback 会 expire 实例（async 下再访问触发 MissingGreenlet），
     # 兜底回查统一用本地 merchant_id
     merchant_id = merchant.id
@@ -532,7 +600,11 @@ async def create_sale_order(
     )
 
     if order.discount_amount > gross_total:
-        raise HTTPException(status_code=400, detail="优惠金额不能大于商品总额")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail="优惠金额不能大于商品总额",
+        )
     order.total_amount = (gross_total - order.discount_amount).quantize(Decimal("0.01"))
 
     await _apply_payments(
@@ -582,7 +654,9 @@ async def list_sale_orders(
     # QA2-13（B-206）：limit 语义与 catalog 域统一为「≤0 → 空列表」。
     # 此前负 limit 直通 SQL，SQLite 把 LIMIT -N 视作无上限返回全量，
     # 与 catalog 域 limit=0/负数（空列表或 422）语义相反。
-    safe_limit = min(limit, 100)
+    # P1-1：clamp 收口到 core/pagination，另补 page<1 归 1（防 PG 负 OFFSET）。
+    safe_limit = sanitize_limit(limit)
+    page = sanitize_page(page)
     if safe_limit <= 0:
         return {"code": 0, "data": [], "meta": {"page": page, "limit": 0}}
     offset = (page - 1) * safe_limit
@@ -636,16 +710,27 @@ async def list_held_orders(
         .all()
     )
 
+    # N+1 修复：挂单条数一条 GROUP BY 聚合后内存分发（范本见 purchase.py 的
+    # 批量 item count），替代循环内逐单 select(func.count(SaleOrderItem.id))。
+    order_ids = [order.id for order in orders]
+    item_counts: dict = {}
+    if order_ids:
+        count_rows = (
+            await db.execute(
+                select(SaleOrderItem.order_id, func.count(SaleOrderItem.id))
+                .where(SaleOrderItem.order_id.in_(order_ids))
+                .group_by(SaleOrderItem.order_id)
+            )
+        ).all()
+        item_counts = {row[0]: int(row[1]) for row in count_rows}
+
     result = []
     for order in orders:
-        item_count_result = await db.scalar(
-            select(func.count(SaleOrderItem.id)).where(SaleOrderItem.order_id == order.id)
-        )
         result.append(
             {
                 "order_id": str(order.id),
                 "order_no": order.order_no,
-                "item_count": int(item_count_result or 0),
+                "item_count": item_counts.get(order.id, 0),
                 "total_amount": float(order.total_amount),
                 "customer_name": order.customer_name,
                 "held_at": order.held_at.isoformat() if order.held_at else None,
@@ -727,7 +812,7 @@ async def pay_sale_order(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
-    await _check_settlement_locked(db, merchant.id)
+    await ensure_settlement_open(db, merchant.id, cst_today())
     order = await db.scalar(
         select(SaleOrder)
         .where(
@@ -739,7 +824,11 @@ async def pay_sale_order(
     if not order:
         raise HTTPException(status_code=404, detail="订单不存在")
     if order.status in {"cancelled", "refunded", "partial_refund", "held"}:
-        raise HTTPException(status_code=409, detail="当前订单状态不可收款")
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="当前订单状态不可收款",
+        )
 
     if body.transaction_id:
         existing_payment = await db.scalar(
@@ -763,7 +852,11 @@ async def pay_sale_order(
     amount = Decimal(str(body.amount)).quantize(Decimal("0.01"))
     remaining = (order.total_amount - (order.paid_amount or Decimal("0"))).quantize(Decimal("0.01"))
     if remaining <= 0:
-        raise HTTPException(status_code=409, detail="订单已付清")
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="订单已付清",
+        )
 
     # Combo payment: if body.payments is provided, use it; otherwise single method
     if body.payments:
@@ -775,7 +868,11 @@ async def pay_sale_order(
             (Decimal(str(p.amount)) for p in body.payments), start=Decimal("0")
         ).quantize(Decimal("0.01"))
         if total_pay > Decimal(str(remaining)):
-            raise HTTPException(status_code=400, detail=f"组合支付总额超过待收金额 {remaining}")
+            raise BizHTTPException(
+                status_code=400,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail=f"组合支付总额超过待收金额 {remaining}",
+            )
         created_payments = []
         for p in body.payments:
             p_amt = Decimal(str(p.amount)).quantize(Decimal("0.01"))
@@ -831,7 +928,11 @@ async def pay_sale_order(
 
     # Single payment (original logic)
     if amount > remaining:
-        raise HTTPException(status_code=400, detail=f"支付金额超过待收金额 {remaining}")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail=f"支付金额超过待收金额 {remaining}",
+        )
 
     previous_status = order.status
     payment = Payment(
@@ -966,7 +1067,7 @@ async def refund_order(
     _perm=Depends(require_permission("order_refund")),
 ):
     """Refund an entire order or specific items. Generates reverse ledger entries."""
-    await _check_settlement_locked(db, merchant.id)
+    await ensure_settlement_open(db, merchant.id, cst_today())
     order = await db.scalar(
         select(SaleOrder)
         .where(
@@ -978,7 +1079,11 @@ async def refund_order(
     if not order:
         raise HTTPException(status_code=404, detail="订单不存在")
     if order.status in {"cancelled", "refunded", "pending", "held"}:
-        raise HTTPException(status_code=409, detail=f"当前订单状态({order.status})不可退款")
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=f"当前订单状态({order.status})不可退款",
+        )
 
     # Fetch all items
     items = (
@@ -1008,8 +1113,9 @@ async def refund_order(
             already_refunded = item.refund_quantity or Decimal("0")
             available = item.quantity - already_refunded
             if refund_qty > available:
-                raise HTTPException(
+                raise BizHTTPException(
                     status_code=400,
+                    biz_code=ErrorCode.QUANTITY_INVALID,
                     detail=f"退款数量{refund_qty}超过可退数量{available}",
                 )
             refund_plan.append((item, spec, refund_qty))
@@ -1188,9 +1294,18 @@ async def hold_order(
     db: AsyncSession = Depends(get_db),
 ):
     """Hold (park) an order for later checkout. No payment or inventory deduction yet."""
-    await _check_settlement_locked(db, merchant.id)
+    await ensure_settlement_open(db, merchant.id, cst_today())
+    # X8（QA 2026-10-04）：rollback 会 expire ORM 实例（async 下再访问触发
+    # MissingGreenlet），兜底回查统一用本地 merchant_id（QA-10/F-02 同款）。
+    merchant_id = merchant.id
+    # X8：幂等预检 —— 同 client_id 的挂单已存在时直接重放既有单，
+    # 与 create_sale_order 的 client_id 幂等口径一致。
+    existing = await _find_held_order_by_client_id(db, merchant_id, body.client_id)
+    if existing:
+        return _held_order_data(existing, duplicate=True)
+
     order = SaleOrder(
-        merchant_id=merchant.id,
+        merchant_id=merchant_id,
         order_no=_generate_order_no(),
         status="held",
         client_id=body.client_id,
@@ -1200,7 +1315,23 @@ async def hold_order(
         held_at=utc_now(),
     )
     db.add(order)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        # X8（QA 2026-10-04）：重复/并发提交相同 client_id 时唯一约束
+        # uq_sale_order_client_per_merchant 在 INSERT（flush）即触发，此前未
+        # 捕获 → 500（本轮 28 次最高频）。回滚后重查该 client_id 的挂单：
+        # 命中 → 幂等返回既有单；无挂单态占用（如已支付订单持有该 client_id）
+        # → 409 状态冲突，不吞异常假成功。
+        await db.rollback()
+        existing = await _find_held_order_by_client_id(db, merchant_id, body.client_id)
+        if existing:
+            return _held_order_data(existing, duplicate=True)
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="同 client_id 已存在订单，不能重复挂单",
+        ) from None
 
     product_ids = {item.product_id for item in body.items}
     product_map = await _resolve_product_map(db, product_ids)
@@ -1240,23 +1371,17 @@ async def hold_order(
         gross_total += line_total
 
     if order.discount_amount > gross_total:
-        raise HTTPException(status_code=400, detail="优惠金额不能大于商品总额")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail="优惠金额不能大于商品总额",
+        )
     order.total_amount = (gross_total - order.discount_amount).quantize(Decimal("0.01"))
 
     await db.commit()
     await db.refresh(order)
 
-    return {
-        "code": 0,
-        "message": "订单已挂起",
-        "data": {
-            "order_id": str(order.id),
-            "order_no": order.order_no,
-            "status": order.status,
-            "total_amount": float(order.total_amount),
-            "held_at": order.held_at.isoformat() if order.held_at else None,
-        },
-    }
+    return _held_order_data(order)
 
 
 @router.post("/orders/{order_id}/resume", response_model=AnyResponse)
@@ -1275,7 +1400,7 @@ async def resume_held_order(
       - discount_amount: float (updated discount)
       - note: str
     """
-    await _check_settlement_locked(db, merchant.id)
+    await ensure_settlement_open(db, merchant.id, cst_today())
     order = await db.scalar(
         select(SaleOrder)
         .where(
@@ -1287,8 +1412,10 @@ async def resume_held_order(
     if not order:
         raise HTTPException(status_code=404, detail="订单不存在")
     if order.status != "held":
-        raise HTTPException(
-            status_code=409, detail=f"只能取回挂单状态的订单，当前状态: {order.status}"
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=f"只能取回挂单状态的订单，当前状态: {order.status}",
         )
 
     # Fetch items
@@ -1298,14 +1425,22 @@ async def resume_held_order(
         .all()
     )
     if not items:
-        raise HTTPException(status_code=400, detail="挂单内无商品，请取消后重新开单")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="挂单内无商品，请取消后重新开单",
+        )
 
     # Optionally update discount
     if body.discount_amount is not None:
         new_discount = Decimal(str(body.discount_amount)).quantize(Decimal("0.01"))
         gross = order.total_amount + order.discount_amount  # reverse-engineer gross
         if new_discount > gross:
-            raise HTTPException(status_code=400, detail="优惠金额不能大于商品总额")
+            raise BizHTTPException(
+                status_code=400,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail="优惠金额不能大于商品总额",
+            )
         order.discount_amount = new_discount
         order.total_amount = (gross - new_discount).quantize(Decimal("0.01"))
 
@@ -1331,8 +1466,9 @@ async def resume_held_order(
         )
         consumed = consumption["quantity"]
         if consumed < item.quantity:
-            raise HTTPException(
+            raise BizHTTPException(
                 status_code=409,
+                biz_code=ErrorCode.INSUFFICIENT_STOCK,
                 detail=f"{product_name}库存不足，需要{item.quantity}{item.unit}，可售{consumed}{item.unit}",
             )
         item.unit_cost = (
@@ -1368,7 +1504,11 @@ async def resume_held_order(
         p.method == "credit" for p in (payments_raw or [])
     )
     if has_credit and not (order.customer_name or "").strip():
-        raise HTTPException(status_code=400, detail="赊账订单必须填写客户名称")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="赊账订单必须填写客户名称",
+        )
     await _apply_payments(
         db,
         order,
@@ -1399,6 +1539,14 @@ async def cancel_held_order(
     db: AsyncSession = Depends(get_db),
 ):
     """Cancel a held order (only held orders can be cancelled without refund)."""
+    # N8 修复（QA 2026-10-03）：日结 close 窗口内不得改变业务状态——此前
+    # 取消挂单没有接日结锁，close 后 DELETE 挂单仍 200 改写状态为 cancelled
+    # （同一窗口 resume 却被 409 拦截，口径自相矛盾），还会把已关账日排除在
+    # 快照之外的取消动作漏进账本。补与 hold/resume 同款守卫（共享
+    # ensure_settlement_open，文案/判定完全一致），放在订单行锁之前——
+    # 全库锁序 Merchant → SaleOrder → InventoryRecord → 批次，商户行锁必须
+    # 最先获取（见 settlement_guard 模块头）。
+    await ensure_settlement_open(db, merchant.id, cst_today())
     order = await db.scalar(
         select(SaleOrder)
         .where(
@@ -1413,8 +1561,9 @@ async def cancel_held_order(
     if not order:
         raise HTTPException(status_code=404, detail="订单不存在")
     if order.status != "held":
-        raise HTTPException(
+        raise BizHTTPException(
             status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
             detail=f"只能取消挂单状态的订单，当前状态: {order.status}。已支付订单请使用退款功能。",
         )
 
@@ -1502,20 +1651,15 @@ async def _check_settlement_locked(
     服务器本地时区：Docker UTC 部署下 CST 凌晨 0-8 点会被判成前一 UTC 日，
     误锁前一天已日结的日期导致新单一律 409（V5-H1）。cst_today() 与摊贩
     认知中的「今天」及小程序 cstToday 提交口径一致。
+
+    P2-3：实现收敛到共享守卫 ``settlement_guard.ensure_settlement_open``
+    （先锁 Merchant 行再查 closed，堵 check-then-act 竞态）。此处保留薄壳：
+    - expense / operations 路由仍 ``from app.routers.pos import
+      _check_settlement_locked`` 复用（不在本次修改文件清单内）；
+    - 日界在 pos 模块内解析后再传参，test_settlement_lock 对
+      ``pos.cst_today`` 的 monkeypatch 继续生效。
     """
-    target_date = action_date or cst_today()
-    settlement = await db.scalar(
-        select(DailySettlement).where(
-            DailySettlement.merchant_id == merchant_id,
-            DailySettlement.date == target_date,
-            DailySettlement.status == "closed",
-        )
-    )
-    if settlement:
-        raise HTTPException(
-            status_code=409,
-            detail=f"日结已关闭({target_date})，不允许新增或修改业务数据",
-        )
+    await ensure_settlement_open(db, merchant_id, action_date or cst_today())
 
 
 async def _estimate_daily_cogs(
@@ -1559,35 +1703,16 @@ async def _estimate_daily_cogs(
     if not unknown_quantities:
         return exact_cogs.quantize(Decimal("0.01"))
 
-    average_cost_rows = (
-        await db.execute(
-            select(
-                InventoryRecord.product_id,
-                # QA-15：兜底成本口径改加权平均 sum(qty×unit_cost)/sum(qty)（按
-                # 采购量加权），与 reports/twin 的 _estimate_cogs 一致——原简单
-                # 平均 func.avg(unit_cost) 在多批次不同进价时系统性偏离实际成本。
-                func.coalesce(
-                    func.sum(InventoryRecord.unit_cost * InventoryRecord.quantity), 0
-                ).label("cost_sum"),
-                func.coalesce(func.sum(InventoryRecord.quantity), 0).label("qty_sum"),
-            )
-            .where(
-                InventoryRecord.merchant_id == merchant_id,
-                InventoryRecord.is_voided.is_(False),
-                InventoryRecord.event_type == "purchase",
-                InventoryRecord.product_id.in_(set(unknown_quantities)),
-                InventoryRecord.unit_cost.isnot(None),
-                InventoryRecord.event_time >= day_start - timedelta(days=30),
-                InventoryRecord.event_time < day_end,
-            )
-            .group_by(InventoryRecord.product_id)
-        )
-    ).all()
-    average_costs: dict[int, Decimal] = {}
-    for product_id, cost_sum, qty_sum in average_cost_rows:
-        total_qty = _decimal_value(qty_sum)
-        if total_qty > 0:
-            average_costs[product_id] = _decimal_value(cost_sum) / total_qty
+    # QA-15：兜底成本口径为采购量加权平均 sum(qty×unit_cost)/sum(qty)，
+    # 口径见 services/cogs.py（weighted_avg_purchase_costs，与 reports/twin
+    # 同源；兜底窗口随共享口径统一为「近 30 个 CST 业务日」，此前 pos 副本
+    # 锚定结算日且带 < day_end 上界）。服务返回 float 均价，此处转 Decimal
+    # 延续日结 Decimal 运算，量化点不变（最终仍 .quantize(Decimal("0.01"))，
+    # 日结金额逐值不变——test_pos_money_flow / test_settlement_lock 锁定）。
+    # FIFO unit_cost 优先的逐行 Decimal 循环保留 pos 本地实现，未换
+    # cogs.estimate_cogs（float 累加与 round 量化位置不同，有 sub-cent 偏移风险）。
+    avg_costs_raw = await weighted_avg_purchase_costs(db, merchant_id, unknown_quantities)
+    average_costs = {pid: _decimal_value(cost) for pid, cost in avg_costs_raw.items()}
     fallback_cogs = sum(
         (
             quantity * average_costs.get(product_id, Decimal("0"))
@@ -1936,43 +2061,96 @@ async def close_daily_settlement(
     # local_now().date() 会把 CST 今天误判成未来日期，拒绝正当日结）。
     if settle_date > cst_today():
         raise HTTPException(status_code=400, detail="不可关闭未来日期的日结")
-    numbers = await _settlement_numbers(db, merchant.id, settle_date)
+    # P2-3：先锁商户行再算快照 —— 与业务写入守卫（ensure_settlement_open）
+    # 抢同一把每商户串行化锁。此前快照计算与 close 提交全程无锁，并发业务
+    # 流水可以在「快照算完 → 提交之前」入账，日结快照漏记该笔（TOCTOU）。
+    # 必须在快照计算之前加锁：拿到锁之后才开始算，等价于让并发的业务写入
+    # 要么先于快照提交（被计入）、要么后于 close 提交（被 409 拦截）。
+    # 锁序：Merchant 在 VoiceLog / InventoryRecord / 批次等一切行锁之前
+    # （settlement_guard 模块头注释的锁序约束）。
+    await lock_merchant_row(db, merchant.id)
+    merchant_id = merchant.id  # 快照：rollback 会过期 ORM 对象，后续一律用本地值
+    numbers = await _settlement_numbers(db, merchant_id, settle_date)
     settlement = await db.scalar(
         select(DailySettlement).where(
-            DailySettlement.merchant_id == merchant.id,
+            DailySettlement.merchant_id == merchant_id,
             DailySettlement.date == settle_date,
         )
     )
     if settlement and settlement.status == "closed":
-        raise HTTPException(status_code=409, detail="该日结已关闭，不可重复关闭")
-    if settlement is None:
-        settlement = DailySettlement(merchant_id=merchant.id, date=settle_date)
-        db.add(settlement)
-    for field in (
-        "total_sales",
-        "total_payments",
-        "cash_amount",
-        "wechat_amount",
-        "alipay_amount",
-        "card_amount",
-        "credit_amount",
-        "diff_amount",
-    ):
-        setattr(settlement, field, numbers.get(field, Decimal("0")))
-    # P2-6：完整统计快照落库（order_count/refund_amount/estimated_cogs 等），
-    # closed 回显不再依赖列集合（此前 order_count 回显为 None）。
-    settlement.snapshot = {k: float(v) if isinstance(v, Decimal) else v for k, v in numbers.items()}
-    settlement.status = "closed"
-    settlement.closed_at = utc_now()
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.SETTLEMENT_LOCKED,
+            detail="该日结已关闭，不可重复关闭",
+        )
+    # P2-3 第二层兜底：并发双发 close 的最后防线。第一层是上方的商户行锁
+    # （lock_merchant_row）——PG 上它把两个请求串行化，后来者必走上面
+    # 「已关闭 → 409」；但 SQLite（dev 库/单测）静默忽略 FOR UPDATE，两个请求
+    # 可能双双通过检查，落 settlement 行时撞 UNIQUE(merchant_id, date)——实测
+    # 异常点是下方 Reconciliation 查询触发的 autoflush，表现为 500。这里把
+    # upsert 显式提前 flush 到受控点：IntegrityError → rollback → 重查该日，
+    # 对方已 closed 则抛与上面同文案同 biz_code(40901) 的 409（并发双发
+    # [200, 409]，永不 500）；对方行是 open（close/reopen 竞态）或已回滚
+    # （无行）则基于最新状态重试一次。
+    for _attempt in (0, 1):
+        if settlement is None:
+            settlement = DailySettlement(merchant_id=merchant_id, date=settle_date)
+            db.add(settlement)
+        for field in (
+            "total_sales",
+            "total_payments",
+            "cash_amount",
+            "wechat_amount",
+            "alipay_amount",
+            "card_amount",
+            "credit_amount",
+            "diff_amount",
+        ):
+            setattr(settlement, field, numbers.get(field, Decimal("0")))
+        # P2-6：完整统计快照落库（order_count/refund_amount/estimated_cogs 等），
+        # closed 回显不再依赖列集合（此前 order_count 回显为 None）。
+        settlement.snapshot = {
+            k: float(v) if isinstance(v, Decimal) else v for k, v in numbers.items()
+        }
+        settlement.status = "closed"
+        settlement.closed_at = utc_now()
+        try:
+            await db.flush()
+            break
+        except IntegrityError:
+            await db.rollback()
+            settlement = await db.scalar(
+                select(DailySettlement).where(
+                    DailySettlement.merchant_id == merchant_id,
+                    DailySettlement.date == settle_date,
+                )
+            )
+            if settlement is not None and settlement.status == "closed":
+                raise BizHTTPException(
+                    status_code=409,
+                    biz_code=ErrorCode.SETTLEMENT_LOCKED,
+                    detail="该日结已关闭，不可重复关闭",
+                ) from None
+            # settlement 为 None（冲突方已回滚）或 open（close/reopen 竞态）：
+            # 下一轮基于最新状态重试——None 重建行、open 直接 UPDATE 该行。
+            # 重试的 upsert 若仍冲突，由 commit 段兜底（见下）。
+    else:
+        # 两次 flush 均失败且重查无行：防御路径（正常并发下不可达），按同一
+        # 文案 409，绝不让并发双发演成 500。
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.SETTLEMENT_LOCKED,
+            detail="该日结已关闭，不可重复关闭",
+        )
 
     reconciliation = await db.scalar(
         select(Reconciliation).where(
-            Reconciliation.merchant_id == merchant.id,
+            Reconciliation.merchant_id == merchant_id,
             Reconciliation.date == settle_date,
         )
     )
     if reconciliation is None:
-        reconciliation = Reconciliation(merchant_id=merchant.id, date=settle_date)
+        reconciliation = Reconciliation(merchant_id=merchant_id, date=settle_date)
         db.add(reconciliation)
     # 净额口径：sale_total(净销售) 与 payment_total(净实收) 同口径，正常记账时
     # diff_amount==0 → 对账状态 balanced；非 0 即真差异。
@@ -1983,7 +2161,7 @@ async def close_daily_settlement(
 
     db.add(
         AuditLog(
-            merchant_id=merchant.id,
+            merchant_id=merchant_id,
             action="daily_settlement_close",
             target_table="daily_settlements",
             target_id=str(settlement.id),
@@ -1993,7 +2171,26 @@ async def close_daily_settlement(
         )
     )
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # commit 段兜底（与受控 flush 同语义）：极端时序下提交才暴露唯一约束
+        # 冲突 → 回滚重查，对方已 close 则按同一文案抛 409；否则原样上抛
+        # （真实基础设施错误，不属于并发双发场景，不吞成误导性文案）。
+        await db.rollback()
+        winner = await db.scalar(
+            select(DailySettlement).where(
+                DailySettlement.merchant_id == merchant_id,
+                DailySettlement.date == settle_date,
+            )
+        )
+        if winner is not None and winner.status == "closed":
+            raise BizHTTPException(
+                status_code=409,
+                biz_code=ErrorCode.SETTLEMENT_LOCKED,
+                detail="该日结已关闭，不可重复关闭",
+            ) from None
+        raise
     return {
         "code": 0,
         "data": {
@@ -2052,12 +2249,147 @@ async def reopen_daily_settlement(
     }
 
 
+async def day_settlement_total_sales(
+    db: AsyncSession, merchant_id: uuid.UUID, day: date
+) -> Decimal:
+    """当日日结 ``total_sales`` —— percent 分账的物化基数（F1 口径修正）。
+
+    - closed：取关闭时快照（``snapshot.total_sales``，旧行无快照回退列值），
+      分账比例锚定日结单口径，不随后续流水漂移；
+    - open / 无日结行：实时计算（``_settlement_numbers``，与日结详情 GET 的
+      live 路径同源，POS 侧复用既有实现）。
+    """
+    settlement = await db.scalar(
+        select(DailySettlement).where(
+            DailySettlement.merchant_id == merchant_id,
+            DailySettlement.date == day,
+        )
+    )
+    if settlement is not None and settlement.status == "closed":
+        if settlement.snapshot and settlement.snapshot.get("total_sales") is not None:
+            return _decimal_value(settlement.snapshot["total_sales"]).quantize(Decimal("0.01"))
+        return _decimal_value(settlement.total_sales)
+    numbers = await _settlement_numbers(db, merchant_id, day)
+    return numbers["total_sales"]
+
+
+class HelperSharesBreakdown(TypedDict):
+    """帮工分账按 basis 分桶的聚合结果（F1 口径修正）。"""
+
+    fixed_total: Decimal
+    percent_items: list[dict]
+    percent_amount: Decimal
+    helper_shares_total: Decimal
+    count: int
+
+
+async def helper_shares_breakdown(
+    db: AsyncSession,
+    merchant_id: uuid.UUID,
+    rows: Sequence[HelperShare],
+    day_total_sales: Decimal | None = None,
+) -> HelperSharesBreakdown:
+    """帮工分账按 basis 分桶聚合（F1 口径修正，shares / pos / expense 共用）。
+
+    fixed（元）与 percent（百分数）量纲不同，合计不得混加（原实现
+    ``SUM(amount)`` 把 10 元固定额与 10% 比例直接相加，口径错误）：
+      - ``fixed_total``   = Σ fixed.amount（元）；
+      - ``percent_items`` = 逐条物化 percent 分账：
+        ``amount = 当日日结 total_sales × percent / 100``（基数取法见
+        ``day_settlement_total_sales``：closed 取关闭快照、open 实时计算；
+        逐条 quantize 0.01 —— 与逐人发钱口径对齐，多人同日比例各自物化后求和）；
+      - ``percent_amount``      = Σ percent_items.amount；
+      - ``helper_shares_total`` = fixed_total + percent_amount（记录型合计）。
+
+    ``day_total_sales`` 为调用方已算好的当日基数（可选，避免重复实时计算；
+    多日窗口时本函数按 share_date 逐日自查/缓存）。
+    """
+    fixed_total = sum((r.amount for r in rows if r.basis != "percent"), Decimal("0"))
+    percent_rows = [r for r in rows if r.basis == "percent"]
+    percent_items: list[dict] = []
+    percent_amount = Decimal("0")
+    if percent_rows:
+        day_sales_cache: dict[date, Decimal] = {}
+        if day_total_sales is not None:
+            # 调用方已算好的当日基数（单日聚合场景，如日结详情 open 路径复用
+            # 同一次 _settlement_numbers）：直接作首日缓存，避免重复实时计算。
+            day_sales_cache[percent_rows[0].share_date] = day_total_sales
+        for r in percent_rows:
+            base = day_sales_cache.get(r.share_date)
+            if base is None:
+                base = await day_settlement_total_sales(db, merchant_id, r.share_date)
+                day_sales_cache[r.share_date] = base
+            amount = (base * r.amount / Decimal("100")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+            percent_amount += amount
+            percent_items.append(
+                {
+                    "id": str(r.id),
+                    "staff_name": r.staff_name,
+                    "share_date": r.share_date.isoformat(),
+                    "percent": float(r.amount),
+                    "base_sales": float(base),
+                    "amount": float(amount),
+                }
+            )
+    return HelperSharesBreakdown(
+        fixed_total=fixed_total.quantize(Decimal("0.01")),
+        percent_items=percent_items,
+        percent_amount=percent_amount.quantize(Decimal("0.01")),
+        helper_shares_total=(fixed_total + percent_amount).quantize(Decimal("0.01")),
+        count=len(rows),
+    )
+
+
+def _helper_shares_response_fields(shares: HelperSharesBreakdown) -> dict:
+    """分账分桶字段 → 响应片段（追加式，只读，不参与日结金额口径）。"""
+    return {
+        "helper_shares_total": float(shares["helper_shares_total"]),
+        "helper_shares_count": shares["count"],
+        "fixed_total": float(shares["fixed_total"]),
+        "percent_items": shares["percent_items"],
+        "percent_amount": float(shares["percent_amount"]),
+    }
+
+
+async def _helper_shares_summary(
+    db: AsyncSession,
+    merchant_id: uuid.UUID,
+    day: date,
+    day_total_sales: Decimal | None = None,
+) -> HelperSharesBreakdown:
+    """帮工日结分账（记录型）当日合计 — 只读聚合，不参与日结金额计算。
+
+    口径（防双计）：helper_shares 是纯记账/对账数据，不产生费用或资金流水，
+    不写 expenses（人工成本已由 Expense.category="labor" 覆盖），也不进入
+    _settlement_numbers / close 的任何金额字段；仅作为日结详情 GET 的附加
+    只读字段（helper_shares_total / helper_shares_count 及 F1 分桶字段）回显
+    供摊主对账。聚合按 basis 分桶（见 helper_shares_breakdown）。
+    """
+    rows = (
+        (
+            await db.execute(
+                select(HelperShare).where(
+                    HelperShare.merchant_id == merchant_id,
+                    HelperShare.share_date == day,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return await helper_shares_breakdown(db, merchant_id, rows, day_total_sales)
+
+
 @router.get("/daily-settlement/{settle_date}", response_model=AnyResponse)
 async def get_daily_settlement(
     settle_date: date,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
+    # 附加只读合计（open/closed 两条路径都回显；无记录则 0，不改动既有字段）：
+    # 帮工分账为记录型对账数据，不参与日结金额/diff 计算。
     settlement = await db.scalar(
         select(DailySettlement).where(
             DailySettlement.merchant_id == merchant.id,
@@ -2070,6 +2402,8 @@ async def get_daily_settlement(
     if not settlement or settlement.status != "closed":
         # Return live numbers if not yet closed
         numbers = await _settlement_numbers(db, merchant.id, settle_date)
+        # F1：percent 物化基数 = live total_sales（复用同一次计算，不重查）。
+        shares = await _helper_shares_summary(db, merchant.id, settle_date, numbers["total_sales"])
         return {
             "code": 0,
             "data": {
@@ -2079,6 +2413,7 @@ async def get_daily_settlement(
                     for key, value in numbers.items()
                 },
                 "status": "open",
+                **_helper_shares_response_fields(shares),
             },
         }
     # closed：P2-6 优先回显关闭时的完整快照；旧行（snapshot 为 NULL）回退到列值。
@@ -2104,6 +2439,18 @@ async def get_daily_settlement(
         # QA-18：净额口径上线前的旧行无快照、无 refunds_total 列，补 0 兜底
         # 保证字段恒存在（旧行关闭时未单独统计退款）。
         data["refunds_total"] = 0.0
+    # 帮工分账合计为实时聚合（记录型，不影响关闭快照口径），追加在快照
+    # update 之后，保证不被快照键覆盖、既有字段一律不动。
+    # F1：closed 的 percent 物化基数 = 关闭快照的 total_sales（旧行无快照
+    # 回退列值）—— 与 day_settlement_total_sales 的 closed 路径同一取法。
+    if settlement.snapshot and settlement.snapshot.get("total_sales") is not None:
+        closed_day_sales = _decimal_value(settlement.snapshot["total_sales"]).quantize(
+            Decimal("0.01")
+        )
+    else:
+        closed_day_sales = _decimal_value(settlement.total_sales)
+    shares = await _helper_shares_summary(db, merchant.id, settle_date, closed_day_sales)
+    data.update(_helper_shares_response_fields(shares))
     return {
         "code": 0,
         "data": data,

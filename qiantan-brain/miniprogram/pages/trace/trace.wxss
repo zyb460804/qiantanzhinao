@@ -39,8 +39,8 @@
 .trace-footer { display:flex; flex-direction:column; align-items:center; padding:48rpx 28rpx 80rpx; }
 .trace-code-label { font-size:22rpx; color:var(--muted); margin-bottom:8rpx; }
 .trace-code { font-size:26rpx; font-family:monospace; color:var(--green-800); font-weight:700; letter-spacing:2rpx; }
-.trace-hint { margin-top:6rpx; font-size:20rpx; color:var(--muted); }
-.trace-meta { margin-top:24rpx; font-size:20rpx; color:var(--muted); }
+.trace-hint { margin-top:6rpx; font-size:22rpx; color:var(--muted); }
+.trace-meta { margin-top:24rpx; font-size:22rpx; color:var(--muted); }
 
 /* ── 每日自查条 ── */
 .checklist-bar {

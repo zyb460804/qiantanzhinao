@@ -1,13 +1,16 @@
 /** 设备管理 + 价目屏 */
 var app = getApp();
+var skinBehavior = require('../../utils/skin-behavior');
 Page({
+  behaviors: [skinBehavior],
+
   stopMaskTap: function () {},
   data: {
     skin: '', loading: false, tab: 'devices',
     devices: [], showDevForm: false, devForm: { device_type: 'scale', device_name: '', serial_number: '' },
     priceDisplays: [], deviceSubmitting: false, syncSubmitting: false, deviceActionId: '', loadError: false,
   },
-  onShow: function () { this.setData({ skin: 'skin-' + app.resolveSkin() }); this.loadAll(); },
+  onShow: function () { this.applySkinPrefixed(app.resolveSkin()); this.loadAll(); },
   switchTab: function (e) { this.setData({ tab: e.currentTarget.dataset.tab }); },
 
   scanDevice: function () {

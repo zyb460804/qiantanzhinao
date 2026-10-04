@@ -4,14 +4,17 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import HTTPException as FastAPIHTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from prometheus_fastapi_instrumentator import Instrumentator
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.config import settings
 from app.core.admin_security import get_current_admin
+from app.core.error_codes import code_for_status, error_envelope
 from app.core.idempotency_middleware import IdempotencyMiddleware
 from app.core.middleware import RequestIDMiddleware, get_request_id
 from app.core.tenant_context import TenantContextMiddleware
@@ -35,8 +38,10 @@ from app.routers import (
     operations,
     pos,
     purchase,
+    push,
     reconciliation,
     reports,
+    shares,
     staff,
     twin,
     vision,
@@ -96,7 +101,7 @@ app = FastAPI(
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# 全局异常处理：500 可观测性 + 422 中文摘要
+# 全局异常处理：500 可观测性 + 422 中文摘要 + HTTPException 统一错误信封
 # ---------------------------------------------------------------------------
 
 
@@ -137,11 +142,42 @@ def _looks_like_date_error(msg: str) -> bool:
     return "valid date" in msg or "valid datetime" in msg or "expected range" in msg
 
 
+@app.exception_handler(FastAPIHTTPException)
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    """HTTPException → 统一错误信封（架构审计 P1-4，加法不改写）。
+
+    响应体：``{"code": <业务码>, "message": <detail 字符串>, "detail": <detail 原样>}``
+    - 状态码与 headers（如 401 的 WWW-Authenticate）原样保留；
+    - **detail 字段必须保留**：小程序 catch 读 ``err.body.detail || err.body.message``
+      （miniprogram/app.js、pages/voice/voice.js），只能加字段不能改形状；
+    - 业务码默认按 ``code_for_status(status×100)`` 映射（404→40400、409→40900、
+      429→42900 …见 app/core/error_codes.py 分段表）；将来精确接入：自定义异常
+      子类带 ``biz_code`` 属性即可被下方 getattr 优先取用，路由侧 raise 零改动。
+
+    注册说明：FastAPI 0.115.6 用 ``setdefault`` 在 ``starlette.exceptions.HTTPException``
+    key 上注册默认 handler（路由内 ``raise fastapi.HTTPException`` 经 MRO 查找命中
+    同一 key）。这里同时注册 fastapi/starlette 两个 key 指向本处理器，双保险覆盖
+    「路由内 raise」与「Starlette 内部 raise（如 404 路由未匹配）」；与
+    RequestValidationError / Exception 两个既有处理器 key 互不重叠，不构成覆盖。
+    """
+    code = getattr(exc, "biz_code", None) or code_for_status(exc.status_code)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content=error_envelope(exc.status_code, exc.detail, code=code),
+        headers=exc.headers,
+    )
+
+
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(
     request: Request, exc: RequestValidationError
 ) -> JSONResponse:
-    """422 校验错误 → 中文摘要；状态码保持 422，完整错误列表记 debug 日志。"""
+    """422 校验错误 → 中文摘要；状态码保持 422，完整错误列表记 debug 日志。
+
+    信封加法（P1-4）：在既有 ``{"detail"}`` 基础上补 ``code``(=42200)/``message``，
+    detail 原样保留——小程序 catch 依赖 detail 字段，不改写形状。
+    """
     logger.debug(
         "422 validation failed on %s %s: %s",
         request.method,
@@ -150,7 +186,7 @@ async def validation_exception_handler(
     )
     return JSONResponse(
         status_code=422,
-        content={"detail": _validation_error_summary(exc)},
+        content=error_envelope(422, _validation_error_summary(exc)),
     )
 
 
@@ -173,7 +209,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
     )
     return JSONResponse(
         status_code=500,
-        content={"detail": "服务器开小差了，请稍后再试"},
+        content=error_envelope(500, "服务器开小差了，请稍后再试"),
     )
 
 
@@ -225,6 +261,7 @@ app.include_router(edge.router)
 app.include_router(auth.router)
 app.include_router(accounts.router)
 app.include_router(pos.router)
+app.include_router(push.router)
 app.include_router(ai_actions.router)
 app.include_router(catalog.router)
 app.include_router(operations.router)
@@ -233,6 +270,7 @@ app.include_router(staff.router)
 app.include_router(reconciliation.router)
 app.include_router(device.router)
 app.include_router(expense.router)
+app.include_router(shares.router)
 app.include_router(market_admin.router)
 app.include_router(anomalies.router)
 app.include_router(insights.router)

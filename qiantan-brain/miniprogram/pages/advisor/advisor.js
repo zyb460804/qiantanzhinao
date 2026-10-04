@@ -5,6 +5,8 @@
 var app = getApp();
 var streamText = require('../../utils/stream-text').streamText;
 var PushRules = require('../../utils/push-rules');
+// 经营日报主动触达（PRD R2 授权时机② / R4 落地锚点中转）
+var push = require('../../utils/push');
 
 Page({
   data: {
@@ -17,15 +19,81 @@ Page({
     saysText: '',
     envError: false,        // 环境条 API 失败时的降级标记
     feedbackMap: {},        // { recommendation_id: 'helpful' | 'not_helpful' }
+    anchorIndex: -1,        // R4 落地定位：命中的建议下标（-1 无高亮；2 秒后复位）
 
     // AI 可执行动作
     aiActions: [],
     aiHistory: [],
   },
 
+  // R4 落地闭环：订阅消息点击直接带 query 打开本页（页面新建时 onLoad 生效），
+  // 参数 recommendation_id 优先，也接受建议对应商品名（product）。
+  // P1-2 修复：不再在 onLoad 申请订阅授权——无用户手势，真机 wx.requestSubscribeMessage
+  // 直接 fail；改到本页首个被点到的卡片交互（各 tap handler 入口调 _maybeRequestPushConsent）。
+  onLoad: function (options) {
+    var anchor = (options && (options.recommendation_id || options.product)) || '';
+    if (anchor) this._pendingAnchor = anchor;
+  },
+
   onShow: function () {
     this.applySkin(app.resolveSkin());
+    // R4：首页日报卡片点单条建议 → switchTab 不能带参，锚点经 storage 中转（take 即清）
+    var stored = push.takeAdvisorAnchor();
+    if (stored) this._pendingAnchor = stored;
     this.loadAdvice();
+  },
+
+  // ── 订阅消息自然授权时机②（PRD R2）：本页首个被点到的卡片交互时问一次，问过不再问 ──
+  // P1-2 修复：时机从 onLoad（无手势，真机必 fail）改到首个卡片 tap；且
+  // markAdvisorAskedOnce 不再发起前同步写入——由 utils/push 在 requestSubscribeMessage
+  // success 回调（对话框真实弹出且用户已应答）里经 opts.onAsked 回写，弹窗没弹出来
+  // 就不算消费掉这次时机。（拒绝过/允许过由 push 的 declined/accepted 标记兜底。）
+  // try-catch + catch 双保险静默：授权链路任何异常都不影响参谋页主流程。
+  _maybeRequestPushConsent: function () {
+    if (this._pushConsentGestureUsed) return;  // 本页只触发一次：多个 handler 入口共享
+    this._pushConsentGestureUsed = true;
+    if (push.isAdvisorAskedOnce()) return;     // 跨会话：问过就不再问
+    try {
+      push.requestPushConsent({
+        onAsked: function () { push.markAdvisorAskedOnce(); },
+      }).catch(function () { /* 静默 */ });
+    } catch (e) { /* 静默 */ }
+  },
+
+  /**
+   * R4 锚点定位：数据就绪后滚动到目标建议卡并高亮 2 秒。
+   * 匹配优先 recommendation_id，退化为商品名；数据未就绪/无匹配时保留
+   * _pendingAnchor，待下次 onShow 数据回来再试。
+   */
+  _tryLocateAnchor: function () {
+    var anchor = this._pendingAnchor;
+    var recs = this.data.recommendations;
+    if (!anchor || !recs.length) return;
+    var idx = -1;
+    for (var i = 0; i < recs.length; i++) {
+      var r = recs[i];
+      if ((r.recommendation_id && r.recommendation_id === anchor) || (r.product_name && r.product_name === anchor)) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) return;
+    this._pendingAnchor = '';
+    var self = this;
+    wx.nextTick(function () {
+      wx.pageScrollTo({
+        selector: '#advice-' + idx,
+        duration: 300,
+        offsetTop: -90, // 顶部留出呼吸空间，卡片不完全贴顶
+        fail: function () { /* 定位失败不影响浏览 */ },
+      });
+      self.setData({ anchorIndex: idx });
+      if (self._anchorTimer) clearTimeout(self._anchorTimer);
+      self._anchorTimer = setTimeout(function () {
+        self.setData({ anchorIndex: -1 });
+        self._anchorTimer = null;
+      }, 2000);
+    });
   },
 
   // advisor.json 已开启 enablePullDownRefresh，必须实现 handler，
@@ -35,7 +103,10 @@ Page({
     wx.stopPullDownRefresh();
   },
 
-  onHide: function () { this._clearSaysTimer(); },
+  onHide: function () {
+    this._clearSaysTimer();
+    if (this._anchorTimer) { clearTimeout(this._anchorTimer); this._anchorTimer = null; }
+  },
 
   _clearSaysTimer: function () {
     // streamText 返回 {cancel: function} 对象,不是 timer id,必须调 .cancel()
@@ -114,6 +185,9 @@ Page({
         activePush: pushCards,
         pushLoading: false,
         aiActions: aiCards,
+      }, function () {
+        // R4：渲染完成后尝试锚点定位（有 _pendingAnchor 才动作，无则空跑）
+        self._tryLocateAnchor();
       });
 
       // 小智开口
@@ -206,6 +280,7 @@ Page({
 
   // ── 执行 AI 动作 ──────────────────────────
   executeAiAction: function (e) {
+    this._maybeRequestPushConsent();  // P1-2：首个卡片交互的授权时机钩子
     var self = this;
     var actionId = e.currentTarget.dataset.id;
     if (!actionId) return;
@@ -242,6 +317,7 @@ Page({
 
   // ── 拒绝 AI 动作 ──────────────────────────
   rejectAiAction: function (e) {
+    this._maybeRequestPushConsent();  // P1-2：首个卡片交互的授权时机钩子
     var self = this;
     var actionId = e.currentTarget.dataset.id;
     if (!actionId) return;
@@ -280,6 +356,7 @@ Page({
 
   // ── 推送卡片点击 → 跳转对应页面 ─────────────
   handlePushTap: function (e) {
+    this._maybeRequestPushConsent();  // P1-2：首个卡片交互的授权时机钩子
     var route = e.currentTarget.dataset.route;
     if (!route) return;
     if (route === 'voice' || route === 'inventory' || route === 'advisor') {
@@ -291,6 +368,7 @@ Page({
 
   // ── 建议反馈 ───────────────────────────────
   onFeedback: function (e) {
+    this._maybeRequestPushConsent();  // P1-2：首个卡片交互的授权时机钩子（「采纳/没帮上」按钮）
     var recId = e.currentTarget.dataset.id;
     var type = e.currentTarget.dataset.type;
     if (!recId) return;
@@ -312,6 +390,7 @@ Page({
 
   // ── 加入采购清单 ───────────────────────────
   addToPurchase: function () {
+    this._maybeRequestPushConsent();  // P1-2：首个卡片交互的授权时机钩子
     var recIds = this.data.recommendationIds;
 
     if (!recIds || recIds.length === 0) { wx.showToast({ title: '暂无可用的建议', icon: 'none' }); return; }
@@ -334,6 +413,7 @@ Page({
 
   // ── 跳转决策沙盘（试算统一在 sandbox 页） ───────────
   goSandbox: function () {
+    this._maybeRequestPushConsent();  // P1-2：首个卡片交互的授权时机钩子
     wx.navigateTo({ url: '/pages/sandbox/sandbox' });
   },
 });

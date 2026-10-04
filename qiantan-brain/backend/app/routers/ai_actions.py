@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.security import get_current_merchant
 from app.core.timezone import utc_now
 from app.database import get_db
@@ -59,8 +60,9 @@ def _ensure_action_permission(merchant: Merchant, action_type: str) -> None:
     role = getattr(merchant, "_token_role", None) or "owner"
     permission = _required_permission_for(action_type)
     if permission not in ROLE_PERMISSIONS.get(role, set()):
-        raise HTTPException(
+        raise BizHTTPException(
             status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
             detail=f"当前角色（{role}）无权执行「{action_type}」类动作，需要「{permission}」权限",
         )
 
@@ -157,7 +159,11 @@ async def execute_action(
     if not action:
         raise HTTPException(status_code=404, detail="动作不存在")
     if action.status != "pending":
-        raise HTTPException(status_code=409, detail=f"动作状态为 {action.status}，不可执行")
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=f"动作状态为 {action.status}，不可执行",
+        )
 
     # 审计 M-1：按 action_type 过员工权限门禁（拒绝/执行都会变更动作状态，一并拦截）
     _ensure_action_permission(merchant, action.action_type)
@@ -238,10 +244,32 @@ async def execute_action(
         elif action.action_type == "clearance":
             # 临期清货：批量为多个 SKU 降价
             sku_updates = payload.get("skus", [])
+            # N+1 修复：一次 in_ 批量取回本轮涉及的 SKU 后按 id 字典分发，
+            # 替代循环内逐个 db.get(ProductSKU)。merchant 过滤收进 WHERE，
+            # 与原 ``if sku and sku.merchant_id == merchant.id`` 等价；
+            # uuid.UUID 解析失败仍在更新前抛 ValueError（走原有 400 失败路径）。
+            sku_ids = [uuid.UUID(s["sku_id"]) for s in sku_updates]
+            skus_by_id: dict = {}
+            if sku_ids:
+                skus_by_id = {
+                    sku.id: sku
+                    for sku in (
+                        (
+                            await db.execute(
+                                select(ProductSKU).where(
+                                    ProductSKU.id.in_(sku_ids),
+                                    ProductSKU.merchant_id == merchant.id,
+                                )
+                            )
+                        )
+                        .scalars()
+                        .all()
+                    )
+                }
             updated = []
             for s in sku_updates:
-                sku = await db.get(ProductSKU, uuid.UUID(s["sku_id"]))
-                if sku and sku.merchant_id == merchant.id:
+                sku = skus_by_id.get(uuid.UUID(s["sku_id"]))
+                if sku:
                     old = sku.default_sale_price or Decimal("0")
                     new = Decimal(str(s["new_price"]))
                     sku.default_sale_price = new

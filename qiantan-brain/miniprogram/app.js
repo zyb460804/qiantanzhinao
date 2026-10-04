@@ -347,6 +347,15 @@ App({
             if (isWriteMethod) self.markReportDirty();
             resolve(body.data);
           } else if (res.statusCode === 401 && authRequired && !retried) {
+            // X5：员工 PIN 登录（POST /staff/login）的 401 是「PIN 码错误」的业务失败，
+            // 不是 token 过期——此处不得 clearLogin/自动重登（dev mock 下重新 wechat-login
+            // 会轮换出另一个商户，摊主数据“蒸发”）。直接把错误透传给调用方：profile 页
+            // _switchStaff 的 catch 已有 toast，会展示后端 message「PIN 码错误」；
+            // app 层此处不再补 toast，避免同一失败双弹。
+            if (String(options.url || '').indexOf('/staff/login') >= 0) {
+              reject({ type: 'auth_error', statusCode: res.statusCode, body: body });
+              return;
+            }
             if (self.globalData.staffToken) {
               // 员工身份 token 过期 → 清除员工身份并提示，不静默回退 owner（安全）
               self.exitStaff();

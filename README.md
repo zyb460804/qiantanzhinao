@@ -19,7 +19,7 @@
 - **管理后台**：React 18 + Vite + Ant Design 5
 - **后端**：FastAPI + Python 3.13 + SQLAlchemy 2.0 · 250+ 端点
 - **数据库**：PostgreSQL 16（生产）/ SQLite（本地开发）
-- **测试**：549 个测试全部通过
+- **测试**：1198 个测试全部通过
 
 ## 快速启动
 

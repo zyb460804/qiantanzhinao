@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { Card, Row, Col, Statistic, Progress, Select, Button, Table, Space, Tag } from 'antd'
 import { ReloadOutlined, WarningOutlined } from '@ant-design/icons'
+import { useSearchParams } from 'react-router-dom'
 import api from '../api/client'
 import PageHeader from '../components/PageHeader'
 import EmptyState from '../components/EmptyState'
@@ -13,16 +14,14 @@ const metricLabels = {
 const metricUnits = { api_calls: '次', storage_mb: 'MB', merchant_count: '个' }
 
 export default function Usage() {
+  const [searchParams, setSearchParams] = useSearchParams()
+  const urlTenantId = searchParams.get('tenant_id') || null
   const [tenants, setTenants] = useState([])
   const [tenantTotal, setTenantTotal] = useState(0)
   const [tenantPage, setTenantPage] = useState(1)
   const [tenantLoading, setTenantLoading] = useState(false)
   const [tenantSearch, setTenantSearch] = useState('')
-  const [selectedTenant, setSelectedTenant] = useState(() => {
-    const params = new URLSearchParams(window.location.search)
-    return params.get('tenant_id') || undefined
-  })
-  const [urlTenantId] = useState(() => new URLSearchParams(window.location.search).get('tenant_id') || null)
+  const [selectedTenant, setSelectedTenant] = useState(urlTenantId || undefined)
   const urlTenantLoaded = useRef(false)
   const [overview, setOverview] = useState(null)
   const [error, setError] = useState(null)
@@ -93,6 +92,15 @@ export default function Usage() {
     fetchOverview()
   }, [fetchOverview])
 
+  // 选择租户时同步 URL 参数（replace 不产生历史记录），刷新/分享后仍能还原所选租户
+  const selectTenant = (v) => {
+    setSelectedTenant(v)
+    const next = new URLSearchParams(searchParams)
+    if (v) next.set('tenant_id', v)
+    else next.delete('tenant_id')
+    setSearchParams(next, { replace: true })
+  }
+
   const columns = [
     { title: '指标', dataIndex: 'metric', key: 'metric', render: (v) => metricLabels[v] || v },
     {
@@ -153,7 +161,7 @@ export default function Usage() {
             placeholder="搜索/选择租户"
             style={{ width: 280 }}
             value={selectedTenant}
-            onChange={setSelectedTenant}
+            onChange={selectTenant}
             filterOption={false}
             loading={tenantLoading}
             onSearch={(value) => {

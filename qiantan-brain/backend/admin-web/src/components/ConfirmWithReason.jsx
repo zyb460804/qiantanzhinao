@@ -26,6 +26,9 @@ export default function ConfirmWithReason({ title, description, impact, onSubmit
       await onSubmit(reason.trim())
       setOpen(false)
       setReason('')
+    } catch {
+      // 失败时保持弹窗打开：错误提示由全局拦截器或调用方负责展示，
+      // 此处吞掉 rejection 避免 unhandled promise rejection。
     } finally {
       setLoading(false)
     }

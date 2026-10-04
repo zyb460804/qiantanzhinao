@@ -42,7 +42,10 @@
   "condition": {},
   "simulatorPluginLibVersion": {},
   "packOptions": {
-    "ignore": [],
+    "ignore": [
+      { "type": "folder", "value": ".mimosa" },
+      { "type": "folder", "value": "pages/.mimosa" }
+    ],
     "include": []
   },
   "editorSetting": {}

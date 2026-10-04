@@ -160,9 +160,7 @@ async def test_qa05_merchant_sku_alias_can_be_purchased(client, db_session):
 async def test_qa05_other_merchants_sku_do_not_match(client, db_session):
     """商户隔离：别家商户的 SKU 不能被本商户按名采购到。"""
     async with db_session() as session:
-        await _create_merchant_sku(
-            session, SECOND_MERCHANT_ID, "别家专属菜"
-        )
+        await _create_merchant_sku(session, SECOND_MERCHANT_ID, "别家专属菜")
 
     resp = await client.post(
         "/api/v1/purchase/from-advice",
@@ -277,9 +275,7 @@ async def test_qa04_offline_sync_consumes_unowned_batches(client, db_session):
     mid = uuid.UUID(TEST_MERCHANT_ID)
     # 库存 16 斤挂在无主批次上（模拟语音/POS 兜底建账，sku_id=NULL）
     async with db_session() as session:
-        await _seed_purchase_record_and_batch(
-            session, mid, 1, qty=16, unit_cost="1.0", sku_id=None
-        )
+        await _seed_purchase_record_and_batch(session, mid, 1, qty=16, unit_cost="1.0", sku_id=None)
 
     payload = {
         "items": [
@@ -305,11 +301,7 @@ async def test_qa04_offline_sync_consumes_unowned_batches(client, db_session):
 
     async with db_session() as session:
         batch = (
-            (
-                await session.execute(
-                    select(BatchLifecycle).where(BatchLifecycle.merchant_id == mid)
-                )
-            )
+            (await session.execute(select(BatchLifecycle).where(BatchLifecycle.merchant_id == mid)))
             .scalars()
             .first()
         )
@@ -390,11 +382,7 @@ async def test_qa20_stocktake_loss_records_waste_with_fifo_cost(client, db_sessi
         assert float(record.total_amount) == 1.2
 
         batch = (
-            (
-                await session.execute(
-                    select(BatchLifecycle).where(BatchLifecycle.merchant_id == mid)
-                )
-            )
+            (await session.execute(select(BatchLifecycle).where(BatchLifecycle.merchant_id == mid)))
             .scalars()
             .one()
         )
@@ -441,11 +429,7 @@ async def test_qa20_stocktake_gain_keeps_adjustment_semantics(client, db_session
         assert record.event_type == "adjustment"
         assert float(record.quantity) == 2.0
         batches = (
-            (
-                await session.execute(
-                    select(BatchLifecycle).where(BatchLifecycle.merchant_id == mid)
-                )
-            )
+            (await session.execute(select(BatchLifecycle).where(BatchLifecycle.merchant_id == mid)))
             .scalars()
             .all()
         )
@@ -453,12 +437,10 @@ async def test_qa20_stocktake_gain_keeps_adjustment_semantics(client, db_session
         assert sorted(float(b.remaining_qty) for b in batches) == [2.0, 5.0]
 
 
-async def test_qa20_stocktake_loss_consumes_unowned_batches_via_fallback(
-    client, db_session
-):
+async def test_qa20_stocktake_loss_consumes_unowned_batches_via_fallback(client, db_session):
     """盘亏消耗走 QA-04 同款回退：无主批次（sku_id=NULL）也能被扣减。"""
-    from app.models.catalog import ProductSKU
     from app.models.batch import BatchLifecycle
+    from app.models.catalog import ProductSKU
 
     mid = uuid.UUID(TEST_MERCHANT_ID)
     async with db_session() as session:
@@ -479,11 +461,7 @@ async def test_qa20_stocktake_loss_consumes_unowned_batches_via_fallback(
 
     async with db_session() as session:
         batch = (
-            (
-                await session.execute(
-                    select(BatchLifecycle).where(BatchLifecycle.merchant_id == mid)
-                )
-            )
+            (await session.execute(select(BatchLifecycle).where(BatchLifecycle.merchant_id == mid)))
             .scalars()
             .one()
         )
@@ -510,6 +488,9 @@ async def test_qa35_acceptance_confirm_batch_carries_sku_id(client, db_session):
     )
     assert created.status_code == 200, created.text
     list_id = created.json()["data"]["list_id"]
+    # X13：先 confirm-order（draft 直接验收 409）。
+    conf = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+    assert conf.status_code == 200, conf.text
 
     today = await client.get("/api/v1/purchase/today")
     item_id = today.json()["data"]["items"][0]["item_id"]

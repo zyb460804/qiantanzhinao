@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.security import get_current_merchant
 from app.core.timezone import utc_now
 from app.database import get_db
@@ -49,7 +50,11 @@ async def _require_market_admin_role(merchant: Merchant) -> None:
     """校验当前操作者具备市场/租户/平台管理员角色。"""
     role = getattr(merchant, "_token_role", None) or "owner"
     if role not in ("market_admin", "tenant_admin", "platform_admin"):
-        raise HTTPException(status_code=403, detail="仅市场/租户管理员可操作")
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail="仅市场/租户管理员可操作",
+        )
 
 
 # ═══ 市场 ═══
@@ -104,7 +109,11 @@ async def _require_market_member(
         )
     ).scalar_one_or_none()
     if mm is None:
-        raise HTTPException(status_code=403, detail="该商户不属于此市场，无权操作")
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail="该商户不属于此市场，无权操作",
+        )
 
 
 @router.post("/markets", response_model=AnyResponse)
@@ -128,7 +137,11 @@ async def create_market(
     # "owner" 从允许角色中移除。
     role = getattr(merchant, "_token_role", None) or "owner"
     if role not in ("market_admin", "tenant_admin", "platform_admin"):
-        raise HTTPException(status_code=403, detail="仅市场/租户管理员可操作")
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail="仅市场/租户管理员可操作",
+        )
     m = Market(name=body["name"], address=body.get("address"), contact=body.get("contact"))
     db.add(m)
     await db.commit()
@@ -177,7 +190,11 @@ async def register_merchant(
     # 修复（审计 C-3）：角色从 token claim 读取，owner 不在允许列表中。
     role = getattr(merchant, "_token_role", None) or "owner"
     if role not in ("market_admin", "tenant_admin", "platform_admin"):
-        raise HTTPException(status_code=403, detail="仅市场/租户管理员可操作")
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail="仅市场/租户管理员可操作",
+        )
     market_id = uuid.UUID(body["market_id"])
     await _require_market_member(db, merchant.id, market_id)
     # 修复（审计 C-10）：跨租户保护 — 目标商户必须与操作者同租户。
@@ -191,7 +208,11 @@ async def register_merchant(
     merchant_tid = getattr(merchant, "tenant_id", None)
     target_tid = getattr(target, "tenant_id", None)
     if merchant_tid is None or target_tid is None or merchant_tid != target_tid:
-        raise HTTPException(status_code=403, detail="跨租户操作禁止")
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail="跨租户操作禁止",
+        )
     mm = MarketMerchant(
         market_id=uuid.UUID(body["market_id"]),
         merchant_id=uuid.UUID(body["merchant_id"]),

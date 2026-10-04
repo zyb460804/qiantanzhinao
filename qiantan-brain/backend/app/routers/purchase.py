@@ -19,7 +19,9 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.idempotency import short_idem_key
+from app.core.pagination import sanitize_limit, sanitize_page
 from app.core.security import get_current_merchant
 from app.core.timezone import utc_now, utc_today_start
 from app.database import get_db
@@ -67,8 +69,9 @@ VALID_TRANSITIONS: dict[str, set[str]] = {
 def _validate_transition(current: str, target: str) -> None:
     allowed = VALID_TRANSITIONS.get(current, set())
     if target not in allowed:
-        raise HTTPException(
+        raise BizHTTPException(
             status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
             detail=f"不允许从 {current} 转换到 {target}，允许: {sorted(allowed)}",
         )
 
@@ -93,7 +96,12 @@ def _to_d(v) -> Decimal:
 
 
 def _parse_user_cost(raw: dict) -> Decimal | None:
-    """解析手动录入的进价（兼容 cost / actual_unit_cost 字段），无效值返回 None。"""
+    """解析手动录入的进价（兼容 cost / actual_unit_cost 字段）。
+
+    缺失/空/非数字 → None（由调用方回退默认价）；负数为显式非法输入 →
+    422「采购单价不能为负」（X3 2026-10-04：此前负数被静默丢弃回落品类
+    默认价，摊主真实成本数据无提示丢失，毛利分析全链路失真）。
+    """
     user_cost_raw = raw.get("cost", raw.get("actual_unit_cost"))
     if user_cost_raw in (None, ""):
         return None
@@ -101,7 +109,42 @@ def _parse_user_cost(raw: dict) -> Decimal | None:
         cand = _to_d(user_cost_raw)
     except Exception:
         return None
+    if cand < 0:
+        raise HTTPException(status_code=422, detail="采购单价不能为负")
     return cand if cand > 0 else None
+
+
+# QA 2026-10-03：采购数量/金额上限 —— 数量与语音记账数量上限 10 万对齐
+# （voice.py「数量不能超过 100000」）；单价/单项金额与费用金额、SKU 售价
+# 100 万口径对齐（expense.MAX_EXPENSE_AMOUNT / catalog._MAX_SALE_PRICE）。
+# 此前 from-advice 的 cost=1e12 可直接入库，污染台账/应付/月报全链路。
+MAX_PURCHASE_QTY = Decimal("100000")
+MAX_PURCHASE_UNIT_COST = Decimal("1000000")
+MAX_PURCHASE_LINE_TOTAL = Decimal("1000000")
+
+
+def _validate_purchase_amounts(
+    qty: Decimal | None = None,
+    unit_cost: Decimal | None = None,
+    line_total: Decimal | None = None,
+) -> None:
+    """采购数量/单价/单项金额边界校验，越界抛 422（from-advice 与 PUT /item 共用）。
+
+    三个入参互相独立，只校验调用方给出的项：qty>0 的语义各入口不同
+    （from-advice 沿用既有 unmatched 400、PUT /item 由 Pydantic ge=0 允许
+    0 值修正），故此处只统一拦边界，避免同一套口径复制多处漂移。
+    X3（2026-10-04）：补单价下限 —— 负成本与超上限同样污染台账/应付/毛利
+    （验收 schema 虽有 ge=0，from-advice 走裸 dict 不经 schema，须在此兜底；
+    offline-sync purchase 分支按 RA-10 取绝对值后传入，不受影响）。
+    """
+    if qty is not None and qty > MAX_PURCHASE_QTY:
+        raise HTTPException(status_code=422, detail="采购数量超出上限（≤10万）")
+    if unit_cost is not None and unit_cost < 0:
+        raise HTTPException(status_code=422, detail="采购单价不能为负")
+    if unit_cost is not None and unit_cost > MAX_PURCHASE_UNIT_COST:
+        raise HTTPException(status_code=422, detail="采购单价超出上限（≤100万）")
+    if line_total is not None and line_total > MAX_PURCHASE_LINE_TOTAL:
+        raise HTTPException(status_code=422, detail="采购金额超出上限（单项≤100万）")
 
 
 async def _load_merchant_skus_by_name(
@@ -212,9 +255,17 @@ async def create_from_advice(
     # （如「一键生成今日清单」）仍走建议加载路径，未命中时保持原 404。
     raw_items = body.get("items")
     if isinstance(raw_items, list) and not raw_items and not recommendation_ids:
-        raise HTTPException(status_code=400, detail="采购清单不能为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="采购清单不能为空",
+        )
     if len(manual_items) > 100:
-        raise HTTPException(status_code=400, detail="一次最多导入100个采购商品")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.QUANTITY_INVALID,
+            detail="一次最多导入100个采购商品",
+        )
 
     recs: list[Recommendation] = []
     should_load_advice = bool(recommendation_ids) or not manual_items
@@ -358,6 +409,8 @@ async def create_from_advice(
         if qty <= 0:
             unmatched_names.append(name or product.name)
             continue
+        # QA 2026-10-03：数量上限校验（qty≤0 沿用上方既有 unmatched 语义）
+        _validate_purchase_amounts(qty=qty)
         matched_manual_count += 1
         existing_item = items_by_product.get(product.id)
         if existing_item is not None and existing_item.status != "purchased":
@@ -365,16 +418,27 @@ async def create_from_advice(
             # 单价语义：本次提交了新进价 → 整行按新进价重算（摊主最新意图）；
             # 未提交 → 沿用原行单价；合计同步重算，清单金额保持自洽。
             user_cost = _parse_user_cost(raw)
+            # QA 2026-10-03：合并路径同样拦单价与合并后单项金额（先算后改，
+            # 校验失败直接 422，session 未 commit 不落脏数据）。
+            merged_qty = (existing_item.actual_qty or Decimal("0")) + qty
+            line_cost = (
+                user_cost
+                if user_cost is not None
+                else (
+                    existing_item.actual_unit_cost
+                    or existing_item.estimated_unit_cost
+                    or _to_d(product.default_price)
+                )
+            )
+            _validate_purchase_amounts(
+                unit_cost=user_cost,
+                line_total=(merged_qty * line_cost).quantize(Decimal("0.01")),
+            )
             if user_cost is not None:
                 existing_item.estimated_unit_cost = user_cost
                 existing_item.actual_unit_cost = user_cost
-            line_cost = (
-                existing_item.actual_unit_cost
-                or existing_item.estimated_unit_cost
-                or _to_d(product.default_price)
-            )
             existing_item.recommended_qty = (existing_item.recommended_qty or Decimal("0")) + qty
-            existing_item.actual_qty = (existing_item.actual_qty or Decimal("0")) + qty
+            existing_item.actual_qty = merged_qty
             existing_item.estimated_cost = (existing_item.actual_qty * line_cost).quantize(
                 Decimal("0.01")
             )
@@ -393,6 +457,9 @@ async def create_from_advice(
         user_cost = _parse_user_cost(raw)
         unit_cost = user_cost if user_cost is not None else default_cost
         item_total = (qty * unit_cost).quantize(Decimal("0.01"))
+        # QA 2026-10-03：单价/单项金额上限（用户录入或品类默认价统一拦截，
+        # cost=1e12 之类脏值不再落库）
+        _validate_purchase_amounts(unit_cost=unit_cost, line_total=item_total)
         unit = str(raw.get("unit") or product.unit)[:20]
         source = str(raw.get("from") or raw.get("source") or "手工添加")[:100]
         manual_item = PurchaseItem(
@@ -581,6 +648,20 @@ async def get_purchase_history(
     from sqlalchemy import func
 
     merchant_id = merchant.id
+
+    # P1-1 统一分页防护：本端点此前对 page/limit 完全不设防——limit=-1 在
+    # SQLite 等于无上限返回全表，page=0 在 PostgreSQL 上算出负 OFFSET 直接
+    # 500。现与 voice/pos 同款：page<1 归 1，limit≤0 → 空列表（RA-12 语义），
+    # 超 100 截断。pages 计算依赖 limit>0，故 limit≤0 必须先短路。
+    page = sanitize_page(page)
+    limit = sanitize_limit(limit)
+    if limit <= 0:
+        return {
+            "code": 0,
+            "data": [],
+            "pagination": {"page": page, "limit": 0, "total": 0, "pages": 0},
+        }
+
     base_filters = [PurchaseList.merchant_id == merchant_id]
 
     if status:
@@ -667,7 +748,11 @@ async def confirm_purchase_order(
     if not plist or plist.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="采购清单不存在")
     if plist.status != "draft":
-        raise HTTPException(status_code=409, detail=f"只有草稿状态可确认，当前: {plist.status}")
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=f"只有草稿状态可确认，当前: {plist.status}",
+        )
 
     # Calculate expected arrival date from supplier lead_time_hours
     lead_hours = 24  # default
@@ -753,6 +838,22 @@ async def update_purchase_item(
     if item.status == "purchased":
         raise HTTPException(status_code=400, detail="已采购的项目不能修改")
 
+    # QA 2026-10-03：与 from-advice 同款数量/金额上限校验（共用
+    # _validate_purchase_amounts，在改行前校验，失败不落脏数据）。
+    # qty>0 不在此拦 —— 请求模型已限 ge=0，0 值修正场景允许；只拦上限。
+    eff_qty = Decimal(str(body.actual_qty)) if body.actual_qty is not None else item.actual_qty
+    eff_unit_cost = (
+        Decimal(str(body.actual_unit_cost))
+        if body.actual_unit_cost is not None
+        else item.actual_unit_cost
+    )
+    line_total = (
+        (eff_qty * eff_unit_cost).quantize(Decimal("0.01"))
+        if eff_qty is not None and eff_unit_cost is not None
+        else None
+    )
+    _validate_purchase_amounts(qty=eff_qty, unit_cost=eff_unit_cost, line_total=line_total)
+
     if body.actual_qty is not None:
         item.actual_qty = Decimal(str(body.actual_qty))
     if body.actual_unit_cost is not None:
@@ -825,12 +926,51 @@ async def record_acceptance(
     plist = list_result.scalar_one_or_none()
     if plist is None or plist.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="采购清单不存在")
-    if plist.status not in ("confirmed", "draft", "partial_arrival", "accepted"):
-        raise HTTPException(status_code=409, detail=f"当前状态({plist.status})不支持验收")
+    # X13（2026-10-04）：状态机前置校验 —— draft 直接验收会跳过「确认下单」
+    # 步骤，且跳步后 confirm-order 永久 409（只有 draft 可确认），清单卡死在
+    # 无 confirmed_at 的 accepted 态。按 VALID_TRANSITIONS["draft"]（仅
+    # confirmed/cancelled 合法）在此拦截，强制走 draft → confirm-order →
+    # acceptance 正规顺序；confirmed/partial_arrival/accepted 的既有合法
+    # 验收路径不受影响。
+    if plist.status == "draft":
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="请先确认采购单再登记到货",
+        )
+    if plist.status not in ("confirmed", "partial_arrival", "accepted"):
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=f"当前状态({plist.status})不支持验收",
+        )
 
     items_query = select(PurchaseItem).where(PurchaseItem.list_id == list_id)
     all_items = (await db.execute(items_query)).scalars().all()
     item_map = {item.id: item for item in all_items}
+
+    # QA 二轮 N5（2026-10-03）：验收数量/实际单价/单项总额三重上限 —— 与
+    # from-advice / PUT /item 同口径（复用 _validate_purchase_amounts），在改行
+    # 前整批预检，任一项超限直接 422（文案同源），不落部分脏数据。
+    # accepted_qty=0 是合法缺货场景（schema ge=0 放行、confirm 侧 qty<=0 跳过
+    # 入库），只拦上限不拦零值；未传 actual_unit_cost 时不校单价/总额（confirm
+    # 会回退 estimated_unit_cost，该值已在 from-advice / PUT /item 受同上限约束）。
+    # /acceptance/confirm 不接受成本入参（ConfirmAcceptanceRequest 仅 notes），
+    # 无需重复校验。
+    for spec in body.items:
+        target = item_map.get(spec.item_id)
+        if target is None or target.status == "cancelled":
+            # 不存在的项由下方主循环 404；已取消项主循环 continue（其入参不
+            # 生效），预校验同样跳过，避免无效行的脏值拦住整单合法验收。
+            continue
+        accepted_qty = Decimal(str(spec.accepted_qty))
+        unit_cost = (
+            Decimal(str(spec.actual_unit_cost)) if spec.actual_unit_cost is not None else None
+        )
+        line_total = (
+            (accepted_qty * unit_cost).quantize(Decimal("0.01")) if unit_cost is not None else None
+        )
+        _validate_purchase_amounts(qty=accepted_qty, unit_cost=unit_cost, line_total=line_total)
 
     total_accepted = Decimal("0")
     total_shortage = Decimal("0")
@@ -938,8 +1078,10 @@ async def confirm_acceptance(
     if plist is None or plist.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="采购清单不存在")
     if plist.status != "accepted":
-        raise HTTPException(
-            status_code=409, detail=f"必须先完成验收才能入库，当前状态: {plist.status}"
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=f"必须先完成验收才能入库，当前状态: {plist.status}",
         )
 
     all_items_query = select(PurchaseItem).where(
@@ -948,7 +1090,11 @@ async def confirm_acceptance(
     )
     all_items = (await db.execute(all_items_query)).scalars().all()
     if not all_items:
-        raise HTTPException(status_code=400, detail="采购清单为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="采购清单为空",
+        )
 
     items = [i for i in all_items if not i.inventory_record_id]
     product_ids = {i.product_id for i in items}
@@ -1184,12 +1330,20 @@ async def return_purchase_item(
     if not item:
         raise HTTPException(status_code=404, detail="采购项不存在")
     if item.status != "purchased":
-        raise HTTPException(status_code=409, detail=f"只能退已采购的项目，当前状态: {item.status}")
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=f"只能退已采购的项目，当前状态: {item.status}",
+        )
 
     return_qty = Decimal(str(body.return_qty))
     available = (item.accepted_qty or item.actual_qty) - (item.returned_qty or Decimal("0"))
     if return_qty > available:
-        raise HTTPException(status_code=400, detail=f"退货量{return_qty}超过可退量{available}")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.QUANTITY_INVALID,
+            detail=f"退货量{return_qty}超过可退量{available}",
+        )
 
     unit_cost = item.actual_unit_cost or item.estimated_unit_cost or Decimal("0")
     return_amount = (return_qty * unit_cost).quantize(Decimal("0.01"))
@@ -1355,14 +1509,20 @@ async def confirm_purchase(
     if plist is None or plist.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="采购清单不存在")
     if plist.status in ("stored", "completed"):
-        raise HTTPException(
-            status_code=409, detail=f"采购清单已确认入库，请勿重复确认，当前状态: {plist.status}"
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=f"采购清单已确认入库，请勿重复确认，当前状态: {plist.status}",
         )
 
     all_items_query = select(PurchaseItem).where(PurchaseItem.list_id == list_id)
     all_items = (await db.execute(all_items_query)).scalars().all()
     if not all_items:
-        raise HTTPException(status_code=400, detail="采购清单为空，无可确认项目")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="采购清单为空，无可确认项目",
+        )
 
     items = [i for i in all_items if i.status == "pending" and not i.inventory_record_id]
     product_ids = {i.product_id for i in items}

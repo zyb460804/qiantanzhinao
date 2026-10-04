@@ -1,8 +1,11 @@
 /** 库存页 v3.0 — 下拉刷新 / 搜索 / 预警视觉 / 空状态引导 */
 var app = getApp();
 var invStatus = require('../../utils/inventory-status');
+var skinBehavior = require('../../utils/skin-behavior');
 
 Page({
+  behaviors: [skinBehavior],
+
   data: {
     inventoryItems: [], displayItems: [],
     expiryAlerts: [], expiringCount: 0,
@@ -13,7 +16,7 @@ Page({
   },
 
   onShow: function () {
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
     this.loadInventory();
   },
 

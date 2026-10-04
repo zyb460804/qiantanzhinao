@@ -1,44 +1,52 @@
 <view class="page-shell pos-page skin-{{skin}}">
   <view class="page-hero pos-hero">
     <text class="eyebrow">收银台</text>
-    <view class="pos-top"><view><text class="pos-label">本单应收</text><text class="pos-amount">¥{{payableAmount}}</text></view></view>
+    <view class="pos-top"><view><text class="pos-label">本单应收</text><text class="pos-amount">¥{{payableText}}</text></view></view>
     <text class="pos-sub">选商品 → 称重 → 收款 → 自动扣批次库存</text>
   </view>
 
   <view class="status-strip" wx:if="{{pendingCount}}"><text>有 {{pendingCount}} 笔离线订单待同步</text><text class="link" bindtap="retryFailed">重试</text></view>
 
   <view class="pos-flow">
-    <view class="flow-cell active"><text class="flow-no">1</text><text class="flow-label">选商品</text><text class="flow-value">{{products.length}} 可售</text></view>
+    <view class="flow-cell active"><text class="flow-no">1</text><text class="flow-label">选商品</text><text class="flow-value">{{productTotal}} 可售</text></view>
     <view class="flow-line"></view>
     <view class="flow-cell {{cart.length ? 'active' : ''}}"><text class="flow-no">2</text><text class="flow-label">核数量</text><text class="flow-value">{{cart.length}} 项</text></view>
     <view class="flow-line"></view>
-    <view class="flow-cell {{cart.length ? 'active' : ''}}"><text class="flow-no">3</text><text class="flow-label">收款</text><text class="flow-value">¥{{payableAmount}}</text></view>
+    <view class="flow-cell {{cart.length ? 'active' : ''}}"><text class="flow-no">3</text><text class="flow-label">收款</text><text class="flow-value">¥{{payableText}}</text></view>
   </view>
 
   <!-- ====== 可售商品 ====== -->
   <view class="section-head"><text class="section-title">可售商品</text><text class="section-caption">库存与售价来自真实账本</text></view>
+  <!-- P1-3：商品搜索（数百 SKU 快速定位；样式对齐 supplier 页搜索栏） -->
+  <view class="search-bar">
+    <view class="search-input-wrap">
+      <text class="search-icon">🔍</text>
+      <input class="search-input" value="{{productQuery}}" bindinput="onProductSearchInput" placeholder="找商品，如：白菜" placeholder-class="search-placeholder" confirm-type="search" />
+      <text wx:if="{{productQuery}}" class="search-clear" bindtap="onProductSearchClear">✕</text>
+    </view>
+  </view>
   <scroll-view scroll-x class="product-scroll" wx:if="{{products.length}}">
     <view class="product-row">
       <view class="product-card" wx:for="{{products}}" wx:key="product_id" data-index="{{index}}" bindtap="addProduct">
         <text class="product-name">{{item.sku_name || item.product_name}}</text>
         <text class="product-stock">余 {{item.current_qty}}{{item.unit}}</text>
-        <text class="product-price">¥{{item.sale_price}}/{{item.unit}}</text>
+        <text class="product-price">{{item.priceText}}/{{item.unit}}<text wx:if="{{item.priceWarn}}" class="price-warn">价格异常</text></text>
         <text class="estimate" wx:if="{{item.price_is_estimated}}">参考售价</text>
       </view>
     </view>
   </scroll-view>
-  <view class="empty-state" wx:else><text>{{loading ? '正在读取库存…' : (loadError ? (networkOnline ? '加载失败，请下拉重试' : '网络异常，请检查网络') : '暂无可售库存，请先采购入库')}}</text></view>
+  <view class="empty-state" wx:else><text>{{loading ? '正在读取库存…' : (loadError ? (networkOnline ? '加载失败，请下拉重试' : '网络异常，请检查网络') : (productQuery ? '未找到匹配的商品' : '暂无可售库存，请先采购入库'))}}</text></view>
 
   <!-- ====== 购物车 ====== -->
   <view class="section-head"><text class="section-title">本单商品</text><text class="section-caption">点数量可输入称重结果</text></view>
   <view class="cart" wx:if="{{cart.length}}">
     <view class="cart-item" wx:for="{{cart}}" wx:key="product_id">
-      <view class="cart-main"><text class="cart-name">{{item.product_name}}</text><text class="cart-price">¥{{item.unit_price}}/{{item.unit}} · 小计 ¥{{item.line_total}}</text></view>
+      <view class="cart-main"><text class="cart-name">{{item.product_name}}</text><text class="cart-price">¥{{item.unitPriceText}}/{{item.unit}} · 小计 ¥{{item.lineTotalText}}<text wx:if="{{item.priceWarn}}" class="price-warn">价格异常</text></text></view>
       <view class="qty"><button size="mini" data-index="{{index}}" data-delta="-1" bindtap="changeQty">−</button><text data-index="{{index}}" bindtap="editQty">{{item.quantity}}{{item.unit}}</text><button size="mini" data-index="{{index}}" data-delta="1" bindtap="changeQty">＋</button></view>
     </view>
-    <view class="summary-line"><text>商品金额</text><text>¥{{grossAmount}}</text></view>
-    <view class="summary-line discount" bindtap="editDiscount"><text>整单优惠（点此修改）</text><text>-¥{{discountAmount}}</text></view>
-    <view class="summary-line total"><text>应收</text><text>¥{{payableAmount}}</text></view>
+    <view class="summary-line"><text>商品金额</text><text>¥{{grossText}}</text></view>
+    <view class="summary-line discount" bindtap="editDiscount"><text>整单优惠（点此修改）</text><text>-¥{{discountText}}</text></view>
+    <view class="summary-line total"><text>应收</text><text>¥{{payableText}}</text></view>
   </view>
   <view class="empty-state" wx:else><text>点击上方商品开始开单</text></view>
 
@@ -68,7 +76,7 @@
   <!-- 操作按钮行 -->
   <view class="action-row">
     <button class="hold-btn" disabled="{{!cart.length || submitting}}" loading="{{submitting}}" bindtap="holdOrder">挂单</button>
-    <button class="checkout" disabled="{{!cart.length || submitting}}" loading="{{submitting}}" bindtap="checkout">{{paymentMethod === 'credit' && !multiPay ? '确认赊账' : '确认收款'}} ¥{{payableAmount}}</button>
+    <button class="checkout" disabled="{{!cart.length || submitting}}" loading="{{submitting}}" bindtap="checkout">{{paymentMethod === 'credit' && !multiPay ? '确认赊账' : '确认收款'}} ¥{{payableText}}</button>
   </view>
 
   <!-- ====== 挂单列表 ====== -->

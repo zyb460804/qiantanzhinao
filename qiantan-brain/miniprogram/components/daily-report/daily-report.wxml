@@ -1,0 +1,34 @@
+<!-- 首页「今日经营日报」卡片（PRD R1）：环境摘要一行 + 最多 3 条建议（confidence 降序）+
+     查看全部入口。加载失败整卡 wx:if 静默隐藏，不影响首页其他内容。
+     注意：文本节点禁裸 `<`（本文件所有文案均不含该字符）。 -->
+<wxs src="/utils/format.wxs" module="fmt" />
+<view class="dr" wx:if="{{visible}}">
+  <view class="dr-head">
+    <view class="dr-head-copy">
+      <text class="dr-title">今日经营日报</text>
+      <text class="dr-env" wx:if="{{envText}}">{{envText}}</text>
+    </view>
+    <view class="dr-badge">日报</view>
+  </view>
+
+  <!-- 空态（PRD 用户故事 5：无建议/未联网不报错、不红点） -->
+  <view wx:if="{{items.length === 0}}" class="dr-empty">
+    <text class="dr-empty-text">今日暂无特别提示</text>
+    <text class="dr-empty-sub">记几笔账后，这里会给出今天的进货要点</text>
+  </view>
+
+  <view wx:else class="dr-list">
+    <view wx:for="{{items}}" wx:key="product_name" class="dr-item" data-id="{{item.recommendation_id}}" data-name="{{item.product_name}}" bindtap="onItemTap">
+      <view class="dr-item-head">
+        <text class="dr-item-name">{{item.product_name}}</text>
+        <text class="dr-item-confidence">{{fmt.percent(item.confidence)}}% 把握</text>
+      </view>
+      <text class="dr-item-suggestion">{{item.suggestion}}</text>
+    </view>
+  </view>
+
+  <view class="dr-foot" bindtap="onViewAll">
+    <text class="dr-foot-text">查看全部建议</text>
+    <text class="dr-foot-arrow">→</text>
+  </view>
+</view>

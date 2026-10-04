@@ -97,9 +97,18 @@
     </block>
   </view>
 
-  <!-- ⑤ 设置与帮助（合并为一张分组卡：摊位设置行 + 四个帮助动作） -->
+  <!-- ⑤ 设置与帮助（合并为一张分组卡：经营提醒开关 + 摊位设置行 + 四个帮助动作） -->
   <view class="section-head"><text class="section-title">设置与帮助</text></view>
   <view class="card card--flush">
+    <!-- 经营提醒开关（PRD R5）：关闭后不再申请订阅授权、不再推送；首页日报卡片不受影响。
+         switch 的 color 属性在原生组件上不解析 CSS 变量，用 --green-700 的字面值 #1b7a44 -->
+    <view class="list-item">
+      <view class="grow">
+        <text class="t-card-title">经营提醒</text>
+        <text class="t-caption" style="display:block;margin-top:4rpx;font-size:22rpx;line-height:1.5;">微信限制：我们只能在您授权后，就重要事项提醒您一次</text>
+      </view>
+      <switch checked="{{pushEnabled}}" color="#1b7a44" bindchange="onPushToggle" />
+    </view>
     <view class="list-item list-item--tap" bindtap="goStallSettings">
       <view class="grow">
         <text class="t-card-title">{{merchantName || '未设置摊位名称'}}</text>

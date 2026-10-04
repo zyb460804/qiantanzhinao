@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { Card, Table, Tag, Button, Space, Select, Modal, Descriptions, message, Form, Input, InputNumber } from 'antd'
 import { ReloadOutlined, DownloadOutlined, DollarOutlined, PlusOutlined, FileAddOutlined, StopOutlined } from '@ant-design/icons'
-import api from '../api/client'
+import api, { API_BASE } from '../api/client'
 import dayjs from 'dayjs'
 import PageHeader from '../components/PageHeader'
 import ConfirmWithReason from '../components/ConfirmWithReason'
@@ -80,9 +80,9 @@ export default function Invoices() {
     }
   }
 
-  const handleVoid = async (id, _reason) => {
+  const handleVoid = async (id, reason) => {
     try {
-      await api.put(`/invoices/${id}`, { status: 'void' })
+      await api.put(`/invoices/${id}`, { status: 'void', reason })
       message.success('发票已作废')
       fetchData()
     } catch {
@@ -90,7 +90,7 @@ export default function Invoices() {
     }
   }
 
-  const handleCreate = async (_reason) => {
+  const handleCreate = async (reason) => {
     try {
       const values = await createForm.validateFields()
       await api.post('/invoices', {
@@ -100,6 +100,7 @@ export default function Invoices() {
         currency: 'CNY',
         due_days: values.due_days || 30,
         notes: values.notes || undefined,
+        reason,
       })
       message.success('发票已生成')
       createForm.resetFields()
@@ -111,10 +112,10 @@ export default function Invoices() {
     }
   }
 
-  const handleGenerateFromSubscription = async (_reason) => {
+  const handleGenerateFromSubscription = async (reason) => {
     try {
       const values = await generateForm.validateFields()
-      const res = await api.post(`/invoices/generate-from-subscription/${values.subscription_id}`)
+      const res = await api.post(`/invoices/generate-from-subscription/${values.subscription_id}`, { reason })
       message.success(res?.message || '续期发票已生成')
       generateForm.resetFields()
       setGenerateVisible(false)
@@ -236,7 +237,7 @@ export default function Invoices() {
               刷新
             </Button>
             <PermissionGate permission={PERMISSIONS.EXPORT_DATA}>
-              <Button icon={<DownloadOutlined />} onClick={() => window.open('/api/admin/export/invoices', '_blank')}>
+              <Button icon={<DownloadOutlined />} onClick={() => window.open(`${API_BASE}/export/invoices`, '_blank')}>
                 导出
               </Button>
             </PermissionGate>

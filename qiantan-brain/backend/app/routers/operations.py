@@ -17,7 +17,9 @@ from sqlalchemy import case, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.idempotency import short_idem_key
+from app.core.pagination import sanitize_limit, sanitize_page
 from app.core.security import get_current_merchant
 from app.core.timezone import cst_day_bounds_utc, utc_now
 from app.database import get_db
@@ -179,7 +181,11 @@ async def record_waste(
         notes = f"{notes} [照片: {photos}]" if notes else f"[照片: {photos}]"
 
     if quantity <= 0:
-        raise HTTPException(status_code=400, detail="报损数量必须大于0")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.QUANTITY_INVALID,
+            detail="报损数量必须大于0",
+        )
     if reason not in WASTE_REASONS:
         raise HTTPException(status_code=400, detail=f"无效报损原因: {reason}")
 
@@ -196,7 +202,11 @@ async def record_waste(
         existing = await _find_inventory_by_idempotency_key(db, merchant.id, body.idempotency_key)
         if existing is not None:
             if existing.event_type != "waste":
-                raise HTTPException(status_code=409, detail="幂等键已被其他库存流水占用，请更换")
+                raise BizHTTPException(
+                    status_code=409,
+                    biz_code=ErrorCode.IDEMPOTENCY_CONFLICT,
+                    detail="幂等键已被其他库存流水占用，请更换",
+                )
             return _waste_idempotent_replay(existing)
 
     product = await db.get(ProductCategory, product_id)
@@ -220,8 +230,9 @@ async def record_waste(
     )
     consumed = consumption["quantity"]
     if consumed < quantity:
-        raise HTTPException(
+        raise BizHTTPException(
             status_code=409,
+            biz_code=ErrorCode.INSUFFICIENT_STOCK,
             detail=f"库存不足，报损需要{float(quantity)}{product.unit}，可用{float(consumed)}{product.unit}",
         )
     unit_cost = (
@@ -272,8 +283,10 @@ async def record_waste(
         existing = await _find_inventory_by_idempotency_key(db, merchant.id, idempotency_key)
         if existing is not None:
             if existing.event_type != "waste":
-                raise HTTPException(
-                    status_code=409, detail="幂等键已被其他库存流水占用，请更换"
+                raise BizHTTPException(
+                    status_code=409,
+                    biz_code=ErrorCode.IDEMPOTENCY_CONFLICT,
+                    detail="幂等键已被其他库存流水占用，请更换",
                 ) from exc
             return _waste_idempotent_replay(existing)
         raise
@@ -293,10 +306,15 @@ async def list_waste(
     db: AsyncSession = Depends(get_db),
 ):
     """List waste records with optional reason filter."""
+    # P1-1 统一分页防护：此前 offset 按原始 limit 计算而查询取 min(limit,100)，
+    # limit>100 时窗口错位；limit≤0 时 min(limit,100) 仍为负，SQLite 视作无
+    # 上限泄全表。统一收口后 limit≤0 即 LIMIT 0（空列表），page<1 归 1。
+    safe_limit = sanitize_limit(limit)
+    page = sanitize_page(page)
     filters = [InventoryRecord.merchant_id == merchant.id, InventoryRecord.event_type == "waste"]
     if reason:
         filters.append(InventoryRecord.notes.like(f"{reason}%"))
-    offset = (page - 1) * limit
+    offset = (page - 1) * safe_limit
     rows = (
         (
             await db.execute(
@@ -304,7 +322,7 @@ async def list_waste(
                 .where(*filters)
                 .order_by(InventoryRecord.event_time.desc())
                 .offset(offset)
-                .limit(min(limit, 100))
+                .limit(safe_limit)
             )
         )
         .scalars()
@@ -661,6 +679,10 @@ async def customer_ledger(
     items 明细只保留最近 limit 条——不能对分页截断后的子集求和，否则流水
     超过 limit 后余额失真，与 /accounts/customer-balance 各说各话。
     """
+    # P1-1 统一分页防护：上限由 min(limit,200) 统一收到 100，另补 limit≤0
+    # （此前 min(-5,200)=-5，SQLite 泄全量）。clamp 后 ≤0 即 LIMIT 0：items
+    # 为空而总额/余额仍按全量聚合，信封结构不变。
+    safe_limit = sanitize_limit(limit, default=50)
     totals = (
         await db.execute(
             select(
@@ -706,7 +728,7 @@ async def customer_ledger(
                     CustomerReceivable.customer_name == customer_name,
                 )
                 .order_by(CustomerReceivable.created_at.desc())
-                .limit(min(limit, 200))
+                .limit(safe_limit)
             )
         )
         .scalars()
@@ -762,10 +784,18 @@ async def customer_repay(
     """
     customer_name = (body.customer_name or "").strip()
     if not customer_name:
-        raise HTTPException(status_code=400, detail="客户名称不能为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="客户名称不能为空",
+        )
     amount = body.amount.quantize(Decimal("0.01"))
     if amount <= 0:
-        raise HTTPException(status_code=400, detail="回款金额必须大于0")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail="回款金额必须大于0",
+        )
 
     idempotency_key = body.idempotency_key or short_idem_key(
         "customer-repay", merchant.id, customer_name, int(utc_now().timestamp() * 1_000_000)
@@ -801,9 +831,17 @@ async def customer_repay(
         existing = await _find_by_key(body.idempotency_key)
         if existing is not None:
             if existing.direction != "repay":
-                raise HTTPException(status_code=409, detail="幂等键已被其他客户流水占用，请更换")
+                raise BizHTTPException(
+                    status_code=409,
+                    biz_code=ErrorCode.IDEMPOTENCY_CONFLICT,
+                    detail="幂等键已被其他客户流水占用，请更换",
+                )
             if existing.customer_name != customer_name or existing.amount != amount:
-                raise HTTPException(status_code=409, detail="幂等键已用于另一笔回款")
+                raise BizHTTPException(
+                    status_code=409,
+                    biz_code=ErrorCode.IDEMPOTENCY_CONFLICT,
+                    detail="幂等键已用于另一笔回款",
+                )
             new_balance = await get_customer_balance(db, merchant.id, customer_name)
             return _replay_response(new_balance)
 
@@ -812,8 +850,10 @@ async def customer_repay(
     if current_balance <= 0:
         raise HTTPException(status_code=400, detail="该客户当前没有欠款")
     if amount > current_balance:
-        raise HTTPException(
-            status_code=400, detail=f"回款金额不能超过当前欠款 ¥{float(current_balance):.2f}"
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail=f"回款金额不能超过当前欠款 ¥{float(current_balance):.2f}",
         )
 
     await record_customer_receivable(
@@ -834,11 +874,17 @@ async def customer_repay(
         existing = await _find_by_key(idempotency_key)
         if existing is not None:
             if existing.direction != "repay":
-                raise HTTPException(
-                    status_code=409, detail="幂等键已被其他客户流水占用，请更换"
+                raise BizHTTPException(
+                    status_code=409,
+                    biz_code=ErrorCode.IDEMPOTENCY_CONFLICT,
+                    detail="幂等键已被其他客户流水占用，请更换",
                 ) from exc
             if existing.customer_name != customer_name or existing.amount != amount:
-                raise HTTPException(status_code=409, detail="幂等键已用于另一笔回款") from exc
+                raise BizHTTPException(
+                    status_code=409,
+                    biz_code=ErrorCode.IDEMPOTENCY_CONFLICT,
+                    detail="幂等键已用于另一笔回款",
+                ) from exc
             new_balance = await get_customer_balance(db, merchant.id, customer_name)
             return _replay_response(new_balance)
         raise
@@ -913,13 +959,25 @@ async def upsert_customer_credit_profile(
     """
     customer_name = (body.customer_name or "").strip()
     if not customer_name:
-        raise HTTPException(status_code=400, detail="客户名称不能为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="客户名称不能为空",
+        )
 
     # 业务校验：负额度/负账期直接拒绝（负账期会让所有欠款永远「未逾期」）。
     if body.credit_limit is not None and body.credit_limit < 0:
-        raise HTTPException(status_code=400, detail="信用额度不能为负数")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail="信用额度不能为负数",
+        )
     if body.default_credit_days is not None and body.default_credit_days < 0:
-        raise HTTPException(status_code=400, detail="默认账期天数不能为负数")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.QUANTITY_INVALID,
+            detail="默认账期天数不能为负数",
+        )
 
     profile = (
         await db.execute(
@@ -998,7 +1056,11 @@ async def check_customer_credit(
     customer_name = (body.customer_name or "").strip()
     amount = body.amount
     if not customer_name:
-        raise HTTPException(status_code=400, detail="客户名称不能为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="客户名称不能为空",
+        )
 
     # Get current balance
     balance = await get_customer_balance(db, merchant.id, customer_name)
@@ -1158,6 +1220,8 @@ async def export_sales(
     end_date: date,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # X11：导出含营收/实付/退款数据 — export_data 仅 owner/manager。
+    _perm=Depends(require_permission("export_data")),
 ):
     """Export sales orders as JSON envelope {code:0, data:{rows, csv, filename}}.
 
@@ -1216,6 +1280,8 @@ async def export_sales(
 async def export_inventory(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # X11：导出含平均成本（进价敏感数据）— export_data 仅 owner/manager。
+    _perm=Depends(require_permission("export_data")),
 ):
     """Export current inventory as CSV.
 
@@ -1261,6 +1327,8 @@ async def export_waste(
     end_date: date,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # X11：导出含报损成本 — export_data 仅 owner/manager（与其他三个导出统一口径）。
+    _perm=Depends(require_permission("export_data")),
 ):
     """Export waste records as CSV.
 
@@ -1326,6 +1394,8 @@ async def export_waste(
 async def export_accounts(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # X11：导出含供应商应付/客户应收账款 — export_data 仅 owner/manager。
+    _perm=Depends(require_permission("export_data")),
 ):
     """Export supplier and customer balances as JSON envelope {code:0, data:{rows, csv, filename}}.
 

@@ -8,8 +8,11 @@
  *   - 风险 Tab: risk-gauge 组件 (复用)
  */
 var app = getApp();
+var skinBehavior = require('../../utils/skin-behavior');
 
 Page({
+  behaviors: [skinBehavior],
+
   data: {
     activeTab: 'inventory',  // inventory | risk
     tabs: [
@@ -36,7 +39,7 @@ Page({
   },
 
   onShow: function () {
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
     this.loadAllData();
   },
 

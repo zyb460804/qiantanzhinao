@@ -44,7 +44,8 @@
 .trend-bar.is-rev { background: var(--green-600); }
 .trend-bar.is-prof { background: var(--corn); }
 .trend-col-label {
-  flex: 0 0 auto; text-align: center; color: var(--muted); font-size: 18rpx;
+  /* P2-1：图表轴标签 18→20（角标类允许的最小字号） */
+  flex: 0 0 auto; text-align: center; color: var(--muted); font-size: 20rpx;
   font-family: var(--font-num); overflow: hidden; white-space: nowrap;
 }
 

@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.security import get_current_merchant
 from app.core.timezone import utc_now
 from app.database import get_db
@@ -66,7 +67,11 @@ async def register_device(
             )
         )
         if duplicate:
-            raise HTTPException(status_code=409, detail="该序列号已注册")
+            raise BizHTTPException(
+                status_code=409,
+                biz_code=ErrorCode.STATE_CONFLICT,
+                detail="该序列号已注册",
+            )
 
     d = Device(
         merchant_id=merchant.id,
@@ -81,7 +86,11 @@ async def register_device(
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
-        raise HTTPException(status_code=409, detail="该序列号已注册") from exc
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="该序列号已注册",
+        ) from exc
     await db.refresh(d)
     return {"code": 0, "data": {"device_id": str(d.id), "device_type": d.device_type}}
 
@@ -97,7 +106,11 @@ async def device_heartbeat(
     if not d or d.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="设备不存在")
     if not d.is_active:
-        raise HTTPException(status_code=409, detail="设备已停用，不能发送心跳")
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="设备已停用，不能发送心跳",
+        )
     d.last_heartbeat = utc_now()
     if body and body.error is not None:
         d.last_error = body.error
@@ -176,6 +189,68 @@ async def list_price_displays(
     }
 
 
+async def sync_skus_price_display(
+    db: AsyncSession,
+    merchant_id: uuid.UUID,
+    sku_ids: list[uuid.UUID],
+    source: str = "manual",
+) -> int:
+    """把指定 SKU 的当前售价批量同步到价目屏（PriceDisplay upsert）。
+
+    从 sync_price_display 路由抽取为可导入服务（定价建议一键改价复用，
+    避免复制实现）。原实现逐 SKU 两次查询（db.get(ProductSKU) +
+    select(PriceDisplay)）构成 N+1；现改为两次批量 in_ 查询后内存比对，
+    行为保持一致：
+    - 不属于本商户 / 不存在的 SKU 静默跳过（同原逐条 continue）；
+    - 首次同步 insert，再次同步 update 同一行（uq_price_display_per_sku）；
+    - 统一写 synced 状态与 last_synced；不 commit，由调用方决定事务边界。
+    """
+    own_ids = list(dict.fromkeys(sku_ids))  # 去重且保序
+    if not own_ids:
+        return 0
+
+    sku_map = {
+        s.id: s
+        for s in (
+            await db.execute(
+                select(ProductSKU).where(
+                    ProductSKU.id.in_(own_ids),
+                    ProductSKU.merchant_id == merchant_id,
+                )
+            )
+        ).scalars()
+    }
+
+    display_map = {
+        d.sku_id: d
+        for d in (
+            await db.execute(
+                select(PriceDisplay).where(
+                    PriceDisplay.merchant_id == merchant_id,
+                    PriceDisplay.sku_id.in_(own_ids),
+                )
+            )
+        ).scalars()
+    }
+
+    synced = 0
+    now = utc_now()
+    for sid in own_ids:
+        sku = sku_map.get(sid)
+        if sku is None:
+            continue
+        display = display_map.get(sid)
+        if display is None:
+            display = PriceDisplay(merchant_id=merchant_id, sku_id=sid)
+            db.add(display)
+        display.current_price = float(sku.default_sale_price or 0)
+        display.price_source = source
+        display.sync_status = "synced"
+        display.last_synced = now
+        synced += 1
+    return synced
+
+
 @router.post("/price-display/sync", response_model=AnyResponse)
 async def sync_price_display(
     body: SyncPriceDisplayRequest,
@@ -197,24 +272,6 @@ async def sync_price_display(
             .all()
         )  # noqa: E712
         sku_ids = [s.id for s in skus]
-    synced = 0
-    now = utc_now()
-    for sid in sku_ids:
-        sku = await db.get(ProductSKU, sid)
-        if not sku or sku.merchant_id != merchant.id:
-            continue
-        display = await db.scalar(
-            select(PriceDisplay).where(
-                PriceDisplay.merchant_id == merchant.id, PriceDisplay.sku_id == sid
-            )
-        )
-        if not display:
-            display = PriceDisplay(merchant_id=merchant.id, sku_id=sid)
-            db.add(display)
-        display.current_price = float(sku.default_sale_price or 0)
-        display.price_source = body.source
-        display.sync_status = "synced"
-        display.last_synced = now
-        synced += 1
+    synced = await sync_skus_price_display(db, merchant.id, sku_ids, body.source)
     await db.commit()
     return {"code": 0, "message": f"已同步 {synced} 个价格到价目屏"}

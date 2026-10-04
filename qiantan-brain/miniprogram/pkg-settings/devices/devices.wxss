@@ -7,13 +7,14 @@
 .cat-item:last-child { border-bottom:none; }
 .cat-main { flex:1; min-width:0; }
 .cat-name { display:block; color:var(--ink); font-size:27rpx; font-weight:750; }
-.cat-meta { display:block; margin-top:4rpx; color:var(--muted); font-size:20rpx; }
+.cat-meta { display:block; margin-top:4rpx; color:var(--muted); font-size:22rpx; }
 .cat-actions { display:flex; gap:8rpx; flex:0 0 auto; }
-.act-btn { padding:6rpx 14rpx; color:var(--green-800); background:var(--green-50); border-radius:99rpx; font-size:20rpx; }
+/* P2-1/P2-2：字号 20→22（中老年可读）+ min-height 64rpx 触控热区 */
+.act-btn { display:inline-flex; align-items:center; justify-content:center; min-height:64rpx; box-sizing:border-box; padding:6rpx 14rpx; color:var(--green-800); background:var(--green-50); border-radius:99rpx; font-size:22rpx; }
 .act-btn:active { opacity:.7; }
 .act-btn.del { color:var(--tomato); background:var(--tomato-soft); }
 .type-row { display:flex; gap:10rpx; margin-bottom:14rpx; }
-.type-chip { padding:10rpx 18rpx; color:var(--muted); background:var(--paper); border:2rpx solid var(--line); border-radius:14rpx; font-size:21rpx; }
+.type-chip { padding:10rpx 18rpx; color:var(--muted); background:var(--paper); border:2rpx solid var(--line); border-radius:14rpx; font-size:22rpx; }
 .type-chip.active { color:#fff; background:var(--green-700); border-color:var(--green-700); }
 .picker-mask { position:fixed; inset:0; z-index:100; display:flex; align-items:flex-end; justify-content:center; background:rgba(0,0,0,.4); }
 .picker-sheet { width:100%; max-width:640rpx; max-height:1200rpx; overflow-y:auto; padding:36rpx 28rpx 52rpx; background:var(--paper); border-radius:32rpx 32rpx 0 0; }
@@ -24,7 +25,8 @@
 .link { color:var(--green-800); font-weight:700; }
 .empty-state { padding:38rpx; text-align:center; color:var(--muted); font-size:24rpx; }
 .name-row { display:flex; align-items:center; gap:10rpx; }
-.status-badge { padding:3rpx 10rpx; border-radius:99rpx; font-size:18rpx; }
+/* P2-1：状态徽章 18→20rpx（徽章类允许的最小字号） */
+.status-badge { padding:3rpx 10rpx; border-radius:99rpx; font-size:20rpx; }
 .status-badge.active { color:var(--green-800); background:var(--green-50); }
 .status-badge.off { color:var(--muted); background:rgba(127,127,127,.12); }
 .cat-item.inactive { opacity:.68; }

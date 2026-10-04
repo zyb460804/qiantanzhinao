@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -19,6 +20,7 @@ import pytest_asyncio
 from sqlalchemy import select
 
 from app.core.admin_security import create_admin_token, hash_password
+from app.models.admin_audit import AdminAuditLog
 from app.models.device import Device
 from app.models.merchant import Merchant
 from app.models.saas import Plan, PlatformAdmin, Subscription, Tenant, UsageRecord
@@ -149,9 +151,7 @@ class TestAdminTenants:
             assert merchant is not None
             assert merchant.tenant_id == tenant_id
             rows = (
-                await session.execute(
-                    select(UsageRecord).where(UsageRecord.tenant_id == tenant_id)
-                )
+                await session.execute(select(UsageRecord).where(UsageRecord.tenant_id == tenant_id))
             ).scalars()
             assert {row.metric: row.value for row in rows} == {
                 "api_calls": 0,
@@ -177,6 +177,7 @@ class TestAdminTenants:
         )
         assert second.status_code == 409
         assert "已存在" in second.json()["detail"]
+
     async def test_onboard_missing_plan_404_and_inactive_plan_400(
         self, client, db_session, super_admin_headers
     ):
@@ -324,6 +325,102 @@ class TestAdminTenants:
             json={"status": "active"},
         )
         assert same.status_code == 409
+
+    async def test_update_reason_recorded_in_admin_audit_detail(
+        self, client, db_session, super_admin_headers
+    ):
+        """带 reason 停用/恢复租户 → reason 去空白后落入 AdminAuditLog.detail。
+
+        审计闭环：前端 ConfirmWithReason 强制填写的原因必须随请求体到达后端并
+        写入审计日志，否则原因在传输链路上被丢弃（P1 审计问题）。
+        """
+        tenant_id = await seed_tenant(db_session, slug="reason-audit-tenant", status="active")
+
+        suspend = await client.put(
+            f"/api/admin/tenants/{tenant_id}",
+            headers=super_admin_headers,
+            json={"status": "suspended", "reason": "  涉嫌违规经营，暂停服务  "},
+        )
+        assert suspend.status_code == 200, suspend.text
+
+        resume = await client.put(
+            f"/api/admin/tenants/{tenant_id}",
+            headers=super_admin_headers,
+            json={"status": "active", "reason": "整改完成，恢复服务"},
+        )
+        assert resume.status_code == 200, resume.text
+
+        # 不带 reason 的普通更新不报错，detail 中 reason 为 None
+        no_reason = await client.put(
+            f"/api/admin/tenants/{tenant_id}",
+            headers=super_admin_headers,
+            json={"admin_notes": "无原因更新备注"},
+        )
+        assert no_reason.status_code == 200, no_reason.text
+
+        async with db_session() as session:
+            logs = (
+                (
+                    await session.execute(
+                        select(AdminAuditLog)
+                        .where(
+                            AdminAuditLog.resource_type == "tenant",
+                            AdminAuditLog.resource_id == str(tenant_id),
+                            AdminAuditLog.action == "update",
+                        )
+                        .order_by(AdminAuditLog.created_at.asc(), AdminAuditLog.id.asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
+        assert len(logs) >= 3, "停用/恢复/备注三次更新均应写入审计日志"
+        details = [json.loads(log.detail or "{}") for log in logs]
+        reasons = {d.get("reason") for d in details}
+        # 去除首尾空白后的原因被记录（原始值带空格，能匹配说明已归一化）
+        assert "涉嫌违规经营，暂停服务" in reasons
+        assert "整改完成，恢复服务" in reasons
+        assert None in reasons, "不带 reason 的更新 detail 中 reason 应为 None"
+
+    async def test_invoice_void_reason_recorded_in_admin_audit_detail(
+        self, client, db_session, super_admin_headers
+    ):
+        """作废发票携带 reason → reason 落入 AdminAuditLog.detail。"""
+        plan_id = await seed_plan(db_session, code="void-reason-plan")
+        tenant_id = await seed_tenant(db_session, slug="void-reason-tenant", status="active")
+        created = await client.post(
+            "/api/admin/invoices",
+            headers=super_admin_headers,
+            json={"tenant_id": str(tenant_id), "amount": "199.00", "due_days": 30},
+        )
+        assert created.status_code == 201, created.text
+        invoice_id = created.json()["id"]
+
+        voided = await client.put(
+            f"/api/admin/invoices/{invoice_id}",
+            headers=super_admin_headers,
+            json={"status": "void", "reason": "开票信息有误"},
+        )
+        assert voided.status_code == 200, voided.text
+        assert voided.json()["status"] == "void"
+
+        async with db_session() as session:
+            log = (
+                await session.execute(
+                    select(AdminAuditLog)
+                    .where(
+                        AdminAuditLog.resource_type == "invoice",
+                        AdminAuditLog.resource_id == invoice_id,
+                        AdminAuditLog.action == "update",
+                    )
+                    .order_by(AdminAuditLog.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one()
+        detail = json.loads(log.detail or "{}")
+        assert detail["reason"] == "开票信息有误"
+        assert "draft -> void" in detail["status"]
 
     async def test_tenant_devices_and_ai_usage(self, client, db_session, super_admin_headers):
         tenant_id = await seed_tenant(db_session, slug="device-tenant", status="active")
@@ -582,9 +679,7 @@ class TestAdminSubscriptions:
         )
         sub_id = await seed_subscription(db_session, tenant_id, plan_id, status="trialing")
         # suspended 不在 partial unique index 内，可与 active 并存
-        conflicting_id = await seed_subscription(
-            db_session, tenant_id, plan_id, status="suspended"
-        )
+        conflicting_id = await seed_subscription(db_session, tenant_id, plan_id, status="suspended")
 
         activate = await client.post(
             f"/api/admin/subscriptions/{sub_id}/activate", headers=super_admin_headers
@@ -730,7 +825,6 @@ class TestAdminSubscriptions:
             f"/api/admin/subscriptions/{uuid.uuid4()}", headers=super_admin_headers
         )
         assert unknown.status_code == 404
-
 
 
 # ═══════════════════════════════ usage ═══════════════════════════════
@@ -886,7 +980,6 @@ class TestAdminUsage:
         assert record_unknown.status_code == 404
 
 
-
 # ═══════════════════════════════ admins ═══════════════════════════════
 
 
@@ -981,9 +1074,7 @@ class TestAdminAdmins:
         )
         assert resp.status_code == 422, reason
 
-    async def test_update_admin_role_password_and_negatives(
-        self, client, super_admin_headers
-    ):
+    async def test_update_admin_role_password_and_negatives(self, client, super_admin_headers):
         created = await client.post(
             "/api/admin/admins",
             headers=super_admin_headers,
@@ -1034,7 +1125,6 @@ class TestAdminAdmins:
             json={"name": "幽灵"},
         )
         assert unknown.status_code == 404
-
 
 
 # ═════════════════════════════ audit-logs ═════════════════════════════

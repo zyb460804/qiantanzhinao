@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.security import get_current_merchant
 from app.database import get_db
 from app.models.audit import AuditLog
@@ -144,7 +145,11 @@ async def import_channel_bill(
     """Import a normalized or common WeChat/Alipay CSV statement and reconcile it."""
     content = await file.read(MAX_BILL_FILE_SIZE + 1)
     if not content:
-        raise HTTPException(status_code=400, detail="账单文件不能为空")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="账单文件不能为空",
+        )
     if len(content) > MAX_BILL_FILE_SIZE:
         raise HTTPException(status_code=413, detail="账单文件不能超过10MB")
     try:
@@ -199,7 +204,11 @@ async def download_and_reconcile_channel_bill(
             fee_rate=await _channel_fee_rate(db, merchant.id, channel),
         )
     except (ChannelBillDownloadError, BillParseError) as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise BizHTTPException(
+            status_code=503,
+            biz_code=ErrorCode.EXTERNAL_DEPENDENCY_FAILED,
+            detail=str(exc),
+        ) from exc
     await db.commit()
     return {
         "code": 0,

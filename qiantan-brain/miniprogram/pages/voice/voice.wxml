@@ -122,7 +122,8 @@
       </view>
     </view>
 
-    <view class="cp-field">
+    <!-- 商品选择（赊账/回款不需要商品，v3.4 起对 credit 隐藏，改填客户名） -->
+    <view class="cp-field" wx:if="{{correction.event_type !== 'credit'}}">
       <text class="cp-label">商品（点一下就选好）</text>
       <view class="cp-chips" wx:if="{{correction.candidates.length > 0}}">
         <view class="cp-chip {{correction.product === item ? 'active' : ''}}" wx:for="{{correction.candidates}}" wx:key="*this" data-name="{{item}}" bindtap="pickProductChip">{{item}}</view>
@@ -130,8 +131,14 @@
       <input class="cp-input cp-input-text" type="text" value="{{correction.product}}" placeholder="列表没有？在这里改" bindinput="onCorrectProduct" />
     </view>
 
+    <!-- 客户名（v3.4 赊账/回款必填）：「老王赊了20块」的「老王」，确认后直写欠款本 -->
+    <view class="cp-field" wx:if="{{correction.event_type === 'credit'}}">
+      <text class="cp-label">客户名（赊账/回款给谁）</text>
+      <input class="cp-input cp-input-text" type="text" value="{{correction.party}}" placeholder="如：老王" bindinput="onCorrectParty" />
+    </view>
+
     <view class="cp-grid">
-      <view class="cp-field">
+      <view class="cp-field" wx:if="{{correction.event_type !== 'credit'}}">
         <text class="cp-label">数量</text>
         <view class="cp-input-wrap">
           <input class="cp-input" type="digit" value="{{correction.quantity}}" placeholder="0" bindinput="onCorrectQuantity" />

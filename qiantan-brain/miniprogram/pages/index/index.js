@@ -3,6 +3,7 @@ var app = getApp();
 var Theme = require('../../utils/theme');
 var invStatus = require('../../utils/inventory-status');
 var PushRules = require('../../utils/push-rules');
+var fmt = require('../../utils/format'); // P1 优化：hero 金额千分位展示字段（*Text），原数值字段保持不动
 var CACHE_KEY = 'homeCache';
 var CACHE_TTL = 300000; // 缓存有效期 5 分钟
 
@@ -11,6 +12,8 @@ Page({
     merchantName: '', skin: 'noon', greeting: '你好',
     showSkeleton: false, loadError: false, staleData: false,
     todayRevenue: 0, todayCost: 0, todayProfit: 0, todayPurchaseCost: 0, riskScore: 0,
+    // 金额千分位展示字段（WXML 只绑 *Text；JS 层用 fmt.money 生成）
+    todayRevenueText: '0.00', todayCostText: '0.00', todayProfitText: '0.00', todayPurchaseCostText: '0.00',
     riskLevel: '低风险', riskColor: '#1b7a44',
     expiringCount: 0, inventoryCategoryCount: 0, inStockCount: 0, lowStockCount: 0,
     weather: null, recentRecords: [],
@@ -134,7 +137,7 @@ Page({
     return v.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   },
 
-  navigateToReport: function () { wx.navigateTo({ url: '/pages/report/report' }); },
+  navigateToReport: function () { wx.navigateTo({ url: '/pkg-insight/report/report' }); },
 
   applySkin: function (skin) {
     if (skin !== 'morning' && skin !== 'evening') skin = 'noon';
@@ -272,6 +275,12 @@ Page({
       recentRecords: recent, todayTasks: tasks,
     };
 
+    // P1 优化：hero 金额千分位展示字段（WXML 不能直接调函数，JS 层算好再 setData）
+    patch.todayRevenueText = fmt.money(patch.todayRevenue);
+    patch.todayCostText = fmt.money(patch.todayCost);
+    patch.todayProfitText = fmt.money(patch.todayProfit);
+    patch.todayPurchaseCostText = fmt.money(patch.todayPurchaseCost);
+
     // 写缓存
     wx.setStorageSync(CACHE_KEY, { ts: Date.now(),
       todayRevenue: patch.todayRevenue, todayCost: patch.todayCost,
@@ -305,6 +314,11 @@ Page({
       lowStockCount: cached.lowStockCount || 0,
       recentRecords: cached.recentRecords || [],
       todayTasks: cached.todayTasks || [],
+      // P1 优化：缓存只存原始数值，展示字段在此按同一口径重算（旧缓存无新字段也兼容）
+      todayRevenueText: fmt.money(cached.todayRevenue || 0),
+      todayCostText: fmt.money(cached.todayCost || 0),
+      todayProfitText: fmt.money(cached.todayProfit || 0),
+      todayPurchaseCostText: fmt.money(cached.todayPurchaseCost || 0),
     }, function () {
       self._updateRiskLevel();
       self._renderYdayTrend();

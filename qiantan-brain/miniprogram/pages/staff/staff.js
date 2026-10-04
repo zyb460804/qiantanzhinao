@@ -15,8 +15,11 @@ var ROLE_LABELS = {
 };
 /** 摊贩员工表单可选的角色（剔除 owner 仅自用、market_admin 与单摊贩业务无关） */
 var FORM_ROLES = ['manager', 'cashier', 'purchaser', 'stocker'];
+var skinBehavior = require('../../utils/skin-behavior');
 
 Page({
+  behaviors: [skinBehavior],
+
   stopMaskTap: function () {},
 
   data: {
@@ -35,11 +38,11 @@ Page({
   },
 
   onLoad: function () {
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
   },
 
   onShow: function () {
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
     this.loadAll();
     // 若上次展开过"已停用"列表，刷新一下保持同步
     if (this.data.showInactive) this.loadInactive();

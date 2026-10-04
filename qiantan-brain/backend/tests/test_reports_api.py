@@ -262,3 +262,129 @@ async def test_multi_merchant_isolation(client, db_session):
     d2 = resp2.json()["data"]
     assert d1["revenue"] == 10.0
     assert d2["revenue"] == 50.0
+
+
+# ------------------------------------------------------------------
+# F4 口径修正：/reports/daily 临期口径与推送/经营台同源
+# （services/batch.count_expiring_batches：utc_now()+24h 阈值，
+#   删除恒真的 status != "spoiled" 死过滤）。
+# ------------------------------------------------------------------
+
+
+async def test_daily_expiring_count_shared_service_threshold(client, db_session):
+    """24h 内到期计入、30h 外不计（原 today_end+24h 锚点最宽可比当前多 48h）。"""
+    from datetime import timedelta
+    from decimal import Decimal
+
+    from app.core.timezone import utc_now
+    from app.models.batch import BatchLifecycle
+
+    now = utc_now()
+    mid = uuid.UUID(TEST_MERCHANT_ID)
+    async with db_session() as session:
+        session.add_all(
+            [
+                BatchLifecycle(
+                    merchant_id=mid,
+                    product_id=1,
+                    batch_label="within-24h",
+                    purchase_date=now - timedelta(hours=12),
+                    purchase_qty=Decimal("10"),
+                    remaining_qty=Decimal("5"),
+                    expiry_date=now + timedelta(hours=12),
+                    status="sellable",
+                ),
+                BatchLifecycle(
+                    merchant_id=mid,
+                    product_id=2,
+                    batch_label="beyond-24h",
+                    purchase_date=now - timedelta(hours=12),
+                    purchase_qty=Decimal("10"),
+                    remaining_qty=Decimal("5"),
+                    expiry_date=now + timedelta(hours=30),
+                    status="sellable",
+                ),
+            ]
+        )
+        await session.commit()
+
+    resp = await client.get("/api/v1/reports/daily", params={"merchant_id": TEST_MERCHANT_ID})
+    assert resp.status_code == 200
+    assert resp.json()["data"]["expiring_count"] == 1
+
+
+async def test_daily_expiring_count_excludes_out_of_stock_statuses(client, db_session):
+    """同源排除项：wasted（已报损）批次即便 24h 内到期也不计入。"""
+    from datetime import timedelta
+    from decimal import Decimal
+
+    from app.core.timezone import utc_now
+    from app.models.batch import BatchLifecycle
+
+    now = utc_now()
+    mid = uuid.UUID(TEST_MERCHANT_ID)
+    async with db_session() as session:
+        session.add(
+            BatchLifecycle(
+                merchant_id=mid,
+                product_id=1,
+                batch_label="wasted-soon",
+                purchase_date=now - timedelta(hours=12),
+                purchase_qty=Decimal("10"),
+                remaining_qty=Decimal("5"),
+                expiry_date=now + timedelta(hours=6),
+                status="wasted",
+            )
+        )
+        await session.commit()
+
+    resp = await client.get("/api/v1/reports/daily", params={"merchant_id": TEST_MERCHANT_ID})
+    assert resp.status_code == 200
+    assert resp.json()["data"]["expiring_count"] == 0
+
+
+# ------------------------------------------------------------------
+# F5 口径修正：/trends 日 COGS = FIFO 实际成本（exact_cogs）优先 +
+# unknown_qty 按兜底均价补（与 /monthly 的 daily_trends 同法；
+# 原实现只用兜底均价，unit_cost 齐全时日毛利系统性偏差）。
+# ------------------------------------------------------------------
+
+
+async def test_trends_day_cogs_prefers_actual_unit_cost(client, db_session):
+    """sale 带 unit_cost=3（采购均价 2）→ 日 COGS 用实际成本 15，不再用均价 10。
+
+    进 10 斤 @2（均价 2），当日售 5 斤、行上 unit_cost=3（FIFO 实际）：
+      新口径 COGS = 5×3 = 15，毛利 = 25 - 15 = 10；
+      旧口径（兜底均价）COGS = 5×2 = 10，毛利 = 15（系统性高估）。
+    """
+    mid = uuid.UUID(TEST_MERCHANT_ID)
+    async with db_session() as session:
+        await _create_record(
+            session, mid, 1, "purchase", quantity=10, unit_cost=2, total_amount=20.0
+        )
+        await _create_record(
+            session, mid, 1, "sale", quantity=-5, unit_price=5, unit_cost=3, total_amount=25.0
+        )
+
+    resp = await client.get("/api/v1/reports/trends", params={"merchant_id": TEST_MERCHANT_ID})
+    assert resp.status_code == 200
+    trends = resp.json()["data"]
+    today = trends[-1]
+    assert today["revenue"] == 25.0
+    assert today["estimated_gross_profit"] == 10.0  # 25 - 5×3
+
+
+async def test_trends_day_cogs_falls_back_to_avg_for_unknown(client, db_session):
+    """sale 行 unit_cost 为空 → unknown_qty 按近 30 天采购均价兜底（与 /daily 同口径）。"""
+    mid = uuid.UUID(TEST_MERCHANT_ID)
+    async with db_session() as session:
+        await _create_record(
+            session, mid, 1, "purchase", quantity=10, unit_cost=2.5, total_amount=25.0
+        )
+        await _create_record(session, mid, 1, "sale", quantity=-4, unit_price=5, total_amount=20.0)
+
+    resp = await client.get("/api/v1/reports/trends", params={"merchant_id": TEST_MERCHANT_ID})
+    assert resp.status_code == 200
+    today = resp.json()["data"][-1]
+    assert today["revenue"] == 20.0
+    assert today["estimated_gross_profit"] == 10.0  # 20 - 4×2.5

@@ -636,7 +636,9 @@ class TestUnitConversion:
         sale_log = sale.json()["data"]["parsed"]["voice_log_id"]
         resp = await client.post("/api/v1/voice/confirm", json={"voice_log_id": sale_log})
         assert resp.status_code == 409
+        # F6 修复后口径：缺的是换算规则不是库存——文案不再误称「库存不足」，
+        # 错误码为 STATE_CONFLICT(40903) 与 pos 同语义
+        assert resp.json()["code"] == 40903
         detail = resp.json()["detail"]
-        assert "库存不足" in detail
         assert "单位换算" in detail
         assert "箱" in detail

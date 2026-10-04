@@ -228,6 +228,9 @@ async def test_purchase_acceptance_confirm_duplicate_burst_single_entry(client, 
     SQLite 下真正在途的双 confirm 同样靠库存流水幂等键兜底。
     """
     list_id = await _mk_purchase_list(db_session, client)
+    # X13：先 confirm-order（draft 直接验收 409）。
+    conf = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+    assert conf.status_code == 200, conf.text
     today = await client.get("/api/v1/purchase/today", params={"list_id": list_id})
     item_id = today.json()["data"]["items"][0]["item_id"]
     acc = await client.post(
@@ -485,7 +488,9 @@ async def test_idempotency_unique_constraints_backstop(db_session):
         await s.rollback()
 
 
-async def test_pos_order_client_id_unique_race_loser_returns_existing(client, db_session, monkeypatch):
+async def test_pos_order_client_id_unique_race_loser_returns_existing(
+    client, db_session, monkeypatch
+):
     """并发同 client_id 的真时序竞态（QA-10/F-02）：输者预检查时赢家尚未提交
     （scalar 落空），到 flush 才撞 uq_sale_order_client_per_merchant——兜底必须在
     flush 处回查赢家按幂等重放返回 200，而不是漏接成 500。
@@ -495,8 +500,8 @@ async def test_pos_order_client_id_unique_race_loser_returns_existing(client, db
     SaleOrder 时抛一次 IntegrityError——其余语句/对象不受影响，依赖链
     （结算锁/租户门禁/配额）原样执行。
     """
-    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.ext.asyncio import AsyncSession
 
     cid = "race-flush-" + uuid.uuid4().hex[:8]
     winner_id = uuid.uuid4()
@@ -561,9 +566,7 @@ async def test_pos_order_client_id_unique_race_loser_returns_existing(client, db
     assert data["order_id"] == str(winner_id)
     assert fired == {"scalar": True, "flush": True}  # 兜底路径确实被走到
 
-    orders = await _scalars(
-        db_session, select(SaleOrder).where(SaleOrder.client_id == cid)
-    )
+    orders = await _scalars(db_session, select(SaleOrder).where(SaleOrder.client_id == cid))
     assert len(orders) == 1  # 赢家订单原样，输者未产生第二行
 
 

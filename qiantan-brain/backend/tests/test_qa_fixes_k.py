@@ -17,8 +17,8 @@ from datetime import datetime
 
 import pytest
 from sqlalchemy import select
-
 from tests.conftest import TEST_MERCHANT_ID
+
 
 pytestmark = pytest.mark.asyncio
 

@@ -33,8 +33,17 @@ def create_access_token(
     merchant_id: uuid.UUID,
     role: str | None = None,
     staff_id: uuid.UUID | None = None,
+    openid: str | None = None,
 ) -> str:
-    """签发 JWT：sub=商户ID，role=角色，staff_id=员工ID（员工身份时），iat/exp 用 UTC。"""
+    """签发 JWT：sub=商户ID，role=角色，staff_id=员工ID（员工身份时），iat/exp 用 UTC。
+
+    P0-1（九轮审计）：新增可选 openid claim，记录「实际使用者的真实微信
+    openid」。switch-merchant 给 member 签目标商户 token 时，sub/role 是
+    目标商户的 owner 语义，但 openid 仍是 member 本人 —— 下游
+    （auth._ensure_wechat_principal）据此区分「摊主本人」与「member 切换
+    上下文」。三处签发点（wechat_login / refresh / switch-merchant）都写入；
+    worker/测试手工签发不带 openid 时视为无 principal，走过渡期判定。
+    """
     now = datetime.now(UTC)
     payload = {
         "sub": str(merchant_id),
@@ -46,6 +55,8 @@ def create_access_token(
     }
     if staff_id is not None:
         payload["staff_id"] = str(staff_id)
+    if openid:
+        payload["openid"] = openid
     return jwt.encode(payload, settings.jwt_secret, algorithm=ALGO)
 
 
@@ -172,9 +183,13 @@ async def get_current_merchant(
     if token_payload is not None:
         object.__setattr__(merchant, "_token_role", token_payload.get("role", "owner"))
         object.__setattr__(merchant, "_token_staff_id", token_payload.get("staff_id"))
+        # P0-1（九轮审计）：透传 openid claim，供 auth._ensure_wechat_principal
+        # 做「摊主本人微信身份」判定（token openid == 商户行 wechat_openid）。
+        object.__setattr__(merchant, "_token_openid", token_payload.get("openid"))
     else:
         object.__setattr__(merchant, "_token_role", "owner")
         object.__setattr__(merchant, "_token_staff_id", None)
+        object.__setattr__(merchant, "_token_openid", None)
 
     # ── 注入租户上下文（SaaS 多租户门禁链的入口）──
     # 过渡期：tenant_id 可为空（旧商户未回填），跳过但不阻断

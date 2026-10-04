@@ -10,6 +10,7 @@
   - 过期 Token 清理
   - 审计日志归档
   - 离线同步死信队列定时重放
+  - 经营事件订阅消息推送（PRD docs/prd-daily-report-push.md R3，营业时段每小时）
 
 架构:
   - AsyncIOScheduler 在独立线程运行
@@ -22,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+import sys
 from datetime import UTC, datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -35,6 +37,8 @@ from app.core.timezone import utc_now
 from app.database import async_session
 from app.models.auth import AuthRevokedToken
 from app.models.dead_letter import DeadLetterEvent
+from app.models.merchant import Merchant
+from app.models.push import PushConsent
 from app.models.saas import (
     Plan,
     Subscription,
@@ -42,6 +46,11 @@ from app.models.saas import (
 )
 from app.services.audit_archiver import archive_old_audit_logs
 from app.services.offline_sync import replay_dead_letter
+from app.services.push_notice import (
+    TEMPLATE_KEY_BIZ_NOTICE,
+    process_merchant_push,
+    push_enabled,
+)
 
 
 logging.basicConfig(
@@ -315,6 +324,46 @@ async def process_dead_letter_retries(
 # 原 _next_invoice_no 的 ts % 10000 在同秒多票/跨进程下必然撞号，已移除。
 
 
+async def run_biz_notice_push(session_factory=async_session) -> dict:
+    """营业时段每小时：扫描 push_enabled 且配额 > 0 的商户跑事件判定与下发。
+
+    PRD R3（关键事件判定）+ P1-2（频控在 process_merchant_push 内统一执行：
+    同事件 24h 去重、单商户日 ≤2 条）。未配置微信凭证时 send 侧自动降级为
+    模拟成功（零外呼），链路照常走。单商户异常不拖垮整轮扫描。
+    """
+    stats = {"scanned": 0, "sent": 0, "failed": 0}
+    async with session_factory() as db:
+        rows = (
+            await db.execute(
+                select(Merchant, PushConsent).join(
+                    PushConsent,
+                    (PushConsent.merchant_id == Merchant.id)
+                    & (PushConsent.template_key == TEMPLATE_KEY_BIZ_NOTICE)
+                    & (PushConsent.status == "granted")
+                    & (PushConsent.quota_remaining > 0),
+                )
+            )
+        ).all()
+        stats["scanned"] = len(rows)
+        for merchant, _consent in rows:
+            if not push_enabled(merchant):
+                continue  # R5：商户关闭提醒开关，跳过（不判定不落流水）
+            try:
+                result = await process_merchant_push(db, merchant)
+            except Exception:  # noqa: BLE001 — 单商户异常不拖垮整轮
+                await db.rollback()
+                logger.exception("biz notice push crashed for merchant=%s", merchant.id)
+                continue
+            for log in result["log"]:
+                if log["status"] == "sent":
+                    stats["sent"] += 1
+                elif log["status"] == "failed":
+                    stats["failed"] += 1
+    if stats["scanned"]:
+        logger.info("biz notice push pass: %s", stats)
+    return stats
+
+
 # ═══════════════════════════════════════════════════════════════
 # 调度器启动
 # ═══════════════════════════════════════════════════════════════
@@ -385,6 +434,17 @@ def start_scheduler():
         replace_existing=True,
     )
 
+    # 营业时段每小时（CST 5-21 点）：经营事件订阅消息判定与下发
+    # （PRD R3；timezone 显式钉在 Asia/Shanghai，与全仓 CST 业务口径一致，
+    # 不受部署服务器本地时区影响）
+    scheduler.add_job(
+        run_biz_notice_push,
+        CronTrigger(hour="5-21", minute=25, timezone="Asia/Shanghai"),
+        id="run_biz_notice_push",
+        name="经营事件订阅消息推送",
+        replace_existing=True,
+    )
+
     scheduler.start()
     logger.info("worker scheduler started with %d jobs", len(scheduler.get_jobs()))
 
@@ -400,10 +460,20 @@ def stop_scheduler():
 if __name__ == "__main__":
     logger.info("千摊智脑后台 Worker 启动 (env=%s)", settings.app_env)
 
-    # 信号处理
+    # 信号处理（P2-6）：Windows 事件循环（Proactor/Selector）都不支持
+    # add_signal_handler —— 直接抛 NotImplementedError，导致
+    # ``python -m app.worker`` 在 Windows 本机启动即失败。非 Windows 才注册；
+    # Windows 下跳过并打日志说明，退出走下方 KeyboardInterrupt 分支
+    # （Ctrl+C 同样触发 stop_scheduler 优雅停止）。
     loop = asyncio.new_event_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, lambda: asyncio.ensure_future(_shutdown(loop)))
+    if sys.platform != "win32":
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, lambda: asyncio.ensure_future(_shutdown(loop)))
+    else:
+        logger.info(
+            "Windows 平台：事件循环不支持 add_signal_handler，已跳过信号注册；"
+            "使用 Ctrl+C（KeyboardInterrupt）优雅退出"
+        )
 
     async def _shutdown(event_loop):
         logger.info("收到退出信号...")

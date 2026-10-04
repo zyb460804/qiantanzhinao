@@ -6,8 +6,12 @@
 import axios from 'axios'
 import { message } from 'antd'
 
+// 统一 API 前缀：axios baseURL 与 window.open 直连（如 CSV 导出）共用，
+// 避免各页面散落硬编码 '/api/admin'。
+export const API_BASE = '/api/admin'
+
 const api = axios.create({
-  baseURL: '/api/admin',
+  baseURL: API_BASE,
   timeout: 30000,
   withCredentials: true,
 })
@@ -46,8 +50,11 @@ api.interceptors.response.use(
 
     // 401: auto-logout
     if (status === 401) {
-      // Don't show error message for 401 — just redirect
+      // 登录页自身的 401（如密码错误）不提示过期、不跳转，
+      // 由 Login 页自行 catch 并展示服务端返回的具体原因
       if (window.location.pathname !== '/login') {
+        // 用 key 去重：多个并发请求同时 401 时只弹一条
+        message.warning({ content: '登录已过期', key: 'auth-expired' })
         window.location.href = '/login'
       }
       return Promise.reject(error)

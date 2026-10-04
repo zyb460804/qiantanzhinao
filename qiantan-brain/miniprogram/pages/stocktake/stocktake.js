@@ -1,5 +1,6 @@
 /** 库存盘点页面 — 核对实际库存，校准库存账本 */
 var app = getApp();
+var skinBehavior = require('../../utils/skin-behavior');
 
 /** 离线盘点提交队列的本地存储键。 */
 var OFFLINE_QUEUE_KEY = 'qt_stocktake_queue';
@@ -7,6 +8,8 @@ var OFFLINE_QUEUE_KEY = 'qt_stocktake_queue';
 var HISTORY_PAGE_SIZE = 10;
 
 Page({
+  behaviors: [skinBehavior],
+
   data: {
     activeTab: 'stocktake',
     skinClass: '',
@@ -47,7 +50,7 @@ Page({
 
   onShow: function () {
     var self = this;
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
     if (this.data.activeTab === 'history') {
       this.loadHistory(false);
     } else if (!this.data.sessionId && !this.data.completed) {

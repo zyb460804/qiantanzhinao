@@ -52,8 +52,16 @@ def cst_days_ago_bounds_utc(days: int) -> tuple[datetime, datetime]:
 
     返回 (N-1 天前 CST 日始, 明天 CST 日始)，即「近 N 天报表窗口」；
     相比滚动的 now-N 多了不足一天的边缘对齐，保证整业务日计入。
+
+    修复：原实现 ``cst_day_bounds_utc(单一日)`` 返回的是「N-1 天前那一天」
+    的 1 天窗口，与 docstring 相悖。历史调用方都只取 [0]（start，无上界）
+    所以从未暴露；reports SQL 化后 where 里加了 ``< end``，窗口被砍成 6 天
+    前的一天，当日流水全部丢失（test_trends_cst_day_bucket 实测）。按
+    docstring 口径实现；days=1 时 (今日始, 明日始) 与旧行为逐值一致。
     """
-    return cst_day_bounds_utc(cst_today() - timedelta(days=days - 1))
+    start = cst_day_bounds_utc(cst_today() - timedelta(days=days - 1))[0]
+    end = cst_day_bounds_utc(cst_today())[1]
+    return start, end
 
 
 def cst_month_bounds_utc(year: int, month: int) -> tuple[datetime, datetime]:

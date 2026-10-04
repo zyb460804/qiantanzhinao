@@ -117,7 +117,7 @@ page {
   --font-body: -apple-system, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
 
   /* ================= 字号（对比拉大的阶梯） ================= */
-  --fs-xs: 20rpx;
+  --fs-xs: 22rpx;
   --fs-sm: 23rpx;
   --fs-base: 28rpx;
   --fs-lg: 32rpx;
@@ -314,6 +314,10 @@ button::after { border: 0; }
 .tag-tomato { color: var(--tomato-ink); background: var(--tomato-soft); }
 .tag-corn { color: var(--corn-ink); background: var(--corn-soft); }
 .tag-ink { color: var(--ink-2); background: var(--paper-2); }
+
+/* 价格异常小标记（P1 优化：POS 商品卡/购物车行，嵌在 text 内内联使用）
+ * 天价单价（≥1万元 或 ≥成本1000倍，判定在 utils/format.isAbnormalPrice）时显示 */
+.price-warn { display: inline-block; margin-left: 8rpx; padding: 2rpx 10rpx; color: var(--tomato-ink); background: var(--tomato-soft); border-radius: 8rpx; font-size: 22rpx; font-weight: 700; line-height: 1.35; vertical-align: middle; font-family: var(--font-body); }
 
 /* badge：shadcn 式实心徽章，用于计数/状态 */
 .badge { display: inline-flex; align-items: center; justify-content: center; min-width: 34rpx; height: 34rpx; padding: 0 10rpx; border-radius: var(--r-pill); font-size: 20rpx; font-weight: 700; line-height: 1; color: var(--primary-foreground); background: var(--primary); }

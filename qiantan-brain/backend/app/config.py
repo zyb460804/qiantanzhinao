@@ -53,8 +53,6 @@ class Settings(BaseSettings):
         "DATABASE_URL",
         f"sqlite+aiosqlite:///{os.path.dirname(os.path.dirname(os.path.abspath(__file__)))}/qiantan_dev.db",
     )
-    db_backend: str = os.getenv("DB_BACKEND", "sqlite")  # "postgresql" or "sqlite"
-
     # 启动时是否自动跑 Alembic 迁移（生产/部署=true；纯测试或特殊场景可关）。
     # 为 False 时回退到 Base.metadata.create_all（仅 dev/test 便利，生产勿用）。
     run_migrations_on_startup: bool = (
@@ -71,17 +69,10 @@ class Settings(BaseSettings):
     weather_api_key: str = ""
     weather_api_url: str = "https://devapi.qweather.com/v7/weather"
     weather_city_id: str = "101020100"  # 上海 location ID
-    weather_geo_url: str = "https://geoapi.qweather.com/v2/city/lookup"
 
     # File storage
     upload_dir: str = "./uploads"
     audio_dir: str = "./uploads/audio"
-
-    # Default city for weather
-    default_city: str = "上海"
-
-    # Differential privacy (experience cloud)
-    privacy_epsilon: float = 1.0
 
     # ------------------------------------------------------------------
     # 微信登录（P0-1 鉴权）
@@ -94,6 +85,15 @@ class Settings(BaseSettings):
     wechat_pay_serial_no: str = os.getenv("WECHAT_PAY_SERIAL_NO", "")
     wechat_pay_private_key_path: str = os.getenv("WECHAT_PAY_PRIVATE_KEY_PATH", "")
     wechat_pay_api_base: str = os.getenv("WECHAT_PAY_API_BASE", "https://api.mch.weixin.qq.com")
+
+    # ------------------------------------------------------------------
+    # 微信小程序订阅消息（经营日报主动触达，PRD R2）
+    # ------------------------------------------------------------------
+    # 三项任一为空即视为未配置：不下发任何网络请求，评估链路返回模拟成功
+    # （dev/测试零外呼），notification_logs 照常落流水。
+    wechat_mini_appid: str = os.getenv("WECHAT_MINI_APPID", "")
+    wechat_mini_secret: str = os.getenv("WECHAT_MINI_SECRET", "")
+    push_template_id: str = os.getenv("PUSH_TEMPLATE_ID", "")
 
     # 支付宝开放平台账单下载。
     alipay_app_id: str = os.getenv("ALIPAY_APP_ID", "")
@@ -130,6 +130,32 @@ class Settings(BaseSettings):
     vision_strict_mode: bool = os.getenv("VISION_STRICT_MODE", "false").lower() == "true"
 
     # ------------------------------------------------------------------
+    # 大模型兜底解析（语音/文字记账）：仅在规则引擎拿不准时调用
+    # ------------------------------------------------------------------
+    # 默认关闭 —— 未配密钥时行为与纯规则解析完全一致，不产生任何外部调用。
+    llm_enabled: bool = os.getenv("LLM_ENABLED", "false").lower() == "true"
+    # OpenAI 兼容接口（DeepSeek / 通义 / GLM 均可）。密钥只留在服务端，
+    # 绝不下发小程序 —— 客户端持有密钥等于给任何人刷账单的口子。
+    llm_base_url: str = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1")
+    llm_api_key: str = os.getenv("LLM_API_KEY", "")
+    llm_model: str = os.getenv("LLM_MODEL", "deepseek-chat")
+    llm_timeout_seconds: float = _safe_float("LLM_TIMEOUT_SECONDS", 4.0)
+    # 兜底触发门槛：规则解析存在缺失字段或最高置信度低于此值才调模型
+    llm_fallback_confidence: float = _safe_float("LLM_FALLBACK_CONFIDENCE", 0.8)
+    # 模型结果置信度上限 —— 刻意低于小程序的「直接确认」门槛（0.8），
+    # 保证模型解析出来的账一定要摊主点一次确认才入账。
+    llm_max_confidence: float = _safe_float("LLM_MAX_CONFIDENCE", 0.75)
+    llm_max_events: int = _safe_int("LLM_MAX_EVENTS", 8)
+    # 成本型 DoS 防护（审计 P2-2）：每商户每分钟的模型调用滑动窗口上限，
+    # 0 = 关闭频控。超限后直接保留规则解析结果，静默跳过不报错。
+    llm_rate_limit_per_minute: int = _safe_int("LLM_RATE_LIMIT_PER_MINUTE", 10)
+    # 连续失败达到该阈值后熔断打开：窗口期内该商户的所有模型调用直接跳过，
+    # 避免上游持续故障时仍按超时逐次烧钱。成功一次即清零连续失败计数。
+    llm_breaker_fail_threshold: int = _safe_int("LLM_BREAKER_FAIL_THRESHOLD", 5)
+    # 熔断打开时长（秒），到期自动关闭恢复尝试。
+    llm_breaker_open_seconds: int = _safe_int("LLM_BREAKER_OPEN_SECONDS", 60)
+
+    # ------------------------------------------------------------------
     # Sentry error tracking
     # ------------------------------------------------------------------
     sentry_dsn: str = os.getenv("SENTRY_DSN", "")
@@ -142,15 +168,13 @@ class Settings(BaseSettings):
     audit_archive_days: int = _safe_int("AUDIT_ARCHIVE_DAYS", 90)
     audit_archive_enabled: bool = os.getenv("AUDIT_ARCHIVE_ENABLED", "true").lower() == "true"
 
-    # ------------------------------------------------------------------
-    # Backup
-    # ------------------------------------------------------------------
-    backup_dir: str = os.getenv("BACKUP_DIR", "./backups")
-    backup_retention_daily: int = _safe_int("BACKUP_RETENTION_DAILY", 7)
-
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
+        # 死键清理兼容：本地/部署侧 .env 可能还残留已从 Settings 删除的键
+        # （如 DB_BACKEND），容忍而非启动即崩 —— 否则每次删键都要求全体
+        # 环境同步清理 .env。
+        extra="ignore",
     )
 
     # ------------------------------------------------------------------

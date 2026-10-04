@@ -78,16 +78,19 @@
     <view wx:elif="{{!customers.length}}" class="empty-state"><text>暂无赊账客户</text></view>
     <view wx:elif="{{!filteredCustomers.length}}" class="empty-state"><text>未找到匹配 "{{customerSearch}}" 的客户</text></view>
     <view wx:else class="cat-list">
-      <view wx:for="{{filteredCustomers}}" wx:key="customer_name" class="cat-item">
+      <view wx:for="{{filteredCustomers}}" wx:key="customer_name" class="cat-item cust-item">
         <view class="cat-main">
-          <text class="cat-name">{{item.customer_name}}</text>
-          <text class="cat-meta" wx:if="{{item.is_overdue}}">逾期{{item.overdue_days}}天!</text>
-          <text class="cat-meta" wx:elif="{{item.last_transaction}}">最近: {{item.last_transaction}}</text>
+          <view class="cat-name-row">
+            <text class="cat-name">{{item.customer_name}}</text>
+            <text wx:if="{{item.is_overdue}}" class="overdue-badge">逾期{{item.overdue_days}}天</text>
+          </view>
+          <text class="cat-meta" wx:if="{{item.last_transaction}}">最近: {{fmt.datePart(item.last_transaction)}}</text>
         </view>
         <text class="cat-balance {{item.balance > 0 ? 'warn' : ''}}">{{item.balance > 0 ? '欠¥'+fmt.fixed(item.balance, 0) : '已结清'}}</text>
-        <view class="cat-actions">
+        <view class="cust-actions">
           <text class="act-btn" data-name="{{item.customer_name}}" bindtap="viewCustomerLedger">明细</text>
           <text class="act-btn" wx:if="{{item.balance > 0}}" data-name="{{item.customer_name}}" bindtap="openRepay">回款</text>
+          <button wx:if="{{item.balance > 0}}" class="remind-btn" open-type="share" data-name="{{item.customer_name}}" data-amount="{{item.balance}}">催一催</button>
         </view>
       </view>
     </view>

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { Card, Table, Tag, Button, Space, Select, message, Modal, Descriptions, Form } from 'antd'
 import { ReloadOutlined, DownloadOutlined, PlusOutlined, SwapOutlined } from '@ant-design/icons'
-import api from '../api/client'
+import api, { API_BASE } from '../api/client'
 import dayjs from 'dayjs'
 import PageHeader from '../components/PageHeader'
 import ConfirmWithReason from '../components/ConfirmWithReason'
@@ -82,9 +82,13 @@ export default function Subscriptions() {
   }
 
   const handleActivate = async (id) => {
-    await api.post(`/subscriptions/${id}/activate`)
-    message.success('订阅已激活')
-    fetchData()
+    try {
+      await api.post(`/subscriptions/${id}/activate`)
+      message.success('订阅已激活')
+      fetchData()
+    } catch {
+      /* error handled globally */
+    }
   }
 
   const handleCreate = async () => {
@@ -242,7 +246,7 @@ export default function Subscriptions() {
             <PermissionGate permission={PERMISSIONS.EXPORT_DATA}>
               <Button
                 icon={<DownloadOutlined />}
-                onClick={() => window.open('/api/admin/export/subscriptions', '_blank')}
+                onClick={() => window.open(`${API_BASE}/export/subscriptions`, '_blank')}
               >
                 导出
               </Button>

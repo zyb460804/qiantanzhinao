@@ -1,7 +1,6 @@
 """Digital twin visualization API router — reads real DB data."""
 
 import uuid
-from collections.abc import Sequence
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends
@@ -24,79 +23,14 @@ from app.models.product import ProductCategory
 from app.routers.staff import require_permission
 from app.schemas.common import AnyResponse
 from app.services.batch import count_expiring_batches, get_active_batches
+from app.services.cogs import estimate_cogs
 from app.services.lifecycle import calc_batch_status
 
 
 router = APIRouter(prefix="/api/v1/twin", tags=["twin"])
 
-
-async def _estimate_cogs_twin(
-    db: AsyncSession, merchant_id: uuid.UUID, records: Sequence, cutoff_days: int = 30
-) -> float:
-    """Estimate cost of goods sold, preferring actual FIFO costs from sale records.
-
-    Sale records populated with unit_cost via FIFO batch consumption are used
-    directly. Records without unit_cost fall back to the 30-day purchase average
-    for the product.
-
-    QA-01：与 reports._estimate_cogs 同步——退款回库（quantity>0）按
-    qty×unit_cost 从成本中冲减，与日结 _estimate_daily_cogs 口径对齐；
-    quantity=0 的不回库退款无成本影响。
-    """
-    cogs = 0.0
-    unknown_products: dict[int, float] = {}
-
-    for r in records:
-        if r.event_type == "sale":
-            if r.unit_cost is not None:
-                cogs += abs(float(r.quantity)) * float(r.unit_cost)
-            else:
-                pid = r.product_id
-                unknown_products[pid] = unknown_products.get(pid, 0) + abs(float(r.quantity))
-        elif r.event_type == "refund":
-            # QA-01：回库退款冲减成本（quantity=0 的不回库退款无影响）
-            refund_qty = float(r.quantity or 0)
-            if refund_qty > 0:
-                if r.unit_cost is not None:
-                    cogs -= refund_qty * float(r.unit_cost)
-                else:
-                    pid = r.product_id
-                    unknown_products[pid] = unknown_products.get(pid, 0) - refund_qty
-
-    if unknown_products:
-        cutoff = cst_days_ago_bounds_utc(cutoff_days)[0]
-        # QA-15：兜底成本口径改为加权平均 sum(qty×unit_cost)/sum(qty)（按采购
-        # 量加权），与 reports._estimate_cogs 一致——原简单平均在多批次不同
-        # 进价时系统性偏离实际成本。
-        cost_query = (
-            select(
-                InventoryRecord.product_id,
-                func.coalesce(
-                    func.sum(InventoryRecord.unit_cost * InventoryRecord.quantity), 0
-                ).label("cost_sum"),
-                func.coalesce(func.sum(InventoryRecord.quantity), 0).label("qty_sum"),
-            )
-            .where(
-                InventoryRecord.merchant_id == merchant_id,
-                InventoryRecord.is_voided == False,  # noqa: E712
-                InventoryRecord.event_type == "purchase",
-                InventoryRecord.unit_cost.isnot(None),
-                InventoryRecord.product_id.in_(set(unknown_products)),
-                InventoryRecord.event_time >= cutoff,
-            )
-            .group_by(InventoryRecord.product_id)
-        )
-        cost_result = await db.execute(cost_query)
-        avg_costs: dict[int, float] = {}
-        for row in cost_result:
-            qty_sum = float(row.qty_sum or 0)
-            if qty_sum > 0:
-                avg_costs[row.product_id] = float(row.cost_sum or 0) / qty_sum
-        for pid, qty in unknown_products.items():
-            avg_cost = avg_costs.get(pid, 0)
-            cogs += qty * avg_cost
-
-    return round(cogs, 2)
+# P2-5：已售成本口径已迁入共享服务（原 _estimate_cogs_twin 本地副本删除，
+# 与 reports/pos 的四份复制收敛为单一实现；pos.py 调用点待后续接入）。
 
 
 @router.get("/dashboard", response_model=AnyResponse)
@@ -116,13 +50,16 @@ async def get_dashboard(
     cash_balance（现金结余）= 净收入 - 采购支出，仍是现金流口径。
     """
     # event_time 为 naive UTC，日界按 CST 业务日切（审计 C4）
-    today_start, _today_end = cst_day_bounds_utc(cst_today())
+    today_start, today_end = cst_day_bounds_utc(cst_today())
 
     # Fetch today's non-voided records for COGS estimation
+    # F9：补当日上界 [today_start, today_end) —— 与 reports /daily 一致，
+    # 未来时间戳的脏流水不再计入「今日」指标。
     today_query = select(InventoryRecord).where(
         InventoryRecord.merchant_id == merchant_id,
         InventoryRecord.is_voided == False,  # noqa: E712
         InventoryRecord.event_time >= today_start,
+        InventoryRecord.event_time < today_end,
     )
     today_result = await db.execute(today_query)
     today_records = today_result.scalars().all()
@@ -139,7 +76,8 @@ async def get_dashboard(
     )
 
     # Estimated COGS: 「成本」指标 = 已售成本（与毛利口径一致）
-    estimated_cogs = await _estimate_cogs_twin(db, merchant_id, today_records)
+    # P2-5：口径迁入共享服务 services/cogs.py（原 _estimate_cogs_twin 本地副本删除）
+    estimated_cogs = await estimate_cogs(db, merchant_id, today_records)
     today_cost = estimated_cogs
     estimated_gross_profit = round(today_revenue - today_cost, 2)
     cash_balance = round(today_revenue - today_purchase_cost, 2)

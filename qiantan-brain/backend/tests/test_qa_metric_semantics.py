@@ -11,8 +11,10 @@
 
 import sys
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
+
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -22,6 +24,7 @@ from tests.conftest import TEST_MERCHANT_ID
 
 from app.core.timezone import local_now, utc_now
 from app.services.batch import create_batch
+
 
 pytestmark = pytest.mark.asyncio
 
@@ -49,8 +52,12 @@ async def _add_ledger_record(
     unit_cost: str | None = None,
     product_id: int = 1,
     sku_id: uuid.UUID | None = None,
+    event_time=None,
 ):
-    """直接插一条当日库存台账流水（twin/dashboard 与日报的统计来源）。"""
+    """直接插一条当日库存台账流水（twin/dashboard 与日报的统计来源）。
+
+    event_time 缺省 utc_now()（= CST 今日）；F9 用例显式传未来时间戳。
+    """
     from app.models.inventory import InventoryRecord
 
     async with db_session() as session:
@@ -64,7 +71,7 @@ async def _add_ledger_record(
                 unit_cost=Decimal(unit_cost) if unit_cost else None,
                 total_amount=Decimal(total_amount),
                 event_type=event_type,
-                event_time=utc_now(),
+                event_time=event_time or utc_now(),
                 source="test",
             )
         )
@@ -220,3 +227,29 @@ async def test_slow_moving_name_prefers_sku_same_as_inventory_current(client, db
     assert inv.status_code == 200
     inv_item = next(item for item in inv.json()["data"] if item["product_id"] == 999)
     assert inv_item["sku_name"] == "本地番茄"
+
+
+# ------------------------------------------------------------------
+# 4. F9：经营台「今日」窗口补当日上界（防未来时间戳脏数据）
+# ------------------------------------------------------------------
+
+
+async def test_twin_dashboard_excludes_future_timestamps(client, db_session):
+    """未来时间戳（越过今日 CST 日终）的流水不计入「今日」指标。
+
+    今日正常卖 100；另落一条 event_time = 明日 CST 日始 +1h 的脏流水 999：
+    修复前（只有 >= today_start 下界）999 会并入今日收入，修复后剔除。
+    """
+    from app.core.timezone import cst_day_bounds_utc, cst_today
+
+    tomorrow_start = cst_day_bounds_utc(cst_today() + timedelta(days=1))[0]
+
+    await _add_ledger_record(db_session, "sale", "-5", "100", unit_cost="2")
+    await _add_ledger_record(
+        db_session, "sale", "-50", "999", event_time=tomorrow_start + timedelta(hours=1)
+    )
+
+    resp = await client.get("/api/v1/twin/dashboard")
+    assert resp.status_code == 200
+    d = resp.json()["data"]
+    assert d["today_revenue"] == 100.0  # 999 的未来脏流水不计入

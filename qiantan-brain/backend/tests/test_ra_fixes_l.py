@@ -23,7 +23,6 @@ from tests.conftest import TEST_MERCHANT_ID
 from app.core.timezone import cst_today, utc_now
 
 
-
 # ------------------------------------------------------------------
 # 公共夹具
 # ------------------------------------------------------------------

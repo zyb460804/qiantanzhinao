@@ -75,11 +75,6 @@ async def get_forecast(
     """Get N-day weather forecast. Persists to DB for offline use."""
     forecasts = await get_forecast_env(city, days)
 
-    # Determine data source from first forecast item
-    data_source = "unknown"
-    if forecasts:
-        data_source = forecasts[0].get("source", "unknown")
-
     # Persist forecasts to DB (upsert — skip if already exists)
     # Strip 'source' field before passing to EnvironmentRecord
     saved = 0
@@ -98,10 +93,11 @@ async def get_forecast(
     if saved > 0:
         await db.commit()
 
+    # 顶层 "source" 此前被 AnyResponse(code/message/data) 静默过滤，客户端从未
+    # 收到过——删除死键避免误导（数据源信息已含在 data 逐条的 "source" 字段）。
     return {
         "code": 0,
         "data": forecasts,
-        "source": data_source,
     }
 
 
@@ -126,21 +122,23 @@ async def get_history(
     result = await db.execute(query)
     records = result.scalars().all()
 
+    # 顶层 "count" 同样是 AnyResponse 信封外的死键（len(data) 可得），删除。
     return {
         "code": 0,
         "data": [_record_to_dict(r) for r in records],
-        "count": len(records),
     }
 
 
 def _record_to_dict(r: EnvironmentRecord) -> dict:
+    # 修复：0 是合法气象值（0°C 气温、0% 降雨概率），truthy 判断会把它们
+    # 误报成缺测 None——冬季 0°C 对环境因子引擎是关键输入。
     return {
         "date": r.date.isoformat(),
         "city": r.city,
-        "temp_high": float(r.temp_high) if r.temp_high else None,
-        "temp_low": float(r.temp_low) if r.temp_low else None,
+        "temp_high": float(r.temp_high) if r.temp_high is not None else None,
+        "temp_low": float(r.temp_low) if r.temp_low is not None else None,
         "weather_type": r.weather_type,
-        "rainfall_prob": float(r.rainfall_prob) if r.rainfall_prob else None,
+        "rainfall_prob": float(r.rainfall_prob) if r.rainfall_prob is not None else None,
         "is_holiday": r.is_holiday,
         "holiday_name": r.holiday_name,
         "day_of_week": r.day_of_week,

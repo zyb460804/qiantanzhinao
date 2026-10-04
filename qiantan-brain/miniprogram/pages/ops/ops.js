@@ -1,7 +1,10 @@
 /** 经营管理 — 报损/临期清货/客户赊账/数据导出 */
 var app = getApp();
+var skinBehavior = require('../../utils/skin-behavior');
 
 Page({
+  behaviors: [skinBehavior],
+
   data: {
     skin: '', tab: 'waste', loading: false, submitting: false,
     loadError: false, wasteError: false, clearanceError: false, customersError: false,
@@ -30,7 +33,7 @@ Page({
   },
 
   onShow: function () {
-    this.setData({ skin: 'skin-' + app.resolveSkin() });
+    this.applySkinPrefixed(app.resolveSkin());
     // onShow 在页面间来回切换时会被频繁触发；若距上次加载不足 30s，跳过重复请求，
     // 避免弱网下切 tab 反复拉数据。下拉刷新/主动操作不受此限制。
     var now = Date.now();
@@ -210,8 +213,29 @@ Page({
     this.setData({ customersError: false, loadError: false });
     return app.request({ url: '/ops/customers' }).then(function (data) {
       var list = data || [];
-      self.setData({ customers: list, filteredCustomers: list });
+      // T1 欠款催收：逾期（is_overdue）整组置顶，组内保持后端原序（稳定拼接，不依赖 sort 稳定性）
+      var overdue = list.filter(function (c) { return !!c.is_overdue; });
+      var normal = list.filter(function (c) { return !c.is_overdue; });
+      var sorted = overdue.concat(normal);
+      self.setData({ customers: sorted, filteredCustomers: sorted });
     }).catch(function () { self.setData({ customers: [], filteredCustomers: [], customersError: true, loadError: true }); wx.showToast({ title: '客户账款加载失败', icon: 'none' }); });
+  },
+
+  // T1 催款转发卡：右上角菜单转发走默认文案；行内「催一催」按钮（open-type=share）
+  // 触发时从 res.target.dataset 取该行客户名与欠款额构造人工催款卡。
+  // path 落回首页带 remind=1，首页不做事（纯人工催款，不进小程序内闭环）。
+  onShareAppMessage: function (res) {
+    var fallback = { title: '千摊智脑 · 摊主经营好帮手', path: '/pages/index/index' };
+    if (!res || res.from !== 'button') return fallback;
+    var d = (res.target && res.target.dataset) || {};
+    if (!d.name) return fallback;
+    var amount = Number(d.amount) || 0;
+    // 整数直显，带角分保留两位（358 → "358"，358.5 → "358.50"）
+    var yuan = amount % 1 === 0 ? String(amount) : amount.toFixed(2);
+    return {
+      title: d.name + '：您在摊位还有 ' + yuan + ' 元没结哦',
+      path: '/pages/index/index?remind=1',
+    };
   },
   onCustomerSearch: function (e) {
     var kw = (e.detail.value || '').trim().toLowerCase();

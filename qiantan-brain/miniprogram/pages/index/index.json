@@ -1,7 +1,8 @@
 {
   "usingComponents": {
     "icon": "/components/icon/icon",
-    "mascot": "/components/mascot/mascot"
+    "mascot": "/components/mascot/mascot",
+    "daily-report": "/components/daily-report/daily-report"
   },
   "navigationBarTitleText": "千摊智脑",
   "enablePullDownRefresh": true

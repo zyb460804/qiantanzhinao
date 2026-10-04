@@ -14,9 +14,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.error_codes import BizHTTPException, ErrorCode
+from app.core.pagination import sanitize_limit, sanitize_page
 from app.core.security import get_current_merchant, get_merchant_id
 from app.core.tenant_context import QuotaCheck
-from app.core.timezone import utc_now
+from app.core.timezone import cst_today, utc_now
 from app.database import get_db
 from app.models.audit import AuditLog
 from app.models.batch import BatchLifecycle
@@ -26,6 +28,11 @@ from app.models.merchant import Merchant
 from app.models.product import ProductCategory
 from app.models.stocktake import StocktakeItem, StocktakeSession
 from app.models.voice import VoiceLog
+
+# QA 二轮 N4（2026-10-03）：offline-sync 复用 purchase 路由的三重上限校验。
+# 无循环依赖（purchase 路由及其 import 链均不反向 import 本路由），直接复用
+# 保证上限数值与 422 文案零漂移。
+from app.routers.purchase import _validate_purchase_amounts
 from app.routers.staff import require_permission
 from app.schemas import inventory as inventory_schemas
 from app.schemas.common import AnyResponse
@@ -37,6 +44,7 @@ from app.services.batch import (
 )
 from app.services.lifecycle import calc_batch_status
 from app.services.offline_sync import upsert_offline_items
+from app.services.settlement_guard import ensure_settlement_open
 from app.services.sku_service import resolve_sku_id
 from app.services.voice_ledger import void_voice_confirmed_record
 
@@ -261,7 +269,10 @@ async def get_inventory_history(
     """
     # RA-12：limit≤0 → 空列表（对齐 QA2-13 pos 语义）。SQLite 把 LIMIT -N
     # 视作无上限，负 limit 会泄全量。
-    safe_limit = limit
+    # P1-1：clamp 收口到 core/pagination，另补 page<1 归 1（防 PG 负
+    # OFFSET 500）与 limit 上限 100（防大 limit 拉全表）。
+    safe_limit = sanitize_limit(limit)
+    page = sanitize_page(page)
     if safe_limit <= 0:
         return {"code": 0, "data": [], "meta": {"page": page, "limit": 0}}
     offset = (page - 1) * safe_limit
@@ -296,7 +307,8 @@ async def get_inventory_history(
             }
             for r in records
         ],
-        "meta": {"page": page, "limit": limit},
+        # P1-1：limit 回显统一为 clamp 后的值（合法区间 [1,100] 内与入参一致）
+        "meta": {"page": page, "limit": safe_limit},
     }
 
 
@@ -395,19 +407,21 @@ async def void_inventory_record(
 
     # RA-06：日结锁 —— 撤销会回滚流水与批次，等价于改写该业务日台账。
     # 按被撤流水 event_time 所属 CST 业务日判定（离线补账可跨日），口径与
-    # pos._check_settlement_locked / offline-sync 锁完全一致（QA2-04 同款），
-    # closed → 409，reopen 后放行。覆盖 voice 与手动两条撤销分支。
+    # pos 侧守卫 / offline-sync 锁完全一致（QA2-04 同款），closed → 409，
+    # reopen 后放行。覆盖 voice 与手动两条撤销分支。
+    # P2-3：改用共享守卫（此前从 pos 路由跨模块 import）——先锁商户行再查
+    # closed，且在下方任何行锁（VoiceLog/流水/批次）之前调用，锁序合规。
     from app.core.timezone import cst_date_of_utc_naive
-    from app.routers.pos import _check_settlement_locked
 
-    await _check_settlement_locked(
+    await ensure_settlement_open(
         db, merchant.id, cst_date_of_utc_naive(probe.event_time or utc_now())
     )
 
     if probe.source == "pos":
         # 订单体系另有完整退款链路（pos.py refund），直接撤销会绕过其核销逻辑。
-        raise HTTPException(
+        raise BizHTTPException(
             status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
             detail="POS订单流水不支持直接撤销，请通过订单退款链路处理",
         )
 
@@ -432,7 +446,11 @@ async def void_inventory_record(
         if record is None:
             # 目标流水已在别处被撤销（历史数据不一致）：回滚本次事务并按
             # 幂等语义 409，不再重复落第二套回滚/审计。
-            raise HTTPException(status_code=409, detail="该记录已撤销")
+            raise BizHTTPException(
+                status_code=409,
+                biz_code=ErrorCode.STATE_CONFLICT,
+                detail="该记录已撤销",
+            )
         await db.commit()
         return {
             "code": 0,
@@ -451,7 +469,11 @@ async def void_inventory_record(
     if record.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="库存记录不存在")
     if record.is_voided:
-        raise HTTPException(status_code=409, detail="该记录已撤销")
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="该记录已撤销",
+        )
 
     before_data = {
         "quantity": float(record.quantity),
@@ -769,7 +791,11 @@ async def submit_stocktake_batch(
     if session.status != "in_progress":
         raise HTTPException(status_code=400, detail="该盘点已结束")
     if not req.items:
-        raise HTTPException(status_code=400, detail="未提供盘点数据")
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="未提供盘点数据",
+        )
 
     # 预加载本会话所有 items，避免逐条查询造成 N+1
     item_result = await db.execute(
@@ -861,9 +887,8 @@ async def complete_stocktake(
     # RA-08：日结锁 —— complete 是落账动作（盘亏落 waste 流水、盘盈落 adjustment
     # 与批次），已 close 的当日日结不得再被校准。盘点是当日操作，按 CST 今日
     # 业务日加锁，口径与 operations.record_waste 一致（QA2-04 同款，reopen 放行）。
-    from app.routers.pos import _check_settlement_locked
-
-    await _check_settlement_locked(db, merchant.id)
+    # P2-3：共享守卫先锁商户行（在下方 StocktakeSession 行锁之前，锁序合规）。
+    await ensure_settlement_open(db, merchant.id, cst_today())
     # 锚点行锁：串行化同一会话的并发 complete，防止双并发各自 INSERT 调整记录与
     # 盘盈批次（PG 生效；SQLite 静默忽略 FOR UPDATE）。
     session_result = await db.execute(
@@ -897,8 +922,9 @@ async def complete_stocktake(
 
     pending_count = sum(item.actual_qty is None for item in items)
     if pending_count:
-        raise HTTPException(
+        raise BizHTTPException(
             status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
             detail=f"仍有 {pending_count} 项商品未录入实盘数量",
         )
 
@@ -925,7 +951,11 @@ async def complete_stocktake(
 
     for item in items:
         if item.actual_qty is None:
-            raise HTTPException(status_code=409, detail="盘点数据不完整，请重新录入")
+            raise BizHTTPException(
+                status_code=409,
+                biz_code=ErrorCode.STATE_CONFLICT,
+                detail="盘点数据不完整，请重新录入",
+            )
         actual_qty = float(item.actual_qty)
         book_qty = float(item.book_qty)
         variance = (
@@ -1094,15 +1124,18 @@ async def stocktake_history(
 ):
     """Get past stocktake sessions for a merchant."""
     # RA-12：limit≤0 → 空列表（对齐 QA2-13 pos 语义，防 LIMIT -N 泄全量）。
-    if limit <= 0:
+    # P1-1：clamp 收口到 core/pagination，另补 page<1 归 1 与 limit 上限。
+    safe_limit = sanitize_limit(limit)
+    page = sanitize_page(page)
+    if safe_limit <= 0:
         return {"code": 0, "data": [], "meta": {"page": page, "limit": 0}}
-    offset = (page - 1) * limit
+    offset = (page - 1) * safe_limit
     query = (
         select(StocktakeSession)
         .where(StocktakeSession.merchant_id == merchant_id)
         .order_by(StocktakeSession.started_at.desc())
         .offset(offset)
-        .limit(limit)
+        .limit(safe_limit)
     )
     result = await db.execute(query)
     sessions = result.scalars().all()
@@ -1123,7 +1156,8 @@ async def stocktake_history(
             }
             for s in sessions
         ],
-        "meta": {"page": page, "limit": limit},
+        # P1-1：limit 回显统一为 clamp 后的值（合法区间 [1,100] 内与入参一致）
+        "meta": {"page": page, "limit": safe_limit},
     }
 
 
@@ -1149,6 +1183,57 @@ async def stocktake_history_detail(
 # =====================================================================
 
 
+# X2（2026-10-04）：offline-sync sale 售价上限，与语音记账/POS/商品目录
+# 售价 100 万口径一致（catalog._MAX_SALE_PRICE / expense.MAX_EXPENSE_AMOUNT）。
+_MAX_OFFLINE_SALE_UNIT_PRICE = Decimal("1000000")
+
+
+def _offline_item_violation(item: inventory_schemas.OfflineSyncItem) -> str | None:
+    """逐条校验离线同步 item（QA 二轮 2026-10-03 N3/N4），返回违规原因或 None。
+
+    - N3：sale/purchase 显式传入的 quantity 必须 > 0。客户端不可信，负数量
+      会在 _build_inventory_record 被符号归一（sale→-abs、purchase→+abs），
+      -8 与 +8 落成同一笔账，出库/入库方向被客户端输入静默翻转；
+      quantity=None 保留给纯金额现金收款路径（落 -1「笔」），不在此拦。
+    - N4：purchase 类套用与 from-advice / PUT /item 完全相同的三重上限
+      （数量≤10万、单价≤100万、单项总额≤100万），复用 purchase.py 的
+      _validate_purchase_amounts；单价按 RA-10「金额恒正」口径取绝对值
+      校验，与服务端最终落库值一致。
+    - X2（2026-10-04）：sale 事件补售价侧上限 —— unit_price ≤ 100万、
+      total_amount（若有）≤ 100万，与语音记账/POS/商品目录售价同口径
+      （此前仅 purchase 分支挂上限，sale unit_price=1e13 直接落库污染
+      台账）。金额同样按 RA-10 取绝对值后比较，与服务端落库值一致。
+    - waste/refund 不拦（保持现状）：两者分别被 -abs/+abs 归一，方向恒定、
+      正负输入等价，不存在负数量劫持方向的问题；adjustment 本就不在
+      OFFLINE_EVENT_TYPES 白名单内，schema 层已 422。
+    """
+    if item.event_type in ("sale", "purchase") and item.quantity is not None:
+        if Decimal(str(item.quantity)) <= 0:
+            return f"{item.event_type} 事件数量必须大于 0（收到 {item.quantity}）"
+    if item.event_type == "purchase":
+        qty = abs(Decimal(str(item.quantity))) if item.quantity is not None else None
+        unit_cost = abs(Decimal(str(item.unit_cost))) if item.unit_cost is not None else None
+        line_total = (
+            (qty * unit_cost).quantize(Decimal("0.01"))
+            if qty is not None and unit_cost is not None
+            else None
+        )
+        try:
+            _validate_purchase_amounts(qty=qty, unit_cost=unit_cost, line_total=line_total)
+        except HTTPException as exc:  # 422 —— 上限文案与 from-advice 同源
+            return str(exc.detail)
+    if item.event_type == "sale":
+        unit_price = abs(Decimal(str(item.unit_price))) if item.unit_price is not None else None
+        if unit_price is not None and unit_price > _MAX_OFFLINE_SALE_UNIT_PRICE:
+            return "销售单价超出上限（≤100万）"
+        total_amount = (
+            abs(Decimal(str(item.total_amount))) if item.total_amount is not None else None
+        )
+        if total_amount is not None and total_amount > _MAX_OFFLINE_SALE_UNIT_PRICE:
+            return "销售金额超出上限（≤100万）"
+    return None
+
+
 @router.post("/offline-sync", response_model=AnyResponse)
 async def sync_offline_items(
     req: inventory_schemas.OfflineSyncRequest,
@@ -1167,9 +1252,9 @@ async def sync_offline_items(
     # QA2-04：日结锁 —— 落库前按每条记录 event_time 所属 CST 业务日判定，
     # 任一记录落入已日结（closed）的业务日即整单 409（含日期，语义清楚、
     # 实现最简：离线队列本就按天缓存，重开后整批重放即可）。口径与
-    # pos._check_settlement_locked 完全一致（直接复用，reopen 后放行）。
-    from app.core.timezone import cst_date_of_utc_naive, parse_iso_datetime, utc_now
-    from app.routers.pos import _check_settlement_locked
+    # pos 侧守卫完全一致（reopen 后放行）。P2-3：改用共享守卫（先锁商户行
+    # 再查 closed；在 upsert 的任何行锁之前调用，锁序合规）。
+    from app.core.timezone import cst_date_of_utc_naive, parse_iso_datetime
 
     checked_days: set = set()
     for item in req.items:
@@ -1177,12 +1262,45 @@ async def sync_offline_items(
         business_day = cst_date_of_utc_naive(parsed or utc_now())
         if business_day not in checked_days:
             checked_days.add(business_day)
-            await _check_settlement_locked(db, merchant.id, business_day)
+            await ensure_settlement_open(db, merchant.id, business_day)
 
-    results = await upsert_offline_items(db, merchant.id, req.items)
+    # QA 二轮 N3/N4（2026-10-03）：入账前逐条预校验。违规项不进入入账流程，
+    # 按本接口既有逐条结果模式返回 status="error"（计入 failed 并给出原因），
+    # 不整单 422，保持批处理语义；合法项照常入账。预拒绝项不写死信：非法
+    # payload 属永久性失败，且死信重放走 service 层直连入账、不经过本校验，
+    # 写死信反而留下绕过通道。
+    prechecked: list[tuple[inventory_schemas.OfflineSyncItem, dict | None]] = []
+    for item in req.items:
+        reason = _offline_item_violation(item)
+        prechecked.append(
+            (
+                item,
+                None
+                if reason is None
+                else {
+                    "idempotency_key": item.idempotency_key,
+                    "status": "error",
+                    "record_id": None,
+                    "message": reason,
+                },
+            )
+        )
+
+    service_results = await upsert_offline_items(
+        db, merchant.id, [item for item, rejected in prechecked if rejected is None]
+    )
     # The service only flushes inside per-item savepoints; the endpoint owns the
     # outer transaction and commits all successful items exactly once.
     await db.commit()
+
+    # 按原始请求顺序合并结果：预拒绝项留在原位，合法项沿用 service 逐条结果。
+    results: list[dict] = []
+    service_iter = iter(service_results)
+    for _item, rejected in prechecked:
+        if rejected is not None:
+            results.append(rejected)
+        else:
+            results.append(next(service_iter))
 
     # Aggregate summary for the client to update its queue.
     created = sum(1 for r in results if r["status"] == "created")

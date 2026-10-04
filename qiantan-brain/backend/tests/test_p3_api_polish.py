@@ -19,10 +19,12 @@ import sys
 import uuid
 from pathlib import Path
 
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import pytest
 from tests.conftest import TEST_MERCHANT_ID
+
 
 pytestmark = pytest.mark.asyncio
 
@@ -216,9 +218,9 @@ class TestPurchaseEmptyItems:
         self, client, db_session
     ):
         """items=[] 但显式指定了存在的建议 ID → 不算空提交，建议正常导入。"""
-        from app.models.recommendation import Recommendation
-
         from tests.conftest import TEST_MERCHANT_ID, TEST_PRODUCT_ID
+
+        from app.models.recommendation import Recommendation
 
         async with db_session() as session:
             session.add(

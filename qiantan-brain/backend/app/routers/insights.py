@@ -1,8 +1,9 @@
 """算法能力闭环 — 定价 / 报童模型建议 API。
 
 提供两个面向商户的算法建议端点：
-- GET /api/v1/insights/pricing-suggestions    临期/库存驱动的动态定价建议
-- GET /api/v1/insights/newsvendor-suggestions 报童模型最优进货量建议
+- GET  /api/v1/insights/pricing-suggestions          临期/库存驱动的动态定价建议
+- POST /api/v1/insights/pricing-suggestions/apply    一键应用定价建议（改价+推价签+审计）
+- GET  /api/v1/insights/newsvendor-suggestions       报童模型最优进货量建议
 
 两者都基于 inventory_records 的当前库存快照 + 近 N 个 CST 业务日销量统计，
 复用现有 dynamic_pricing / inventory_optimizer 服务，不重复造轮子。
@@ -13,8 +14,10 @@ from __future__ import annotations
 import math
 import uuid
 from datetime import timedelta
+from decimal import ROUND_HALF_UP, Decimal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,16 +30,23 @@ from app.core.timezone import (
     utc_now,
 )
 from app.database import get_db
-from app.models.catalog import ProductSKU
+from app.models.audit import AuditLog
+from app.models.catalog import PriceHistory, ProductSKU
 from app.models.inventory import InventoryRecord
 from app.models.merchant import Merchant
 from app.models.product import ProductCategory
+from app.models.staff import StaffMember
+from app.routers.device import sync_skus_price_display
+from app.routers.staff import PermissionContext, require_permission
 from app.schemas.common import AnyResponse
 from app.services.dynamic_pricing import PriceTier, recommend_price
 from app.services.inventory_optimizer import recommend_for_perishable
 
 
 router = APIRouter(prefix="/api/v1/insights", tags=["insights"])
+
+# 一键改价售价上限（与 catalog._MAX_SALE_PRICE 同口径：0 < price ≤ 1000000）
+_MAX_SALE_PRICE = 1_000_000
 
 _URGENCY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 
@@ -369,6 +379,127 @@ async def pricing_suggestions(
             "count": len(limited),
             "price_tier": price_tier,
             "suggestions": limited,
+        },
+    }
+
+
+class ApplyPricingSuggestionRequest(BaseModel):
+    """一键应用定价建议请求体（与建议行的 sku_id 标识对齐）。"""
+
+    sku_id: uuid.UUID = Field(description="目标 SKU id（须属于当前商户）")
+    new_price: float = Field(
+        gt=0,
+        le=_MAX_SALE_PRICE,
+        description="新售价（元），0 < price ≤ 1000000",
+    )
+
+
+@router.post("/pricing-suggestions/apply", response_model=AnyResponse)
+async def apply_pricing_suggestion(
+    body: ApplyPricingSuggestionRequest,
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+    # 审计 P1：改价是高风险操作，与 catalog PUT /skus/{sku_id} 同款挂
+    # require_permission("change_price")（owner/manager 有，cashier 无 → 403），
+    # 权限名以 staff.py 的 ROLE_PERMISSIONS 清单为准。
+    _perm: PermissionContext = Depends(require_permission("change_price")),
+):
+    """一键应用定价建议：改 SKU 售价 + 推电子价签 + 落审计（P3 断链修复）。
+
+    断链背景（产品审计 Top3）：定价建议出来后，摊主要去 catalog 手动改价、
+    再去 device 手动同步价签，两处操作导致建议落地率低。本端点一次完成：
+      1. 更新本商户 ProductSKU.default_sale_price（跨商户 SKU → 404，防注入）；
+      2. 复用 device.sync_skus_price_display 推电子价签（不复制实现）；
+      3. 写 PriceHistory（reason=ai_discount，支撑建议效果复盘）+ AuditLog。
+
+    幂等：新价与当前价一致时直接返回成功（idempotent=true），不重复推价签、
+    不重复写审计，避免价签同步风暴与审计噪音。
+    """
+    # merchant_id 联表过滤 = 跨商户/不存在统一 404，不泄漏 SKU 归属
+    sku = await db.scalar(
+        select(ProductSKU).where(
+            ProductSKU.id == body.sku_id,
+            ProductSKU.merchant_id == merchant.id,
+        )
+    )
+    if not sku:
+        raise HTTPException(status_code=404, detail="SKU不存在")
+
+    # 与 catalog._parse_sale_price 同口径：取 float 真实值后 ROUND_HALF_UP
+    # 量化 2 位再入 NUMERIC(10,2)，避免浮点尾差落库。
+    new_price = Decimal(str(body.new_price)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    old_price = sku.default_sale_price
+
+    if old_price is not None and new_price == old_price:
+        return {
+            "code": 0,
+            "message": "价格未变化，无需重复改价",
+            "data": {
+                "sku_id": str(sku.id),
+                "product_name": sku.name,
+                "old_price": float(old_price),
+                "new_price": float(new_price),
+                "idempotent": True,
+                "price_display_sync": {"synced": 0, "status": "skipped"},
+            },
+        }
+
+    # QA-33 同款：changed_by 记录操作者（员工 token 经 require_permission 解析出
+    # _perm.staff_id），取不到员工名时兜底"老板"，保证越权改价可追责。
+    operator = "老板"
+    if _perm.staff_id:
+        staff = await db.get(StaffMember, _perm.staff_id)
+        if staff:
+            operator = staff.name
+
+    sku.default_sale_price = new_price
+    db.add(
+        PriceHistory(
+            merchant_id=merchant.id,
+            sku_id=sku.id,
+            old_price=old_price if old_price is not None else Decimal("0"),
+            new_price=new_price,
+            reason="ai_discount",
+            source="ai",
+            changed_by=operator,
+        )
+    )
+    db.add(
+        AuditLog(
+            merchant_id=merchant.id,
+            action="edit",
+            target_table="product_skus",
+            target_id=str(sku.id),
+            before_data=(
+                {"default_sale_price": float(old_price)} if old_price is not None else None
+            ),
+            after_data={
+                "default_sale_price": float(new_price),
+                "source": "pricing_suggestion_apply",
+            },
+            reason="应用定价建议一键改价",
+            operator=operator,
+        )
+    )
+
+    # 复用 device 的价签推送（批量 upsert PriceDisplay）；服务函数不 commit，
+    # 与改价/审计同事务，由下方统一提交，失败一起回滚。
+    synced = await sync_skus_price_display(db, merchant.id, [sku.id], "ai_discount")
+    await db.commit()
+
+    return {
+        "code": 0,
+        "message": "改价成功，价签已同步" if synced else "改价成功",
+        "data": {
+            "sku_id": str(sku.id),
+            "product_name": sku.name,
+            "old_price": float(old_price) if old_price is not None else None,
+            "new_price": float(new_price),
+            "idempotent": False,
+            "price_display_sync": {
+                "synced": synced,
+                "status": "synced" if synced else "skipped",
+            },
         },
     }
 

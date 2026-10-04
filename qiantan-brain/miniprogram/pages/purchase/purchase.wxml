@@ -58,7 +58,7 @@
       <view class="status-divider"></view>
       <view class="status-block">
         <text class="status-label">预计总额</text>
-        <text class="status-amount">¥{{fmt.fixed(listData.total_actual_cost, 2)}}</text>
+        <text class="status-amount">¥{{listData.total_actual_cost_text}}</text>
       </view>
       <view class="status-block" wx:if="{{listData.payment_status}}">
         <text class="status-label">付款</text>
@@ -191,11 +191,12 @@
   <view wx:if="{{listData && !confirmed && !acceptanceMode && listData.items.length > 0}}" class="bottom-bar safe-bottom">
     <view class="bottom-summary">
       <text class="bottom-label">共 {{listData.item_count}} 项 · 总额</text>
-      <text class="bottom-amount">¥{{fmt.fixed(listData.total_actual_cost, 2)}}</text>
+      <text class="bottom-amount">¥{{listData.total_actual_cost_text}}</text>
     </view>
     <button class="btn-secondary" wx:if="{{listData.purchased_count > 0}}" bindtap="openPayment">付供应商款</button>
     <button class="btn-secondary" wx:if="{{listData.can_confirm_order}}" bindtap="confirmOrder" loading="{{submitting}}">确认下单</button>
-    <button class="btn-primary bottom-btn" bindtap="confirmPurchase" loading="{{submitting}}">{{listData.status === 'accepted' ? '确认入库' : '确认采购入库'}}</button>
+    <!-- P2：已入库/已完成的单子状态收敛——隐藏「确认采购入库」，防止对已入库单重复调 confirm 接口；付供应商款保留（未付清仍需可付） -->
+    <button wx:if="{{listData.status !== 'stored' && listData.status !== 'completed'}}" class="btn-primary bottom-btn" bindtap="confirmPurchase" loading="{{submitting}}">{{listData.status === 'accepted' ? '确认入库' : '确认采购入库'}}</button>
   </view>
 
   <!-- Confirm result -->
@@ -207,7 +208,7 @@
       <view class="result-summary">
         <view class="result-stat"><text class="result-stat-num">{{confirmResult.confirmed_count}}</text><text class="result-stat-label">已入库</text></view>
         <view class="result-stat-divider"></view>
-        <view class="result-stat"><text class="result-stat-num">¥{{fmt.fixed(confirmResult.total_actual_cost, 2)}}</text><text class="result-stat-label">总成本</text></view>
+        <view class="result-stat"><text class="result-stat-num">¥{{confirmResult.total_actual_cost_text}}</text><text class="result-stat-label">总成本</text></view>
       </view>
       <view class="result-list" wx:if="{{confirmResult.records.length > 0}}">
         <view wx:for="{{confirmResult.records}}" wx:key="item_id" class="result-item"><text class="result-item-name">{{item.product_name}}</text><text class="result-item-qty">{{fmt.fixed(item.qty, 1)}}</text></view>

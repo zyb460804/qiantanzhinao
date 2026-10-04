@@ -177,6 +177,12 @@ async def client(db_session):
         yield ac
 
     app.dependency_overrides.clear()
+    # 测试卫生（上轮审计遗留）：override 里 set_tenant_id 写入的 ContextVar
+    # 在协程上下文中跨测试存续——HTTP 请求有中间件兜底，但直接调服务层的
+    # 测试一旦读 get_current_tenant_id() 就会拿到上一测试的租户。teardown 清零。
+    from app.core.tenant_context import clear_tenant_id
+
+    clear_tenant_id()
 
 
 @pytest_asyncio.fixture(scope="function")

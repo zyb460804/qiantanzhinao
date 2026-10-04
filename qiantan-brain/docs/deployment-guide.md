@@ -53,3 +53,14 @@ uvicorn app.main:app --port 8000
 ## 5. 边缘端（Raspberry Pi 5）
 
 见 `docs/hardware-guide.md`。边缘端通过 `edge/main.py` 采集并离线缓存，恢复联网后 POST 到后端 `/api/v1/edge/ingest`。
+
+## 6. 小程序正式版发布检查（上线必做）
+
+正式版（release）**没有内置 API 地址**，未配置时小程序会 fail-closed 停止所有请求并弹窗（见 `miniprogram/config/api.js`）。发布前逐项确认：
+
+1. **配置生产 apiBase（二选一，推荐 A）**：
+   - 方式 A：微信公众平台「小程序后台 → 扩展 → 扩展属性配置」设置 `extConfig.apiBase = "https://your-domain.com/api/v1"`，无需改代码；
+   - 方式 B：在 `miniprogram/config/api.js` 的 `FIXED_PRODUCTION_API_BASE` 常量中直接填入域名（仅当未配置 extConfig 时作为兜底）。
+2. **域名要求**：必须 `https://` 开头，禁止 `localhost/127.0.0.1/0.0.0.0`；域名须已备案并加入小程序后台「开发管理 → 服务器域名 → request 合法域名」名单。
+3. **先发体验版（trial）验证**：trial 与 release 走同一套校验，打开后确认首页不再出现 fail-closed 弹窗、能正常请求即通过。
+

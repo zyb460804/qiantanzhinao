@@ -1,1 +1,1 @@
-{"usingComponents":{"icon":"/components/icon/icon"},"navigationBarTitleText":"经营管理"}
+{"usingComponents":{"icon":"/components/icon/icon"},"navigationBarTitleText":"经营管理","enablePullDownRefresh":true}

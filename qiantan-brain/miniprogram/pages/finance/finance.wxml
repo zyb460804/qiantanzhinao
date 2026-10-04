@@ -11,7 +11,7 @@
     </view>
   </view>
   <view class="tab-row fin-tabs">
-    <view wx:for="{{[{k:'expenses',l:'费用'},{k:'report',l:'月报'},{k:'invoices',l:'发票'},{k:'recon',l:'对账'},{k:'export',l:'导出'}]}}" wx:key="k" class="tab-chip {{tab===item.k?'active':''}}" data-tab="{{item.k}}" bindtap="switchTab">{{item.l}}</view>
+    <view wx:for="{{finTabs}}" wx:key="k" class="tab-chip {{tab===item.k?'active':''}}" data-tab="{{item.k}}" bindtap="switchTab">{{item.l}}</view>
   </view>
 
   <!-- 数据导出：费用/发票/对账在本页直接导出 -->
@@ -143,6 +143,30 @@
     </view>
   </block>
 
+  <!-- 帮工分账（T3）：记录型对账，无 view_profit 权限时整块隐藏 -->
+  <block wx:if="{{tab==='shares' && canViewShares}}">
+    <view class="section-head"><text class="section-title">帮工分账</text><text class="link" bindtap="openShareForm">+ 记一笔</text></view>
+    <view class="share-note">分账只做记录，不改变利润报表</view>
+    <view wx:if="{{sharesLoading}}" class="empty-state"><text>分账加载中…</text></view>
+    <view wx:elif="{{sharesError}}" class="empty-state"><text>分账加载失败</text><button class="btn-primary" bindtap="loadShares">重新加载</button></view>
+    <view wx:elif="{{!shares.length}}" class="empty-state"><text>今日暂无分账记录</text></view>
+    <view wx:else class="cat-list">
+      <view wx:for="{{shares}}" wx:key="id" class="cat-item">
+        <view class="cat-main">
+          <text class="cat-name">{{item.staff_name}}</text>
+          <text class="cat-meta">{{item.basis==='percent'?'流水比例':'固定金额'}}{{item.note?' · '+item.note:''}}</text>
+        </view>
+        <text class="cat-amount">{{item.amountText}}</text>
+        <text class="act-btn del" data-id="{{item.id}}" bindtap="deleteShare">删</text>
+      </view>
+      <view class="share-total">
+        <text class="share-total-label">今日合计 · {{sharesCount}}笔</text>
+        <text class="share-total-num">¥{{fmt.fixed(sharesTotal,2)}}</text>
+      </view>
+      <view class="share-total-note" wx:if="{{hasPercentShare}}">* 比例分账按其数值计入合计，与日结单口径一致</view>
+    </view>
+  </block>
+
   <!-- Expense modal -->
   <view wx:if="{{showExpForm}}" class="picker-mask" bindtap="closeExpForm">
     <view class="picker-sheet" catchtap="stopMaskTap"><text class="picker-title">记录费用</text>
@@ -172,6 +196,24 @@
         <view class="form-input">{{invForm.invoice_date || '选择日期'}}</view>
       </picker>
       <view class="picker-actions"><button class="btn-secondary" disabled="{{invoiceSubmitting}}" bindtap="closeInvForm">取消</button><button class="btn-primary" loading="{{invoiceSubmitting}}" disabled="{{invoiceSubmitting}}" bindtap="saveInvoice">{{invoiceSubmitting?'归档中':'归档'}}</button></view>
+    </view>
+  </view>
+
+  <!-- Helper share modal（帮工分账：姓名手输或点选员工，basis 二选一） -->
+  <view wx:if="{{showShareForm}}" class="picker-mask" bindtap="closeShareForm">
+    <view class="picker-sheet" catchtap="stopMaskTap"><text class="picker-title">记一笔分账</text>
+      <input class="form-input" placeholder="帮工姓名（手输或点选下方员工）" value="{{shareForm.staff_name}}" data-field="staff_name" bindinput="onShareNameInput"/>
+      <view wx:if="{{staffOptions.length}}" class="staff-pick-list">
+        <view wx:for="{{staffOptions}}" wx:key="staff_id" class="staff-pick-item {{shareForm.staff_id===item.staff_id?'active':''}}" data-index="{{index}}" bindtap="pickShareStaff">{{item.name}}</view>
+      </view>
+      <text class="form-label">分账方式</text>
+      <view class="type-row">
+        <view class="type-chip {{shareForm.basis==='fixed'?'active':''}}" data-field="basis" data-val="fixed" bindtap="onShareField">固定金额</view>
+        <view class="type-chip {{shareForm.basis==='percent'?'active':''}}" data-field="basis" data-val="percent" bindtap="onShareField">流水比例</view>
+      </view>
+      <input class="form-input" type="digit" placeholder="{{shareForm.basis==='percent'?'比例（%，如 10 表示 10%）':'金额（元）'}}" value="{{shareForm.amount}}" data-field="amount" bindinput="onShareField"/>
+      <input class="form-input" placeholder="备注（可选）" value="{{shareForm.note}}" data-field="note" bindinput="onShareField"/>
+      <view class="picker-actions"><button class="btn-secondary" disabled="{{shareSubmitting}}" bindtap="closeShareForm">取消</button><button class="btn-primary" loading="{{shareSubmitting}}" disabled="{{shareSubmitting}}" bindtap="saveShare">{{shareSubmitting?'保存中':'保存'}}</button></view>
     </view>
   </view>
 </view>

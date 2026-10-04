@@ -80,6 +80,13 @@ class TenantUpdate(BaseModel):
     contact_phone: str | None = Field(None, max_length=30)
     admin_notes: str | None = Field(None, max_length=2000)
     plan_id: uuid.UUID | None = None
+    # 操作原因（可选）：前端 ConfirmWithReason 强制填写，随请求体传回并落入审计日志
+    reason: str | None = Field(None, max_length=500)
+
+
+def _clean_reason(reason: str | None) -> str | None:
+    """归一化操作原因：去首尾空白，空串归 None（审计 detail 不落无意义空值）。"""
+    return reason.strip() or None if reason else None
 
 
 class PaginatedTenants(BaseModel):
@@ -311,6 +318,7 @@ async def update_tenant(
             "name": tenant.name,
             "status": f"{old_status} -> {tenant.status}",
             "plan_id": str(tenant.plan_id) if tenant.plan_id else None,
+            "reason": _clean_reason(update.reason),
         },
         request=request,
     )

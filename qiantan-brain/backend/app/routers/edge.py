@@ -21,11 +21,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.device_auth import DeviceAuth
+from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.security import get_current_merchant
 from app.database import get_db
 from app.models.edge_event import EdgeEvent
 from app.models.merchant import Merchant
-from app.schemas.edge import EdgeIngestResponse
+from app.schemas.edge import EdgeIngestRequest, EdgeIngestResponse
 
 
 logger = logging.getLogger(__name__)
@@ -59,8 +60,9 @@ async def _persist_ingest(
     if body_merchant_id:
         try:
             if uuid.UUID(body_merchant_id) != merchant_id:
-                raise HTTPException(
+                raise BizHTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
+                    biz_code=ErrorCode.PERMISSION_DENIED,
                     detail="merchant_id in body does not match authenticated merchant",
                 )
         except (ValueError, TypeError) as exc:
@@ -72,8 +74,9 @@ async def _persist_ingest(
     event_id = body.get("event_id")
     if not event_id:
         if not allow_generated_event_id:
-            raise HTTPException(
+            raise BizHTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
+                biz_code=ErrorCode.PARAM_MISSING,
                 detail="missing required field: event_id",
             )
         event_id = str(uuid.uuid4())
@@ -165,7 +168,11 @@ async def ingest_edge_record(
     request: Request,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
-    body: dict = Body(...),
+    # X12：body 从裸 dict 收紧为 EdgeIngestRequest —— 垃圾 payload（错误类型/
+    # 未知字段/超长字符串）→ 422，不再 200 落库。注意：本端点鉴权仍是商户
+    # Bearer Token（设备凭证体系在 ApiKey 表且为租户维度，商户 token 链路
+    # 无法直接要求设备密钥；设备级凭证已由 /ingest/device 的 DeviceAuth 覆盖）。
+    body: EdgeIngestRequest = Body(...),
 ):
     """
     商户 Bearer Token 鉴权 — 接收边缘设备记录。
@@ -174,7 +181,7 @@ async def ingest_edge_record(
     """
     return await _persist_ingest(
         db,
-        body,
+        body.model_dump(),
         merchant.id,
         tenant_id=getattr(merchant, "tenant_id", None),
         allow_generated_event_id=True,
@@ -186,7 +193,8 @@ async def ingest_edge_record_device(
     request: Request,
     device: dict = Depends(DeviceAuth.require("edge:ingest")),
     db: AsyncSession = Depends(get_db),
-    body: dict = Body(...),
+    # X12：与 /ingest 同款 schema 校验（设备路径已有凭证校验，这里补 payload 卫生）。
+    body: EdgeIngestRequest = Body(...),
 ):
     """
     设备 API Key 鉴权 — 接收边缘设备记录。
@@ -199,9 +207,9 @@ async def ingest_edge_record_device(
     """
     merchant_id = uuid.UUID(str(device["merchant_id"]))
     tenant_id = uuid.UUID(str(device["tenant_id"]))
-    body = dict(body)
-    body["device_id"] = device["device_id"]
-    return await _persist_ingest(db, body, merchant_id, tenant_id)
+    payload = body.model_dump()
+    payload["device_id"] = device["device_id"]
+    return await _persist_ingest(db, payload, merchant_id, tenant_id)
 
 
 @router.post("/heartbeat")

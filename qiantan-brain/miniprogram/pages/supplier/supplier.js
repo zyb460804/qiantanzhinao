@@ -1,5 +1,6 @@
 /** 供应商管理 — 档案·评分·关联商品·黑名单 */
 var app = getApp();
+var skinBehavior = require('../../utils/skin-behavior');
 
 function money(v) { return Math.round(Number(v || 0) * 100) / 100; }
 
@@ -21,6 +22,8 @@ function scoreLabel(score) {
 }
 
 Page({
+  behaviors: [skinBehavior],
+
   stopMaskTap: function () {},
 
   data: {
@@ -60,11 +63,11 @@ Page({
   },
 
   onLoad: function () {
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
   },
 
   onShow: function () {
-    this.setData({ skinClass: 'skin-' + app.resolveSkin() });
+    this.applySkinClass(app.resolveSkin());
     this.loadSuppliers(false);
   },
 
