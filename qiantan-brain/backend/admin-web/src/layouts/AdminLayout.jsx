@@ -16,6 +16,8 @@ import {
   MenuUnfoldOutlined,
   UserOutlined,
   FundProjectionScreenOutlined,
+  SendOutlined,
+  ShopOutlined,
 } from '@ant-design/icons'
 import { Avatar, Button, ConfigProvider, Dropdown, Layout, Menu, Spin, Switch, Typography, theme } from 'antd'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
@@ -44,6 +46,8 @@ const menuGroups = [
     icon: <DashboardOutlined />,
     children: [
       { key: '/dashboard', label: '数据看板', icon: <DashboardOutlined />, permission: PERMISSIONS.DASHBOARD_READ },
+      { key: '/food-safety', label: '食安农残大屏', icon: <SafetyOutlined />, permission: PERMISSIONS.DASHBOARD_READ },
+      { key: '/market-ops', label: '市场监管', icon: <AuditOutlined />, permission: PERMISSIONS.DASHBOARD_READ },
       { key: '/usage', label: '用量监控', icon: <BarChartOutlined />, permission: PERMISSIONS.USAGE_READ },
     ],
   },
@@ -53,6 +57,7 @@ const menuGroups = [
     icon: <TeamOutlined />,
     children: [
       { key: '/tenants', label: '租户管理', icon: <TeamOutlined />, permission: PERMISSIONS.TENANT_READ },
+      { key: '/stalls', label: '摊位管理', icon: <ShopOutlined />, permission: PERMISSIONS.TENANT_READ },
       { key: '/onboarding', label: '接入向导', icon: <RocketOutlined />, permission: PERMISSIONS.TENANT_CREATE },
     ],
   },
@@ -76,12 +81,8 @@ const menuGroups = [
     label: '运维',
     icon: <FundProjectionScreenOutlined />,
     children: [
-      {
-        key: '/monitoring',
-        label: '运维监控',
-        icon: <FundProjectionScreenOutlined />,
-        permission: PERMISSIONS.DASHBOARD_READ,
-      },
+      { key: '/monitoring', label: '运维监控', icon: <FundProjectionScreenOutlined />, permission: PERMISSIONS.DASHBOARD_READ },
+      { key: '/push-monitor', label: '推送监控', icon: <SendOutlined />, permission: PERMISSIONS.DASHBOARD_READ },
     ],
   },
   {
@@ -247,6 +248,9 @@ export default function AdminLayout() {
           </Header>
           <Content className="admin-content">
             <Outlet />
+            <div className="admin-footer">
+              千摊智脑 · 菜市场数字化操作系统 —— 摊主端小程序 × 市场端运营台
+            </div>
           </Content>
         </Layout>
       </Layout>

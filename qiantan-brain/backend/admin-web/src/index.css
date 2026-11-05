@@ -559,3 +559,59 @@ select {
     align-items: flex-start;
   }
 }
+
+/* ══ 2026-10-24 后台美化：Login 分屏响应式 ══ */
+@media (max-width: 860px) {
+  .login-brand-pane { display: none !important; }
+}
+
+/* 统计卡悬浮渐变增强（Dashboard MetricCard） */
+.metric-card {
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+  overflow: hidden;
+  position: relative;
+}
+.metric-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(160deg, rgba(0, 160, 106, 0.05), transparent 42%);
+  pointer-events: none;
+}
+.metric-card:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 12px 32px rgba(0, 90, 60, 0.12);
+}
+
+/* 全局滚动条细化 */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, 0.18); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, 0.28); }
+::-webkit-scrollbar-track { background: transparent; }
+
+
+/* ══ 2026-10-24 侧边栏品牌区增强 ══ */
+.admin-brand-mark {
+  background: linear-gradient(135deg, #00A06A 0%, #06C77F 100%) !important;
+  box-shadow: 0 4px 12px rgba(0, 160, 106, 0.35);
+}
+.admin-brand { transition: background 0.2s ease; }
+.admin-brand:hover { background: rgba(0, 160, 106, 0.06); }
+.admin-brand-name { letter-spacing: 0.5px; }
+
+/* ══ 2026-10-24 新模块轮：页脚品牌行 + 表格统一 ══ */
+.admin-footer {
+  margin-top: 32px;
+  padding: 20px 0 8px;
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+  text-align: center;
+  font-size: 12px;
+  color: rgba(0, 0, 0, 0.38);
+  letter-spacing: 0.5px;
+}
+[data-theme='dark'] .admin-footer,
+.dark .admin-footer { color: rgba(255, 255, 255, 0.35); border-top-color: rgba(255, 255, 255, 0.08); }
+
+/* antd 表格统一：斑马纹 + 悬浮行高亮 */
+.ant-table-tbody > tr:nth-child(even) > td { background: rgba(0, 160, 106, 0.025); }
+.ant-table-tbody > tr:hover > td { background: rgba(0, 160, 106, 0.06) !important; }

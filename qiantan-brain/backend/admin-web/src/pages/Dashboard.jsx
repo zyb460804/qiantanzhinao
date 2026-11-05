@@ -9,6 +9,7 @@ import {
   ReloadOutlined,
   ShopOutlined,
   TeamOutlined,
+  MessageOutlined,
 } from '@ant-design/icons'
 import {
   Area,
@@ -137,6 +138,14 @@ export default function Dashboard() {
         icon: <AppstoreOutlined />,
         tone: 'purple',
         onClick: () => navigate('/subscriptions'),
+      },
+      {
+        title: 'AI 问数（今日）',
+        value: stats.ai_ask_today ?? 0,
+        hint: `累计 ${stats.ai_ask_total ?? 0} 次 · 军师自由提问`,
+        icon: <MessageOutlined />,
+        tone: 'green',
+        onClick: () => navigate('/ai-ops'),
       },
       {
         title: '存储用量',

@@ -22,6 +22,10 @@ const AuditLog = lazy(() => import('./pages/AuditLog'))
 const Onboarding = lazy(() => import('./pages/Onboarding'))
 const AiOps = lazy(() => import('./pages/AiOps'))
 const Admins = lazy(() => import('./pages/Admins'))
+const FoodSafety = lazy(() => import('./pages/FoodSafety'))
+const Stalls = lazy(() => import('./pages/Stalls'))
+const MarketOps = lazy(() => import('./pages/MarketOps'))
+const PushMonitor = lazy(() => import('./pages/PushMonitor'))
 
 const PageLoader = () => (
   <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', minHeight: 300 }}>
@@ -67,8 +71,12 @@ export default function App() {
       >
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={permitted(PERMISSIONS.DASHBOARD_READ, <Dashboard />)} />
+        <Route path="food-safety" element={permitted(PERMISSIONS.DASHBOARD_READ, <FoodSafety />)} />
         <Route path="monitoring" element={permitted(PERMISSIONS.DASHBOARD_READ, <Monitoring />)} />
+        <Route path="push-monitor" element={permitted(PERMISSIONS.DASHBOARD_READ, <PushMonitor />)} />
         <Route path="tenants" element={permitted(PERMISSIONS.TENANT_READ, <Tenants />)} />
+        <Route path="stalls" element={permitted(PERMISSIONS.TENANT_READ, <Stalls />)} />
+        <Route path="market-ops" element={permitted(PERMISSIONS.DASHBOARD_READ, <MarketOps />)} />
         <Route path="tenants/:id" element={permitted(PERMISSIONS.TENANT_READ, <TenantDetail />)} />
         <Route path="plans" element={permitted(PERMISSIONS.PLAN_READ, <Plans />)} />
         <Route

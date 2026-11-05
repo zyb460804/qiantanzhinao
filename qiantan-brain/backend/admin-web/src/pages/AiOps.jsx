@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { Card, Table, Tag, Select, Space, Row, Col, Statistic, Button } from 'antd'
-import { ReloadOutlined, BulbOutlined, CheckCircleOutlined, ClockCircleOutlined } from '@ant-design/icons'
+import { ReloadOutlined, BulbOutlined, CheckCircleOutlined, ClockCircleOutlined, MessageOutlined } from '@ant-design/icons'
 import EmptyState from '../components/EmptyState'
 import PageHeader from '../components/PageHeader'
 import api from '../api/client'
@@ -99,8 +99,22 @@ export default function AiOps() {
       <PageHeader title="AI 运营中心" subtitle="AI 自动生成的经营建议与自动执行的动作记录" />
 
       <Row gutter={16} style={{ marginBottom: 24 }}>
-        <Col xs={12} sm={8}>
+        <Col xs={12} sm={12} lg={6}>
           <Card style={{ borderRadius: 10 }}>
+            <Statistic
+              title="AI 问数（今日）"
+              value={stats?.ai_ask?.today ?? 0}
+              prefix={<MessageOutlined style={{ color: '#00A06A' }} />}
+              suffix={
+                <span style={{ fontSize: 13, color: '#8c8c8c' }}>
+                  {' '}累计 {stats?.ai_ask?.total ?? 0} · {stats?.ai_ask?.active_tenants ?? 0} 摊位在用
+                </span>
+              }
+            />
+          </Card>
+        </Col>
+        <Col xs={24} sm={12} lg={6}>
+          <Card>
             <Statistic
               title="AI 动作总数"
               value={stats?.total_actions ?? data.total ?? 0}
@@ -108,7 +122,7 @@ export default function AiOps() {
             />
           </Card>
         </Col>
-        <Col xs={12} sm={8}>
+        <Col xs={12} sm={12} lg={6}>
           <Card style={{ borderRadius: 10 }}>
             <Statistic
               title="已自动执行"
@@ -117,7 +131,7 @@ export default function AiOps() {
             />
           </Card>
         </Col>
-        <Col xs={12} sm={8}>
+        <Col xs={12} sm={12} lg={6}>
           <Card style={{ borderRadius: 10 }}>
             <Statistic
               title="执行率"
