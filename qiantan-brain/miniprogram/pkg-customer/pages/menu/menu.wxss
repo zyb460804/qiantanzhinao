@@ -1,0 +1,357 @@
+/* 顾客点单菜单页 — 复用主包设计语言（青菜绿价签 / 白瓷纸面） */
+.cust-page {
+  padding-bottom: 40rpx;
+}
+
+.cust-hero {
+  background: linear-gradient(160deg, var(--green-700), var(--green-900));
+  border-radius: var(--r-lg, 24rpx);
+  padding: 36rpx 32rpx;
+  color: #fff;
+  box-shadow: var(--shadow, 0 8rpx 24rpx rgba(10, 35, 23, 0.18));
+}
+
+.cust-hero-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cust-hero-title {
+  font-size: 40rpx;
+  font-weight: 700;
+  letter-spacing: 2rpx;
+}
+
+.cust-hero-tag {
+  font-size: 22rpx;
+  padding: 6rpx 18rpx;
+  border-radius: 999rpx;
+  background: rgba(255, 255, 255, 0.18);
+  color: #eafff2;
+}
+
+.cust-hero-sub {
+  display: block;
+  margin-top: 14rpx;
+  font-size: 24rpx;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+/* 品类 chips */
+.cust-cats {
+  margin-top: 24rpx;
+  white-space: nowrap;
+}
+
+.cust-cats-row {
+  display: inline-flex;
+  gap: 14rpx;
+  padding-right: 20rpx;
+}
+
+.cust-cat {
+  display: inline-block;
+  padding: 12rpx 28rpx;
+  border-radius: 999rpx;
+  background: var(--paper);
+  color: var(--ink-2);
+  font-size: 26rpx;
+  border: 1rpx solid var(--line);
+}
+
+.cust-cat.active {
+  background: var(--green-700);
+  border-color: var(--green-700);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* 菜单列表 */
+.cust-list {
+  margin-top: 24rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 18rpx;
+}
+
+.cust-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 26rpx 28rpx;
+}
+
+.cust-item-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.cust-item-name {
+  font-size: 30rpx;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.cust-item-price-row {
+  display: flex;
+  align-items: baseline;
+  margin-top: 10rpx;
+}
+
+.cust-item-price {
+  font-size: 34rpx;
+  font-weight: 700;
+  color: var(--tomato);
+}
+
+.cust-item-unit {
+  font-size: 22rpx;
+  color: var(--muted);
+  margin-left: 4rpx;
+}
+
+.cust-item-orig {
+  font-size: 22rpx;
+  color: var(--muted);
+  text-decoration: line-through;
+  margin-left: 14rpx;
+}
+
+.cust-item-promo {
+  font-size: 20rpx;
+  color: #fff;
+  background: var(--tomato);
+  border-radius: 8rpx;
+  padding: 2rpx 10rpx;
+  margin-left: 10rpx;
+}
+
+.cust-item-stock {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 22rpx;
+  color: var(--muted);
+}
+
+.cust-add {
+  width: 64rpx;
+  height: 64rpx;
+  border-radius: 50%;
+  background: var(--green-700);
+  color: #fff;
+  font-size: 38rpx;
+  line-height: 60rpx;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.cust-add:active {
+  transform: scale(0.92);
+}
+
+/* 留言 */
+.cust-note {
+  margin-top: 24rpx;
+  padding: 24rpx 28rpx;
+}
+
+/* 我的选单（购物车） */
+.cust-cart {
+  margin-top: 24rpx;
+  padding: 24rpx 28rpx;
+}
+
+.cust-cart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8rpx;
+}
+
+.cust-cart-title {
+  font-size: 28rpx;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.cust-cart-clear {
+  font-size: 22rpx;
+  color: var(--muted);
+}
+
+.cust-cart-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18rpx 0;
+  border-bottom: 1rpx solid var(--line-soft);
+}
+
+.cust-cart-row:last-child {
+  border-bottom: 0;
+}
+
+.cust-cart-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.cust-cart-name {
+  display: block;
+  font-size: 28rpx;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.cust-cart-sub {
+  display: block;
+  margin-top: 4rpx;
+  font-size: 22rpx;
+  color: var(--muted);
+}
+
+.cust-qty {
+  display: flex;
+  align-items: center;
+  gap: 18rpx;
+  flex-shrink: 0;
+}
+
+.cust-qty-btn {
+  width: 52rpx;
+  height: 52rpx;
+  border-radius: 50%;
+  background: var(--green-50);
+  color: var(--green-700);
+  font-size: 30rpx;
+  line-height: 50rpx;
+  text-align: center;
+  font-weight: 700;
+}
+
+.cust-qty-btn:active {
+  transform: scale(0.9);
+}
+
+.cust-qty-text {
+  min-width: 90rpx;
+  text-align: center;
+  font-size: 28rpx;
+  font-weight: 600;
+  color: var(--ink);
+  font-family: var(--font-num);
+}
+
+.cust-note-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.cust-note-title {
+  font-size: 26rpx;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.cust-note-arrow {
+  font-size: 22rpx;
+  color: var(--muted);
+}
+
+.cust-note-input {
+  margin-top: 18rpx;
+  width: 100%;
+  min-height: 96rpx;
+  background: var(--paper-2);
+  border-radius: 12rpx;
+  padding: 16rpx 20rpx;
+  font-size: 26rpx;
+  color: var(--ink);
+  box-sizing: border-box;
+}
+
+/* 吸底提交栏 */
+.cust-bar {
+  position: fixed;
+  left: 20rpx;
+  right: 20rpx;
+  bottom: calc(20rpx + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  gap: 18rpx;
+  background: var(--paper);
+  border-radius: 24rpx;
+  padding: 18rpx 22rpx;
+  box-shadow: 0 10rpx 30rpx rgba(10, 35, 23, 0.16);
+}
+
+.cust-bar-clear {
+  font-size: 24rpx;
+  color: var(--muted);
+  padding: 10rpx 8rpx;
+}
+
+.cust-bar-sum {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.cust-bar-label {
+  font-size: 22rpx;
+  color: var(--muted);
+}
+
+.cust-bar-amount {
+  font-size: 36rpx;
+  font-weight: 700;
+  color: var(--tomato);
+}
+
+.cust-bar-submit {
+  margin: 0;
+  background: var(--green-700);
+  color: #fff;
+  font-size: 30rpx;
+  font-weight: 600;
+  border-radius: 999rpx;
+  padding: 0 44rpx;
+  height: 84rpx;
+  line-height: 84rpx;
+}
+
+.cust-bar-submit[disabled] {
+  background: var(--green-300);
+  color: #fff;
+}
+
+.cust-bar-placeholder {
+  height: 140rpx;
+}
+
+/* 空态 / 错误态 */
+.cust-empty {
+  margin-top: 120rpx;
+  text-align: center;
+  color: var(--muted);
+  font-size: 26rpx;
+}
+
+.cust-empty-err {
+  display: block;
+  padding: 0 60rpx;
+  line-height: 1.6;
+}
+
+.cust-retry {
+  margin: 28rpx auto 0;
+  width: 220rpx;
+  text-align: center;
+  padding: 16rpx 0;
+  background: var(--green-700);
+  color: #fff;
+  border-radius: 999rpx;
+  font-size: 26rpx;
+}

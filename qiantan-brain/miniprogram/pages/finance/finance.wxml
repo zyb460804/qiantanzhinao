@@ -1,18 +1,24 @@
 <!-- 财务管理 -->
 <wxs src="/utils/format.wxs" module="fmt" />
-<view class="page-shell fin-page {{skin}}">
+<view class="page-shell fin-page {{skin}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <view class="page-hero fin-hero">
-    <text class="eyebrow">{{skinLabel}} · 财务</text><text class="hero-title">财务管理</text>
+    <view class="row-between">
+      <text class="eyebrow">{{skinLabel}} · 财务</text>
+      <view class="snippet-btn" bindtap="copyFinanceSnippet">
+        <text>📋 复制今日对账小纸条</text>
+      </view>
+    </view>
+    <text class="hero-title">财务管理</text>
     <text class="hero-desc">费用、利润、票据与支付对账集中管理，让每笔钱都有去向。</text>
     <view class="fin-hero-metrics">
+      <view class="fin-hero-primary"><text class="fin-hero-num">{{reportLoaded && monthlyReport ? '¥' + fmt.fixed(monthlyReport.net_profit, 0) : '—'}}</text><text class="fin-hero-label">本月净利</text></view>
       <view><text class="fin-hero-num">{{expensesLoaded ? expenses.length : '—'}}</text><text class="fin-hero-label">费用记录</text></view>
       <view><text class="fin-hero-num">{{invoicesLoaded ? invoices.length : '—'}}</text><text class="fin-hero-label">归档发票</text></view>
-      <view><text class="fin-hero-num">{{reportLoaded && monthlyReport ? '¥' + fmt.fixed(monthlyReport.net_profit, 0) : '—'}}</text><text class="fin-hero-label">本月净利</text></view>
     </view>
   </view>
-  <view class="tab-row fin-tabs">
+  <scroll-view scroll-x class="fin-tabs" enable-flex="{{true}}">
     <view wx:for="{{finTabs}}" wx:key="k" class="tab-chip {{tab===item.k?'active':''}}" data-tab="{{item.k}}" bindtap="switchTab">{{item.l}}</view>
-  </view>
+  </scroll-view>
 
   <!-- 数据导出：费用/发票/对账在本页直接导出 -->
   <block wx:if="{{tab==='export'}}">
@@ -29,29 +35,157 @@
     </view>
   </block>
 
-  <!-- 费用 -->
-  <block wx:if="{{tab==='expenses'}}">
-    <view class="section-head"><text class="section-title">经营费用</text><text class="link" bindtap="openExpForm">+ 记录</text></view>
-    <view class="filter-chips">
-      <text class="chip {{expFilterPeriod==='current'?'active':''}}" data-period="current" bindtap="changeExpPeriod">本月</text>
-      <text class="chip {{expFilterPeriod==='last'?'active':''}}" data-period="last" bindtap="changeExpPeriod">上月</text>
-      <text class="chip {{expFilterPeriod==='3months'?'active':''}}" data-period="3months" bindtap="changeExpPeriod">近3月</text>
-      <text class="chip-div">|</text>
-      <text class="chip {{expFilterCategory==='all'?'active':''}}" data-cat="all" bindtap="changeExpCat">全部</text>
-      <text class="chip {{expFilterCategory==='rent'?'active':''}}" data-cat="rent" bindtap="changeExpCat">租金</text>
-      <text class="chip {{expFilterCategory==='utility'?'active':''}}" data-cat="utility" bindtap="changeExpCat">水电</text>
-      <text class="chip {{expFilterCategory==='labor'?'active':''}}" data-cat="labor" bindtap="changeExpCat">人工</text>
-      <text class="chip {{expFilterCategory==='fee'?'active':''}}" data-cat="fee" bindtap="changeExpCat">手续费</text>
-      <text class="chip {{expFilterCategory==='other'?'active':''}}" data-cat="other" bindtap="changeExpCat">其他</text>
+  <!-- ═══ 现金钱箱点钞与日结交割盘点 ═══ -->
+  <block wx:if="{{tab==='cashdrawer'}}">
+    <view class="section-head">
+      <view class="section-copy">
+        <text class="section-title">钱箱点钞盘点</text>
+        <text class="section-caption">晚市现金清点 · 实存 vs 应存对账</text>
+      </view>
+      <text class="tag {{systemCashExpectedLoaded ? (cashDiscrepancy == 0 ? 'tag-green' : 'tag-corn') : ''}}">{{systemCashExpectedLoaded ? (cashDiscrepancy == 0 ? '账实相符' : (cashDiscrepancy > 0 ? '盘盈 +¥' + cashDiscrepancy : '盘亏 ¥' + cashDiscrepancy)) : '应收未获取'}}</text>
     </view>
-    <view wx:if="{{loading}}" class="empty-state"><text>费用加载中…</text></view>
+
+    <!-- 盘点结果大卡 -->
+    <view class="drawer-kpi-card">
+      <view class="dk-top">
+        <text class="dk-label">钱箱实物现金总额</text>
+        <text class="dk-total">¥{{totalActualCash}}</text>
+      </view>
+      <view class="dk-metrics-grid">
+        <view class="dk-cell" bindtap="editFloatCash">
+          <text class="dk-lbl">留存备用找零金（点按修改）</text>
+          <text class="dk-val">¥{{floatCash}}</text>
+        </view>
+        <view class="dk-cell">
+          <text class="dk-lbl">今日系统现金应收</text>
+          <text class="dk-val">{{systemCashExpectedLoaded ? '¥' + systemCashExpected : '获取中/未获取'}}</text>
+        </view>
+        <view class="dk-cell">
+          <text class="dk-lbl">实存与应存差额</text>
+          <text wx:if="{{systemCashExpectedLoaded}}" class="dk-val {{cashDiscrepancy == 0 ? 'text-green' : 'text-amber'}}">{{cashDiscrepancy >= 0 ? '+' : ''}}¥{{cashDiscrepancy}}</text>
+          <text wx:else class="dk-val">—</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 8 面额快速计数九宫格 -->
+    <view class="denom-grid">
+      <view wx:for="{{cashDenominations}}" wx:key="key" class="denom-cell">
+        <view class="denom-header">
+          <text class="denom-label">{{item.label}}</text>
+          <text class="denom-type">{{item.type === 'note' ? '纸币' : '硬币'}}</text>
+        </view>
+        <view class="denom-stepper">
+          <button class="step-btn" data-key="{{item.key}}" data-step="-1" bindtap="onDenomStep">-</button>
+          <text class="step-count font-mono">{{item.count}}</text>
+          <button class="step-btn" data-key="{{item.key}}" data-step="1" bindtap="onDenomStep">+</button>
+        </view>
+        <text class="denom-subtotal">小计 ¥{{item.value * item.count}}</text>
+      </view>
+    </view>
+
+    <!-- 操作工具条 -->
+    <view class="drawer-toolbar">
+      <button class="btn-tool-secondary" bindtap="onResetCashCounts">清零重数</button>
+      <button class="btn-tool-secondary" bindtap="onFillDemoCashCounts">填入示范盘点</button>
+      <button class="btn-tool-primary" bindtap="openCashAuditModal">结案生成现金交割单</button>
+    </view>
+  </block>
+
+  <!-- 费用（升级：时间选择器预设、自定义区间、过滤无用杂音、倒序时间轴线索） -->
+  <block wx:if="{{tab==='expenses'}}">
+    <view class="section-head">
+      <view class="section-copy">
+        <text class="section-title">经营费用流水</text>
+        <text class="section-caption">倒序时间线索 · 智能杂音过滤</text>
+      </view>
+      <text class="link" bindtap="openExpForm">+ 记一笔</text>
+    </view>
+
+    <!-- 顶层时间选择器与快捷预设 -->
+    <view class="time-presets-bar">
+      <view class="tpb-row">
+        <text class="preset-pill {{expFilterPeriod==='today'?'active':''}}" data-period="today" bindtap="changeExpPeriod">今日</text>
+        <text class="preset-pill {{expFilterPeriod==='yesterday'?'active':''}}" data-period="yesterday" bindtap="changeExpPeriod">昨日</text>
+        <text class="preset-pill {{expFilterPeriod==='week'?'active':''}}" data-period="week" bindtap="changeExpPeriod">近7天</text>
+        <text class="preset-pill {{expFilterPeriod==='current'?'active':''}}" data-period="current" bindtap="changeExpPeriod">本月</text>
+        <text class="preset-pill {{expFilterPeriod==='last'?'active':''}}" data-period="last" bindtap="changeExpPeriod">上月</text>
+        <text class="preset-pill {{expFilterPeriod==='custom'?'active':''}}" data-period="custom" bindtap="changeExpPeriod">自定义 ▾</text>
+      </view>
+      <!-- 自定义时间区间选择器胶囊 -->
+      <view class="custom-range-capsule" wx:if="{{expFilterPeriod==='custom'}}">
+        <picker mode="date" value="{{expCustomStart}}" bindchange="changeExpCustomStart">
+          <view class="range-date-chip">{{expCustomStart}} ▾</view>
+        </picker>
+        <text class="range-to">至</text>
+        <picker mode="date" value="{{expCustomEnd}}" bindchange="changeExpCustomEnd">
+          <view class="range-date-chip">{{expCustomEnd}} ▾</view>
+        </picker>
+      </view>
+    </view>
+
+    <!-- 过滤无用信息与分类栏 -->
+    <view class="noise-filter-bar">
+      <scroll-view scroll-x class="cat-filter-scroll">
+        <view class="cat-filter-row">
+          <text class="chip {{expFilterCategory==='all'?'active':''}}" data-cat="all" bindtap="changeExpCat">全部</text>
+          <text class="chip {{expFilterCategory==='rent'?'active':''}}" data-cat="rent" bindtap="changeExpCat">🏠 租金</text>
+          <text class="chip {{expFilterCategory==='utility'?'active':''}}" data-cat="utility" bindtap="changeExpCat">⚡ 水电</text>
+          <text class="chip {{expFilterCategory==='labor'?'active':''}}" data-cat="labor" bindtap="changeExpCat">👷 人工</text>
+          <text class="chip {{expFilterCategory==='fee'?'active':''}}" data-cat="fee" bindtap="changeExpCat">💳 手续费</text>
+          <text class="chip {{expFilterCategory==='other'?'active':''}}" data-cat="other" bindtap="changeExpCat">📦 其他</text>
+        </view>
+      </scroll-view>
+      <view class="noise-toggles-row">
+        <view class="noise-chip {{hideZeroNoise ? 'active' : ''}}" bindtap="toggleHideZeroNoise">
+          <text class="nc-icon">{{hideZeroNoise ? '✓' : '○'}}</text>
+          <text>过滤0元杂音</text>
+        </view>
+        <view class="noise-chip {{onlyLargeAmount ? 'active' : ''}}" bindtap="toggleOnlyLargeAmount">
+          <text class="nc-icon">{{onlyLargeAmount ? '✓' : '○'}}</text>
+          <text>大额(≥¥100)</text>
+        </view>
+      </view>
+    </view>
+
+    <!-- 汇总指标与过滤反馈条 -->
+    <view class="fin-summary-bar">
+      <view class="fsb-left">
+        <text class="fsb-count">共 {{expenses.length}} 笔流水</text>
+        <text class="fsb-divider">·</text>
+        <text class="fsb-total">支出合计 ¥{{filteredExpensesTotalText}}</text>
+      </view>
+      <view class="fsb-badge" wx:if="{{noiseCount > 0}}">
+        <text>已过滤 {{noiseCount}} 笔杂音</text>
+      </view>
+    </view>
+
+    <!-- 倒序线索时间轴流水视图 -->
+    <view wx:if="{{loading}}" class="empty-state"><text>费用流水加载中…</text></view>
     <view wx:elif="{{loadError}}" class="empty-state"><text>费用加载失败</text><button class="btn-primary" bindtap="loadExpenses">重新加载</button></view>
-    <view wx:elif="{{!expenses.length}}" class="empty-state"><text>暂无费用记录</text></view>
-    <view wx:else class="cat-list">
-      <view wx:for="{{expenses}}" wx:key="id" class="cat-item">
-        <view class="cat-main"><text class="cat-name">{{item.category==='rent'?'租金':item.category==='utility'?'水电':item.category==='labor'?'人工':item.category==='fee'?'手续费':'其他'}}</text><text class="cat-meta">{{item.description||''}} · {{item.expense_date}}</text></view>
-        <text class="cat-amount">¥{{fmt.fixed(item.amount,2)}}</text>
-        <text class="act-btn del" data-id="{{item.id}}" bindtap="deleteExpense">删</text>
+    <view wx:elif="{{!expenses.length}}" class="empty-state">
+      <text class="empty-title">当前筛选下暂无费用流水</text>
+      <text class="empty-desc" wx:if="{{noiseCount > 0}}">已为您过滤掉 {{noiseCount}} 笔0元或不合规杂音记录</text>
+      <button class="btn-secondary btn-sm" bindtap="resetExpFilters" style="margin-top:16rpx;">重置筛选条件</button>
+    </view>
+    <view wx:else class="fin-timeline">
+      <view wx:for="{{expenses}}" wx:key="id" class="ftl-item">
+        <view class="ftl-stem"></view>
+        <view class="ftl-node"><text class="ftl-glyph">{{item.categoryGlyph}}</text></view>
+        <view class="ftl-card">
+          <view class="ftl-card-top">
+            <view class="ftl-meta-line">
+              <text class="ftl-cat-tag">{{item.categoryLabel}}</text>
+              <text class="ftl-time-clue clue-{{item.timeClueTone}}">{{item.timeClue}}</text>
+              <text class="ftl-date">{{item.expense_date}}</text>
+            </view>
+            <text class="ftl-amount">-¥{{item.amountText}}</text>
+          </view>
+          <view class="ftl-card-bot">
+            <text class="ftl-desc">{{item.description || '无备注支出'}}</text>
+            <text class="act-btn del" data-id="{{item.id}}" bindtap="deleteExpense">删除</text>
+          </view>
+        </view>
       </view>
     </view>
   </block>
@@ -163,7 +297,7 @@
         <text class="share-total-label">今日合计 · {{sharesCount}}笔</text>
         <text class="share-total-num">¥{{fmt.fixed(sharesTotal,2)}}</text>
       </view>
-      <view class="share-total-note" wx:if="{{hasPercentShare}}">* 比例分账按其数值计入合计，与日结单口径一致</view>
+      <view class="share-total-note" wx:if="{{hasPercentShare}}">* 比例分账已按「当日流水 × 比例」折算金额计入合计（如流水 ¥500 × 10% = ¥50）</view>
     </view>
   </block>
 
@@ -171,7 +305,10 @@
   <view wx:if="{{showExpForm}}" class="picker-mask" bindtap="closeExpForm">
     <view class="picker-sheet" catchtap="stopMaskTap"><text class="picker-title">记录费用</text>
       <view class="type-row"><view wx:for="{{[{k:'rent',l:'租金'},{k:'utility',l:'水电'},{k:'labor',l:'人工'},{k:'fee',l:'手续费'},{k:'other',l:'其他'}]}}" wx:key="k" class="type-chip {{expForm.category===item.k?'active':''}}" data-field="category" data-val="{{item.k}}" bindtap="onExpField">{{item.l}}</view></view>
-      <input class="form-input" type="digit" placeholder="金额" value="{{expForm.amount}}" data-field="amount" bindinput="onExpField"/>
+      <view class="calc-input-wrap">
+        <input class="form-input" placeholder="金额（支持算式如 45+12.5）" value="{{expForm.amount}}" data-field="amount" bindinput="onExpField"/>
+        <text class="calc-formula-hint" wx:if="{{evaluatedAmountText}}">{{evaluatedAmountText}}</text>
+      </view>
       <input class="form-input" placeholder="描述" value="{{expForm.description}}" data-field="description" bindinput="onExpField"/>
       <text class="form-label">支付方式</text>
       <view class="type-row payment-row">
@@ -215,5 +352,37 @@
       <input class="form-input" placeholder="备注（可选）" value="{{shareForm.note}}" data-field="note" bindinput="onShareField"/>
       <view class="picker-actions"><button class="btn-secondary" disabled="{{shareSubmitting}}" bindtap="closeShareForm">取消</button><button class="btn-primary" loading="{{shareSubmitting}}" disabled="{{shareSubmitting}}" bindtap="saveShare">{{shareSubmitting?'保存中':'保存'}}</button></view>
     </view>
+  </view>
+
+  <!-- ═══ 晚市钱箱现金盘点审计交割单弹窗 ═══ -->
+  <view class="mask" wx:if="{{showCashAuditModal}}" catchtap="closeCashAuditModal">
+    <view class="cash-dialog" catchtap="stopMaskTap">
+      <view class="cash-dlg-head">
+        <text class="cash-dlg-icon">🧾</text>
+        <view class="cash-dlg-titles">
+          <text class="cash-dlg-title">晚市钱箱现金盘点审计交割单</text>
+          <text class="cash-dlg-sub">实物现钞盘盈盘亏核算凭证</text>
+        </view>
+      </view>
+      <view class="cash-dlg-body">
+        <text class="cash-voucher-text">{{cashAuditVoucherText}}</text>
+      </view>
+      <view class="cash-dlg-footer">
+        <button class="cash-btn-copy" bindtap="copyCashAuditText">复制交割单发微信合伙人</button>
+        <button class="cash-btn-close" bindtap="closeCashAuditModal">关闭</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 升级小功能：3 秒 Undo 撤销后悔药浮窗 -->
+  <view class="undo-floating-bubble" wx:if="{{undoState.visible}}" catchtap="executeUndo">
+    <text class="ufb-icon">↩</text>
+    <text class="ufb-text">已移除“{{undoState.title}}” · <text class="ufb-action">点此撤销 ({{undoState.countdown}}s)</text></text>
+  </view>
+
+  <!-- 升级小功能：长列表平滑缓动悬浮回顶球 -->
+  <view class="floating-back-top" wx:if="{{showBackToTop}}" bindtap="scrollToTop">
+    <text class="fbt-icon">↑</text>
+    <text class="fbt-text">回顶</text>
   </view>
 </view>

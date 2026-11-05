@@ -1,0 +1,11 @@
+{
+  "navigationBarTitleText": "熟客雷达",
+  "usingComponents": {
+    "icon": "/components/icon/icon"
+  },
+  "navigationBarBackgroundColor": "#FFFFFF",
+  "navigationBarTextStyle": "black",
+  "enablePullDownRefresh": true,
+  "backgroundColor": "#f4f1e8",
+  "backgroundTextStyle": "light"
+}

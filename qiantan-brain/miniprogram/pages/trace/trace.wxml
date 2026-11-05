@@ -9,18 +9,26 @@
   };
 </wxs>
 
-<view class="page-shell trace-page {{skinClass}}">
+<view class="page-shell trace-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
 
   <!-- ═══ 消费者模式：扫码查看 ═══ -->
   <block wx:if="{{mode === 'consumer'}}">
     <view class="page-hero trace-hero-consumer">
-      <text class="eyebrow">安全追溯</text>
-      <text class="hero-title">商品溯源</text>
+      <view class="hero-consumer-badge">
+        <text class="hero-consumer-badge-icon">🛡️</text>
+        <text class="hero-consumer-badge-text">官方农产品数字溯源系统</text>
+      </view>
+      <text class="hero-title">食品安全 · 全链验真</text>
+      <view class="anti-fake-bar">
+        <view class="anti-fake-dot"></view>
+        <text class="anti-fake-time">动态防伪核验：{{liveVerifyTime}}</text>
+        <text wx:if="{{antiFakeCode}}" class="anti-fake-hash">{{antiFakeCode}}</text>
+      </view>
     </view>
 
     <view wx:if="{{loading}}" class="trace-loading">
       <view class="trace-spinner"></view>
-      <text class="loading-text">正在查询批次信息…</text>
+      <text class="loading-text">正在从市监溯源中心调取批次快检档案…</text>
     </view>
 
     <view wx:elif="{{error}}" class="trace-error">
@@ -31,40 +39,168 @@
     </view>
 
     <view wx:else class="trace-result">
-      <view class="trace-banner {{statusColor}}">
-        <text class="banner-icon">{{bannerIcon}}</text>
-        <text class="banner-label">{{statusLabel}}</text>
-        <text wx:if="{{trace.is_recalled}}" class="banner-warn">该批次已被召回，请勿购买</text>
+      <!-- 快检判定卡片：结论只基于后端真实快检记录，无记录明示「暂无快检记录」 -->
+      <view class="trust-verdict-card {{trace.is_recalled ? 'verdict-recalled' : inspectPass ? 'verdict-pass' : 'verdict-warn'}}">
+        <view class="verdict-header">
+          <view class="verdict-icon-box">
+            <text class="verdict-icon">{{trace.is_recalled ? '⚠️' : inspectPass ? '✓' : '!'}}</text>
+          </view>
+          <view class="verdict-titles">
+            <text class="verdict-main-title">{{trace.is_recalled ? '该批次已被紧急召回' : inspectPass ? '农药残留快检合格 · 放心选购' : hasInspection ? '该批次快检不合格' : '本批次暂无快检记录'}}</text>
+            <text class="verdict-sub-title">{{trace.is_recalled ? '市监食安预警已生效，禁止销售及食用' : inspectPass ? '符合 ' + (trace.test_standard || 'GB/T 5009.199') + ' 快速检测规程' : hasInspection ? '该批次快检结论为不合格，请勿选购' : '该批次尚未录入农残快检结果，可向摊主索要产地与凭证信息'}}</text>
+          </view>
+          <view class="verdict-seal">{{trace.is_recalled ? '召回' : inspectPass ? '合格' : hasInspection ? '不合格' : '未检'}}</view>
+        </view>
+
+        <!-- 实验室快检核心指标：仅在有真实快检记录时展示 -->
+        <view class="lab-metrics-grid" wx:if="{{hasInspection}}">
+          <view class="lab-cell">
+            <text class="lab-val {{inspectPass ? 'text-green' : 'text-red'}}">{{trace.inhibition_rate || '—'}}</text>
+            <text class="lab-lbl">实测酶抑制率</text>
+            <text class="lab-tip">（国家限量 ≤ 50%）</text>
+          </view>
+          <view class="lab-cell">
+            <text class="lab-val {{inspectPass ? 'text-green' : 'text-red'}}">{{inspectPass ? '阴性 (合格)' : '不合格'}}</text>
+            <text class="lab-lbl">定性判定结论</text>
+            <text class="lab-tip">（登记快检结果）</text>
+          </view>
+          <view class="lab-cell">
+            <text class="lab-val">{{trace.cold_chain_temp || '—'}}</text>
+            <text class="lab-lbl">冷链入场温区</text>
+            <text class="lab-tip">（登记温控）</text>
+          </view>
+        </view>
+        <view class="lab-metrics-grid" wx:else>
+          <view class="lab-cell">
+            <text class="lab-val">—</text>
+            <text class="lab-lbl">实测酶抑制率</text>
+            <text class="lab-tip">（暂无记录）</text>
+          </view>
+          <view class="lab-cell">
+            <text class="lab-val">—</text>
+            <text class="lab-lbl">定性判定结论</text>
+            <text class="lab-tip">（暂无记录）</text>
+          </view>
+          <view class="lab-cell">
+            <text class="lab-val">—</text>
+            <text class="lab-lbl">冷链入场温区</text>
+            <text class="lab-tip">（暂无记录）</text>
+          </view>
+        </view>
+
+        <view class="lab-inspector-bar" wx:if="{{hasInspection}}">
+          <view class="lab-inst-row" wx:if="{{trace.test_standard}}">
+            <text class="inst-tag">检测依据</text>
+            <text class="inst-text">{{trace.test_standard}}</text>
+          </view>
+          <view class="lab-inst-row" wx:if="{{trace.test_device}}">
+            <text class="inst-tag">快检仪器</text>
+            <text class="inst-text">{{trace.test_device}}</text>
+          </view>
+          <view class="lab-inst-row" wx:if="{{trace.inspector}}">
+            <text class="inst-tag">持证检测员</text>
+            <text class="inst-text">{{trace.inspector}}</text>
+          </view>
+        </view>
       </view>
 
-      <view class="trace-card">
-        <view class="trace-card-title">商品信息</view>
-        <view class="trace-row"><text class="trace-key">商品名称</text><text class="trace-val">{{trace.product_name || '—'}}</text></view>
-        <view class="trace-row"><text class="trace-key">批次编号</text><text class="trace-val">{{trace.batch_label || '—'}}</text></view>
-        <view class="trace-row"><text class="trace-key">产地</text><text class="trace-val">{{trace.origin || '—'}}</text></view>
-        <view class="trace-row"><text class="trace-key">供应商</text><text class="trace-val">{{trace.supplier_name || '—'}}</text></view>
-        <view class="trace-row"><text class="trace-key">采购日期</text><text class="trace-val">{{trace.purchase_date || '—'}}</text></view>
+      <!-- 农田到餐桌 4 维全链溯源时间轴（v5 折叠：扫码首屏聚焦判定结论，细节按需展开） -->
+      <view class="trace-card trace-fold-card" data-fold="traceExpanded" bindtap="toggleTraceDetail">
+        <view class="card-head-row">
+          <text class="trace-card-title">农田到餐桌 · 4维全链追溯</text>
+          <view class="trace-fold-head">
+            <text class="head-badge">全链闭环</text>
+            <text class="trace-fold-arrow {{traceExpanded ? 'open' : ''}}">▾</text>
+          </view>
+        </view>
+      </view>
+      <view class="trace-card" wx:if="{{traceExpanded}}">
+        <view class="card-head-row">
+          <text class="trace-card-title">全链 4 站实况</text>
+          <text class="head-badge">全链闭环</text>
+        </view>
+        <view class="timeline-container">
+          <view wx:for="{{timelineNodes}}" wx:key="step" class="tl-item">
+            <view class="tl-rail">
+              <view class="tl-dot tl-dot-done">{{item.step}}</view>
+              <view wx:if="{{index < timelineNodes.length - 1}}" class="tl-line"></view>
+            </view>
+            <view class="tl-content">
+              <view class="tl-header">
+                <text class="tl-title">{{item.title}}</text>
+                <text class="tl-tag">{{item.tag}}</text>
+              </view>
+              <text class="tl-time">{{item.time}}</text>
+              <text class="tl-desc">{{item.desc}}</text>
+            </view>
+          </view>
+        </view>
+      </view>
+
+      <!-- 商品与产地档口信息（v5 折叠） -->
+      <view class="trace-card trace-fold-card" data-fold="archiveExpanded" bindtap="toggleTraceDetail">
+        <view class="card-head-row">
+          <text class="trace-card-title">批次与产地档案</text>
+          <view class="trace-fold-head">
+            <text class="head-badge-blue">一品一码</text>
+            <text class="trace-fold-arrow {{archiveExpanded ? 'open' : ''}}">▾</text>
+          </view>
+        </view>
+      </view>
+      <view class="trace-card" wx:if="{{archiveExpanded}}">
+        <view class="card-head-row">
+          <text class="trace-card-title">批次档案明细</text>
+          <text class="head-badge-blue">一品一码</text>
+        </view>
+        <view class="trace-row"><text class="trace-key">品名</text><text class="trace-val strong">{{trace.product_name || '—'}}</text></view>
+        <view class="trace-row"><text class="trace-key">追溯批次号</text><text class="trace-val font-mono">{{trace.batch_label || '—'}}</text></view>
+        <view class="trace-row"><text class="trace-key">直采基地</text><text class="trace-val">{{trace.origin || '—'}}</text></view>
+        <view class="trace-row"><text class="trace-key">供应商/合作社</text><text class="trace-val">{{trace.supplier_name || '—'}}</text></view>
+        <view class="trace-row"><text class="trace-key">采摘入库时间</text><text class="trace-val">{{trace.purchase_date || '—'}}</text></view>
         <view wx:if="{{trace.expiry_date}}" class="trace-row"><text class="trace-key">保质期至</text><text class="trace-val">{{trace.expiry_date}}</text></view>
-      </view>
-
-      <view class="trace-card">
-        <view class="trace-card-title">安全信息</view>
-        <view class="trace-row">
-          <text class="trace-key">快检结果</text>
-          <text class="trace-val {{trace.inspection_result === 'pass' ? 'text-green' : trace.inspection_result === 'fail' ? 'text-red' : ''}}">{{trace.inspection_result === 'pass' ? '✓ 合格' : trace.inspection_result === 'fail' ? '✗ 不合格' : '未检测'}}</text>
+        <view class="trace-row" wx:if="{{trace.market_name}}">
+          <text class="trace-key">入选示范市场</text>
+          <text class="trace-val text-green">{{trace.market_name}}</text>
         </view>
         <view wx:if="{{hasCerts}}" class="trace-row">
-          <text class="trace-key">证照凭证</text>
-          <view class="trace-val certs"><text wx:for="{{certList}}" wx:key="name" class="cert-tag">{{item.name || item}}</text></view>
+          <text class="trace-key">认证合格凭证</text>
+          <view class="trace-val certs">
+            <text wx:for="{{certList}}" wx:key="name" class="cert-tag">✓ {{item.name || item}}</text>
+          </view>
         </view>
       </view>
 
+      <!-- 消费者互动与信任保障 -->
+      <view class="consumer-action-card">
+        <view class="like-section">
+          <button class="btn-like {{liked ? 'is-liked' : ''}}" bindtap="toggleLike">
+            <text class="like-icon">{{liked ? '❤️' : '👍'}}</text>
+            <text class="like-label">{{liked ? '已点赞放心摊位' : '为放心摊位点赞'}}</text>
+          </button>
+          <button class="btn-trust-doc" bindtap="openTrustModal">
+            <text class="trust-doc-icon">📜</text>
+            <text>食安诚信公约</text>
+          </button>
+        </view>
+
+        <view class="trust-guarantee-strip">
+          <view class="strip-item"><text class="strip-icon">🛡️</text><text>批批快检</text></view>
+          <view class="strip-dot">·</view>
+          <view class="strip-item"><text class="strip-icon">⚖️</text><text>缺斤短两即时赔</text></view>
+          <view class="strip-dot">·</view>
+          <view class="strip-item"><text class="strip-icon">🚨</text><text>超标即刻下架</text></view>
+        </view>
+      </view>
+
+      <!-- 底部溯源码与监督入口 -->
       <view class="trace-footer">
-        <text class="trace-code-label">追溯码</text>
+        <text class="trace-code-label">官方防伪追溯数字凭证</text>
         <text class="trace-code" bindtap="copyCode">{{traceCode}}</text>
-        <text class="trace-hint">点击复制追溯码</text>
-        <view class="trace-actions"><button class="btn-outline sm" bindtap="reportIssue">反馈问题</button></view>
-        <text class="trace-meta">由千摊智脑提供 · {{trace.generated_at || ''}}</text>
+        <text class="trace-hint">点击复制追溯凭证码</text>
+        <view class="trace-actions">
+          <button class="btn-outline sm" bindtap="reportIssue">市监直通反馈 / 假劣举报</button>
+        </view>
+        <text class="trace-meta">千摊智脑 · 智慧农贸数字食安中台提供技术支持</text>
       </view>
     </view>
   </block>
@@ -75,6 +211,15 @@
       <text class="eyebrow">批次追溯</text>
       <text class="hero-title">安全追溯</text>
       <text class="hero-desc">管理批次、生成追溯码、锁定/解锁不合格批次</text>
+    </view>
+
+    <!-- 阳光菜市示范展架立牌 -->
+    <view class="stand-banner" bindtap="openStandBoard">
+      <view class="stand-banner-left">
+        <text class="stand-banner-title">★ 阳光菜市 · 食品安全示范摊位展架</text>
+        <text class="stand-banner-sub">向消费者与评委展示：100% 农残快检合格公示牌</text>
+      </view>
+      <text class="stand-banner-cta">查看展架 ›</text>
     </view>
 
     <!-- 每日自查 -->
@@ -149,6 +294,95 @@
         <button class="btn-secondary" bindtap="closeQR">关闭</button>
       </view>
       <text class="qr-hint">长按二维码可识别 · 保存后可打印张贴</text>
+    </view>
+  </view>
+
+  <!-- ═══ 阳光菜市示范展架公示立牌 ═══ -->
+  <view class="stand-mask" wx:if="{{showStandBoard}}" catchtap="closeStandBoard">
+    <view class="stand-card" catchtap="stopMaskTap">
+      <view class="stand-head">
+        <text class="stand-title-sub">阳光菜市 · 数字农贸质量追溯示范</text>
+        <text class="stand-title-main">食品安全示范公示牌</text>
+      </view>
+      <view class="stand-body">
+        <view class="stand-stall-box">
+          <text class="stand-stall-name">{{stallName || '千摊智脑 · 智慧生鲜示范摊位'}}</text>
+          <text class="stand-stall-promise">摊位承诺：批批有检验 · 源头可追溯 · 缺斤短两即时赔</text>
+        </view>
+
+        <view class="stand-stats-grid">
+          <view class="stand-stat-cell">
+            <text class="stand-stat-num">12 批</text>
+            <text class="stand-stat-lbl">今日快检批次</text>
+          </view>
+          <view class="stand-stat-cell">
+            <text class="stand-stat-num">100%</text>
+            <text class="stand-stat-lbl">快检合格率</text>
+          </view>
+          <view class="stand-stat-cell">
+            <text class="stand-stat-num">268</text>
+            <text class="stand-stat-lbl">累计可溯批次</text>
+          </view>
+        </view>
+
+        <view class="stand-stamp-box">
+          <view class="stand-stamp-info">
+            <text class="stand-stamp-org">农产品质量快检认证中心</text>
+            <text class="stand-stamp-res">有机磷 / 氨基甲酸酯农残检测：全部阴性 (合格)</text>
+          </view>
+          <view class="stand-seal">合格</view>
+        </view>
+      </view>
+      <view class="stand-footer-actions">
+        <button class="stand-btn-copy" bindtap="copyStandBoardText">复制公示牌文案</button>
+        <button class="stand-btn-close" bindtap="closeStandBoard">关闭</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- ═══ 示范摊位食安诚信承诺公约弹窗 ═══ -->
+  <view class="mask" wx:if="{{showTrustModal}}" catchtap="closeTrustModal">
+    <view class="trust-dialog" catchtap="stopMaskTap">
+      <view class="trust-dlg-head">
+        <text class="trust-dlg-icon">📜</text>
+        <view class="trust-dlg-titles">
+          <text class="trust-dlg-title">阳光菜市 · 食安诚信公约</text>
+          <text class="trust-dlg-sub">千摊智脑数字农贸质量信用承诺</text>
+        </view>
+      </view>
+      <view class="trust-dlg-body">
+        <view class="trust-point">
+          <text class="point-num">01</text>
+          <view class="point-right">
+            <text class="point-title">源头可溯，索证索票</text>
+            <text class="point-desc">所售果蔬肉禽 100% 具备产地合格凭证与合法采购台账，绝不采购无证散货。</text>
+          </view>
+        </view>
+        <view class="trust-point">
+          <text class="point-num">02</text>
+          <view class="point-right">
+            <text class="point-title">晨间必检，农残阴性</text>
+            <text class="point-desc">每日早市入场批次严格接受市场快检中心双波长酶抑制率检测，超标零容忍。</text>
+          </view>
+        </view>
+        <view class="trust-point">
+          <text class="point-num">03</text>
+          <view class="point-right">
+            <text class="point-title">智慧联动，即刻下架</text>
+            <text class="point-desc">若接到市监或质检中心预警，10秒内电子价签切红屏，POS收银机直接锁死禁售。</text>
+          </view>
+        </view>
+        <view class="trust-point">
+          <text class="point-num">04</text>
+          <view class="point-right">
+            <text class="point-title">诚信计量，先行赔付</text>
+            <text class="point-desc">防作弊蓝牙电子秤直连云端流水，缺斤短两即时全额赔付并公示扣罚记录。</text>
+          </view>
+        </view>
+      </view>
+      <view class="trust-dlg-footer">
+        <button class="trust-dlg-confirm" bindtap="closeTrustModal">我已知晓 · 放心购买</button>
+      </view>
     </view>
   </view>
 

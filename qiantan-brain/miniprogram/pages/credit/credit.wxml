@@ -1,0 +1,161 @@
+<wxs src="/utils/format.wxs" module="fmt" />
+<!-- 赊账客户 — 从运营页拆分的独立模块（2026-10-24） -->
+<view class="page-shell credit-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+
+  <view class="page-hero credit-hero">
+    <text class="eyebrow">钱要回来</text>
+    <text class="hero-title">赊账客户</text>
+    <text class="hero-desc">谁欠多少 · 欠了多久 · 一句话催得体面</text>
+  </view>
+
+  <!-- 账龄健康度看板 -->
+  <view class="aging-radar-card" wx:if="{{customers.length}}">
+    <view class="aging-head">
+      <view>
+        <text class="aging-title">应收账款总额</text>
+        <text class="aging-total">¥{{fmt.fixed(totalCreditBalance, 2)}}</text>
+      </view>
+      <view class="aging-badge-health {{agingHighRisk.amount > 0 ? 'warn' : 'ok'}}">
+        {{agingHighRisk.amount > 0 ? '存在高危欠款' : '账期周转良好'}}
+      </view>
+    </view>
+    <view class="aging-progress-bar">
+      <view class="aging-seg normal" style="width:{{agingBar.normalPct}}%;"></view>
+      <view class="aging-seg follow" style="width:{{agingBar.followPct}}%;"></view>
+      <view class="aging-seg high-risk" style="width:{{agingBar.highRiskPct}}%;"></view>
+    </view>
+    <view class="aging-buckets">
+      <view class="aging-bucket">
+        <view class="aging-dot normal"></view>
+        <text class="aging-bucket-label">7天内正常</text>
+        <text class="aging-bucket-val">¥{{fmt.fixed(agingNormal.amount, 0)}} ({{agingNormal.count}}人)</text>
+      </view>
+      <view class="aging-bucket">
+        <view class="aging-dot follow"></view>
+        <text class="aging-bucket-label">8-30天跟进</text>
+        <text class="aging-bucket-val">¥{{fmt.fixed(agingFollow.amount, 0)}} ({{agingFollow.count}}人)</text>
+      </view>
+      <view class="aging-bucket">
+        <view class="aging-dot high-risk"></view>
+        <text class="aging-bucket-label">30天+预警</text>
+        <text class="aging-bucket-val warn">¥{{fmt.fixed(agingHighRisk.amount, 0)}} ({{agingHighRisk.count}}人)</text>
+      </view>
+    </view>
+  </view>
+
+  <view class="section-head"><text class="section-title">客户列表</text></view>
+  <view class="search-bar"><icon name="search" size="28" color="var(--muted)"/><input class="search-input" placeholder="搜索客户名" value="{{customerSearch}}" bindinput="onCustomerSearch"/></view>
+  <view class="credit-filters" wx:if="{{overLimitCount || blockedCount}}">
+    <text class="cf-chip {{creditFilter === 'all' ? 'active' : ''}}" data-k="all" bindtap="switchCreditFilter">全部</text>
+    <text class="cf-chip cf-over {{creditFilter === 'over' ? 'active' : ''}}" data-k="over" bindtap="switchCreditFilter">超额度 {{overLimitCount}}</text>
+    <text class="cf-chip cf-blocked {{creditFilter === 'blocked' ? 'active' : ''}}" data-k="blocked" bindtap="switchCreditFilter">已停赊 {{blockedCount}}</text>
+  </view>
+
+  <view wx:if="{{customersError}}" class="empty-state"><text>客户账款加载失败</text><button class="btn-primary" bindtap="loadCustomers">重新加载</button></view>
+  <view wx:elif="{{loading}}" class="empty-state"><text>加载中…</text></view>
+  <view wx:elif="{{!customers.length}}" class="empty-state">
+    <text>还没有赊账客户</text>
+    <text class="credit-empty-sub">收银时选「赊账」并填客户名，这里就会自动记上</text>
+  </view>
+  <view wx:elif="{{!filteredCustomers.length}}" class="empty-state">
+    <text class="empty-desc" wx:if="{{customerSearch}}">未找到匹配 "{{customerSearch}}" 的客户</text>
+    <text class="empty-desc" wx:else>{{creditFilter === 'over' ? '当前没有超额度客户' : (creditFilter === 'blocked' ? '当前没有被停赊的客户' : '暂无客户')}}</text>
+  </view>
+  <view wx:else class="cat-list">
+    <view wx:for="{{filteredCustomers}}" wx:key="customer_name" class="cat-item cust-item">
+      <view class="cat-main">
+        <view class="cat-name-row">
+          <text class="cat-name">{{item.customer_name}}</text>
+          <text wx:if="{{item.is_overdue}}" class="overdue-badge">逾期{{item.overdue_days}}天</text>
+          <text wx:if="{{item.is_blocked}}" class="blocked-badge">已停赊</text>
+        </view>
+        <text class="cat-meta" wx:if="{{item.lastTxnText}}">最近: {{item.lastTxnText}}</text>
+        <text class="cust-credit {{item.is_blocked ? 'blocked' : (item.credit_limit && item.remaining_credit < 0 ? 'over' : '')}}"
+              wx:if="{{item.is_blocked || item.credit_limit}}">
+          {{item.is_blocked ? '停赊：' + (item.block_reason || '手动停赊') : '额度 ¥' + fmt.fixed(item.credit_limit, 0) + ' · 可用 ¥' + fmt.fixed(item.remaining_credit, 0)}}
+        </text>
+      </view>
+      <text class="cat-balance {{item.balance > 0 ? 'warn' : ''}}">{{item.balance > 0 ? '欠¥'+fmt.fixed(item.balance, 0) : '已结清'}}</text>
+      <view class="cust-actions">
+        <text class="act-btn act-credit" data-name="{{item.customer_name}}" bindtap="openCreditProfile">额度</text>
+        <text class="act-btn" data-name="{{item.customer_name}}" bindtap="viewCustomerLedger">明细</text>
+        <text class="act-btn" wx:if="{{item.balance > 0}}" data-name="{{item.customer_name}}" bindtap="openRepay">回款</text>
+        <text class="act-btn act-polite" wx:if="{{item.balance > 0}}" data-name="{{item.customer_name}}" bindtap="openPoliteReminder">💬 委婉话术</text>
+        <button wx:if="{{item.balance > 0}}" class="remind-btn" open-type="share" data-name="{{item.customer_name}}" data-amount="{{item.balance}}">催一催</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 客户明细弹窗 -->
+  <view wx:if="{{showCustomerLedger && customerLedger}}" class="picker-mask" bindtap="closeLedger">
+    <view class="picker-sheet statement-sheet" catchtap="stopMaskTap">
+      <text class="picker-title">{{ledgerName}} · 赊账明细</text>
+      <view class="statement-summary">
+        <view class="stmt-stat"><text class="stmt-num">¥{{fmt.fixed(customerLedger.total_charge, 0)}}</text><text class="stmt-label">赊账总额</text></view>
+        <view class="stmt-stat"><text class="stmt-num">¥{{fmt.fixed(customerLedger.total_repay, 0)}}</text><text class="stmt-label">已回款</text></view>
+        <view class="stmt-stat"><text class="stmt-num {{customerLedger.balance > 0 ? 'warn' : ''}}">¥{{fmt.fixed(customerLedger.balance, 0)}}</text><text class="stmt-label">当前欠款</text></view>
+      </view>
+      <view class="statement-list"><view wx:for="{{customerLedger.items}}" wx:key="id" class="stmt-item">
+        <view class="stmt-left"><view style="display:flex;align-items:center;gap:10rpx;"><text class="stmt-dir">{{item.direction==='charge'?'赊账':'回款'}}</text><text style="font-size:20rpx;color:var(--muted);">{{item.created_at_text}}</text></view><text class="stmt-note">{{item.note||''}}</text></view>
+        <text class="stmt-amount {{item.direction==='repay'?'ok':''}}">{{item.direction==='repay'?'-':'+'}}¥{{fmt.fixed(item.amount, 2)}}</text>
+      </view></view>
+      <button class="picker-close" bindtap="closeLedger">关闭</button>
+    </view>
+  </view>
+
+  <!-- 信用档案弹窗：额度 / 账期 / 停赊 -->
+  <view wx:if="{{showCreditProfileForm}}" class="picker-mask" bindtap="closeCreditProfile">
+    <view class="picker-sheet" catchtap="stopMaskTap">
+      <text class="picker-title">{{creditProfileForm.customer_name}} · 赊账设置</text>
+      <view class="cp-field">
+        <text class="cp-label">赊账额度（元）</text>
+        <input class="form-input" type="digit" placeholder="不填 = 不限额度"
+               value="{{creditProfileForm.credit_limit}}" data-field="credit_limit" bindinput="onCreditProfileField" />
+      </view>
+      <view class="cp-field">
+        <text class="cp-label">账期（天）</text>
+        <input class="form-input" type="number" placeholder="不填 = 默认 30 天"
+               value="{{creditProfileForm.default_credit_days}}" data-field="default_credit_days" bindinput="onCreditProfileField" />
+      </view>
+      <view class="cp-switch-row">
+        <view class="cp-switch-copy">
+          <text class="cp-label">暂停赊账</text>
+          <text class="cp-hint">开启后收银赊账会先提示，老板可现场决定是否放行</text>
+        </view>
+        <switch checked="{{creditProfileForm.is_blocked}}" bindchange="onCreditBlockedChange" color="#d93a2b" />
+      </view>
+      <input wx:if="{{creditProfileForm.is_blocked}}" class="form-input" placeholder="停赊原因（如：上次欠款未结）"
+             value="{{creditProfileForm.block_reason}}" data-field="block_reason" bindinput="onCreditProfileField" />
+      <input class="form-input" placeholder="备注（仅自己可见）"
+             value="{{creditProfileForm.notes}}" data-field="notes" bindinput="onCreditProfileField" />
+      <view class="picker-actions">
+        <button class="btn-secondary" disabled="{{creditProfileSubmitting}}" bindtap="closeCreditProfile">取消</button>
+        <button class="btn-primary" loading="{{creditProfileSubmitting}}" disabled="{{creditProfileSubmitting}}" bindtap="submitCreditProfile">保存设置</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 回款弹窗 -->
+  <view wx:if="{{showRepayForm}}" class="picker-mask" bindtap="closeRepay">
+    <view class="picker-sheet" catchtap="stopMaskTap"><text class="picker-title">{{repayForm.customer_name}} · 回款</text>
+      <input class="form-input" type="digit" placeholder="金额" value="{{repayForm.amount}}" data-field="amount" bindinput="onRepayField"/>
+      <view class="picker-actions"><button class="btn-secondary" disabled="{{repaySubmitting}}" bindtap="closeRepay">取消</button><button class="btn-primary" bindtap="submitRepay" loading="{{repaySubmitting}}" disabled="{{repaySubmitting}}">确认回款</button></view>
+    </view>
+  </view>
+
+  <!-- 委婉催款话术弹窗（自 ops 原样搬迁） -->
+  <view wx:if="{{showPoliteReminderModal}}" class="picker-mask" bindtap="closePoliteReminder">
+    <view class="picker-sheet polite-sheet" catchtap="stopMaskTap">
+      <text class="picker-title">催款话术 · {{politeReminderCustomer.customer_name}}</text>
+      <view wx:for="{{politeReminderTemplates}}" wx:key="tag" class="polite-item tone-{{item.tone}}">
+        <view class="polite-item-head">
+          <text class="polite-tag">{{item.tag}}</text>
+          <text class="polite-copy" data-text="{{item.text}}" catchtap="copyPoliteTemplate">复制</text>
+        </view>
+        <text class="polite-desc">{{item.desc}}</text>
+        <text class="polite-text" user-select>{{item.text}}</text>
+      </view>
+      <button class="picker-close" bindtap="closePoliteReminder">关闭</button>
+    </view>
+  </view>
+</view>

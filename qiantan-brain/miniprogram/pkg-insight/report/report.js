@@ -11,7 +11,9 @@
  *   原生 canvas 在部分真机上同层渲染失败会浮层错位。
  */
 var app = getApp();
+var PermissionGate = require('../../utils/permission-gate');
 var skinBehavior = require('../../utils/skin-behavior');
+var fmt = require('../../utils/format');
 
 // ── 三 tab 文案（收敛前散落在 loadReport 的 6 个分支里，逐字保持不变）──
 var TAB_RANGE_LABEL = { daily: '今日经营报告', weekly: '近7日经营报告', monthly: '近30日经营报告' };
@@ -25,6 +27,7 @@ var TREND_FALLBACK_NOTICE = '趋势数据加载失败，已显示核心指标';
 
 Page({
   behaviors: [skinBehavior],
+  stopMaskTap: function () {},
 
   data: {
     activeTab: 'daily',      // daily | weekly | monthly
@@ -33,8 +36,6 @@ Page({
     weeklyData: null,
     trendData: [],
     trendBars: [],           // 趋势分组柱（纯 CSS 渲染）
-    canvasWidth: 0,
-    canvasHeight: 0,
 
     // 渲染辅助
     rangeLabel: '今日经营报告',
@@ -50,6 +51,9 @@ Page({
       profitMargin: null,
     },
     salesRanking: [],
+    filteredSalesRanking: [],
+    rankFilterMode: 'hideZero',
+    rankNoiseCount: 0,
     maxRankQty: 1,
     wasteList: [],
     aiSummary: '',
@@ -60,13 +64,29 @@ Page({
     adoptionRate: 0,
     healthLevel: '',
     errorText: '',
+    abcClassA: [],
+    abcClassB: [],
+    abcClassC: [],
+    showReportCardModal: false,
+    stallName: '',
+    todayDateText: '',
   },
 
   onLoad: function () {
+    // 修复（MOD-96）：深链/分享路径可绕过入口层的 view_profit 过滤直达本页，
+    // 与财务页防线对齐（后端 /reports/* 挂 view_profit，无权限时整屏「加载失败」
+    // 不如友好回退）
+    if (!PermissionGate.guard('view_profit')) return;
     this._seenReportDataVersion = app.getReportDataVersion();
     this.applySkinClass(app.resolveSkin());
     this.setData({ refreshTime: this._formatTime(new Date()) });
     this.loadReport('daily');
+  },
+
+  /** 修复（MOD-96）：失败态的「重新加载」入口（与 insight 页恢复路径一致） */
+  retryLoad: function () {
+    this._tabCache = {};
+    this.loadReport(this.data.activeTab);
   },
 
   onShow: function () {
@@ -370,15 +390,59 @@ Page({
   // ── 工具方法 ─────────────────────────────────────────
 
   _formatRanking: function (list) {
-    return (list || []).map(function (item) {
+    var raw = (list || []).map(function (item) {
       var revenue = Number(item.revenue) || 0;
       return {
         product_id: item.product_id,
         product_name: item.product_name || '未命名商品',
         qty: Number(item.qty) || 0,
         revenue: revenue,
-        revenueDisplay: revenue.toFixed(2),
+        revenueDisplay: fmt.money(revenue),
       };
+    });
+    this._rawSalesRanking = raw;
+    var mode = this.data.rankFilterMode || 'hideZero';
+    var filtered = raw.slice();
+    if (mode === 'hideZero') {
+      filtered = filtered.filter(function (x) { return x.qty > 0; });
+    } else if (mode === 'top10') {
+      filtered = filtered.filter(function (x) { return x.qty > 0; }).slice(0, 10);
+    }
+    var max = 1;
+    filtered.forEach(function (x) {
+      if (x.qty > max) max = x.qty;
+    });
+    this.setData({
+      filteredSalesRanking: filtered,
+      maxRankQty: max,
+      rankNoiseCount: raw.length - filtered.length,
+    });
+    return raw;
+  },
+
+  changeRankFilterMode: function (e) {
+    var mode = e.currentTarget.dataset.mode;
+    this.setData({ rankFilterMode: mode });
+    this._applyRankFilter();
+  },
+
+  _applyRankFilter: function () {
+    var raw = this._rawSalesRanking || this.data.salesRanking || [];
+    var mode = this.data.rankFilterMode || 'hideZero';
+    var filtered = raw.slice();
+    if (mode === 'hideZero') {
+      filtered = filtered.filter(function (x) { return x.qty > 0; });
+    } else if (mode === 'top10') {
+      filtered = filtered.filter(function (x) { return x.qty > 0; }).slice(0, 10);
+    }
+    var max = 1;
+    filtered.forEach(function (x) {
+      if (x.qty > max) max = x.qty;
+    });
+    this.setData({
+      filteredSalesRanking: filtered,
+      maxRankQty: max,
+      rankNoiseCount: raw.length - filtered.length,
     });
   },
 
@@ -390,7 +454,7 @@ Page({
         product_name: item.product_name || '未命名商品',
         qty: Number(item.qty) || 0,
         amount: amount,
-        amountDisplay: amount.toFixed(2),
+        amountDisplay: fmt.money(amount),
       };
     });
   },
@@ -412,6 +476,7 @@ Page({
       if (q > max) max = q;
     });
     this.setData({ maxRankQty: max });
+    this._calcAbcMatrix(list);
   },
 
   _sumWasteAmount: function (list) {
@@ -423,8 +488,7 @@ Page({
   },
 
   _money: function (value) {
-    var num = Number(value) || 0;
-    return num.toFixed(2);
+    return fmt.money(value);
   },
 
   _pct: function (value) {
@@ -451,4 +515,86 @@ Page({
     var mm = pad(date.getMinutes());
     return y + '-' + m + '-' + d + ' ' + hh + ':' + mm;
   },
+
+  _calcAbcMatrix: function (ranking) {
+    // 修复（MOD-46）：销量榜为空（新店/无数据）时不再注入硬编码演示分层
+    // （红富士苹果 ¥620 等）——与同页趋势/榜单「暂无数据」空态口径一致，
+    // 用户无法区分演示与真实的展示一律不做
+    if (!ranking || !ranking.length) {
+      this.setData({ abcClassA: [], abcClassB: [], abcClassC: [] });
+      return;
+    }
+
+    var totalRev = 0;
+    ranking.forEach(function (r) {
+      totalRev += (Number(r.revenue) || Number(r.revenueDisplay) || (Number(r.qty) * 3));
+    });
+    if (totalRev <= 0) totalRev = 1;
+
+    var a = [], b = [], c = [];
+    var cumRev = 0;
+    ranking.forEach(function (r) {
+      var rev = Number(r.revenue) || Number(r.revenueDisplay) || (Number(r.qty) * 3);
+      cumRev += rev;
+      var ratio = cumRev / totalRev;
+      var entry = { name: r.product_name, revenue: fmt.money(rev) };
+      if (ratio <= 0.70 || a.length === 0) {
+        a.push(entry);
+      } else if (ratio <= 0.90 || b.length === 0) {
+        b.push(entry);
+      } else {
+        c.push(entry);
+      }
+    });
+
+    this.setData({
+      abcClassA: a,
+      abcClassB: b,
+      abcClassC: c
+    });
+  },
+
+  openShareCard: function () {
+    var today = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
+    this.setData({
+      showReportCardModal: true,
+      stallName: (app.globalData && app.globalData.merchantName) || '千摊智脑 · 生鲜示范商户',
+      todayDateText: today
+    });
+    var haptic = require('../../utils/haptic');
+    haptic.medium();
+  },
+
+  closeShareCard: function () {
+    this.setData({ showReportCardModal: false });
+  },
+
+  // 修复（MOD-47）：删除伪造指标（42 笔/客单价÷42/出清率 95.8%/硬编码点评/
+  // 编造销冠）——交易笔数数据源不存在（日报仅返回销量件数 sale_qty），改用
+  // 真实字段并如实标注量纲
+  copyShareReportText: function () {
+    var m = this.data.metrics;
+    var d = this.data.dailyData || {};
+    var stall = this.data.stallName || '千摊智脑 · 生鲜示范商户';
+    var lines = [
+      '【' + stall + ' · 今日经营战报】',
+      '经营日期：' + (this.data.todayDateText || '今日'),
+      '--------------------------------',
+      '💰 营业总额：¥' + m.revenueDisplay,
+      '📈 综合毛利：¥' + m.profitDisplay + (m.profitMargin !== null && m.profitMargin !== undefined ? ' (毛利率 ' + m.profitMargin + ')' : ''),
+      '🥬 销量：' + (d.sale_qty != null ? d.sale_qty : '—') + ' 件（按记账流水件数）',
+      '--------------------------------',
+      '🏆 今日销冠：' + ((this.data.salesRanking[0] && this.data.salesRanking[0].product_name) || '今日暂无销量数据'),
+      this.data.aiSummary ? '🤖 AI 点评：' + this.data.aiSummary : ''
+    ].filter(function (l) { return l !== ''; });
+    wx.setClipboardData({
+      data: lines.join('\n'),
+      success: function () {
+        wx.showToast({ title: '战报已复制，可发微信', icon: 'success' });
+      }
+    });
+  },
+
+  // 修复（MOD-04）：openCreditModal/closeCreditModal/copyCreditCert 已随假征信块移除——
+  // 系统无征信评估模型，不得生成「信用分/授信额度/坏账率」等可递交银行的证明文件。
 });

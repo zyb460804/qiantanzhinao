@@ -1,6 +1,87 @@
-/* 智能分析页 */
-.insight-page { padding-top: 22rpx; }
-.insight-hero { background: var(--green-950); }
+/* 智能分析与运筹算法驾驶舱 */
+.insight-page { padding-top: 22rpx; padding-bottom: 70rpx; }
+.insight-hero {
+  background: linear-gradient(135deg, var(--green-950), var(--green-800));
+  color: #fff;
+  padding: 34rpx 32rpx 30rpx;
+}
+.hero-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 4rpx 16rpx;
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: var(--r-pill);
+  margin-bottom: 12rpx;
+}
+.hero-badge-dot { font-size: 20rpx; color: var(--green-300); }
+
+/* ── 顶部三段式算法分段条 ── */
+.cockpit-tabs-wrap { margin: 18rpx 0 10rpx; }
+.cockpit-tabs {
+  display: flex;
+  background: var(--paper-2);
+  padding: 6rpx;
+  border-radius: var(--r-pill);
+  border: 1.5rpx solid var(--ring);
+}
+.c-tab {
+  flex: 1;
+  text-align: center;
+  padding: 10rpx 0;
+  font-size: 23rpx;
+  font-weight: 650;
+  color: var(--muted);
+  border-radius: var(--r-pill);
+  transition: all 0.2s;
+}
+.c-tab.active {
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 800;
+  box-shadow: 0 2rpx 8rpx rgba(0, 0, 0, 0.06);
+}
+
+/* ── 动态打折弹性调节器 ── */
+.elasticity-control-card {
+  margin-bottom: 18rpx;
+  padding: 22rpx 24rpx;
+  background: var(--paper);
+  border-radius: var(--r-lg);
+  border: 1.5rpx solid var(--ring);
+  box-shadow: var(--shadow-sm);
+}
+.control-head { display: flex; flex-direction: column; gap: 4rpx; margin-bottom: 16rpx; }
+.control-title { font-size: 26rpx; font-weight: 800; color: var(--ink); }
+.control-sub { font-size: 21rpx; color: var(--muted); }
+.tier-buttons-row { display: flex; gap: 12rpx; }
+.tier-btn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 14rpx 8rpx;
+  background: var(--paper-2);
+  border-radius: var(--r-md);
+  border: 2rpx solid transparent;
+  transition: all 0.2s;
+}
+.tier-name { font-size: 23rpx; font-weight: 750; color: var(--ink); }
+.tier-disc {
+  font-size: 27rpx;
+  font-weight: 850;
+  font-family: var(--font-num);
+  margin: 4rpx 0;
+  color: var(--muted);
+}
+.tier-hint { font-size: 20rpx; color: var(--muted); }
+.tier-btn.active.conservative { border-color: var(--green-600); background: rgba(27, 122, 68, 0.08); }
+.tier-btn.active.conservative .tier-disc { color: var(--green-600); }
+.tier-btn.active.balanced { border-color: var(--corn-600); background: rgba(217, 154, 38, 0.08); }
+.tier-btn.active.balanced .tier-disc { color: var(--corn-600); }
+.tier-btn.active.aggressive { border-color: var(--tomato); background: rgba(220, 53, 69, 0.08); }
+.tier-btn.active.aggressive .tier-disc { color: var(--tomato); }
 
 /* ── 骨架屏 ── */
 .skeleton-stack { display: flex; flex-direction: column; gap: 30rpx; margin-top: 24rpx; }
@@ -64,7 +145,8 @@
   font-size: 22rpx;
   font-weight: 750;
 }
-.meta-row { display: flex; flex-wrap: wrap; gap: 8rpx 18rpx; margin-top: 12rpx; color: var(--muted); font-size: 22rpx; }
+.meta-row { display: flex; flex-wrap: wrap; gap: 8rpx 12rpx; margin-top: 12rpx; }
+.meta-pill { font-size: 20rpx; background: var(--paper-2); padding: 4rpx 12rpx; border-radius: 6rpx; color: var(--muted); }
 .foot-note {
   display: flex;
   justify-content: space-between;
@@ -72,23 +154,92 @@
   margin-top: 12rpx;
   padding-top: 12rpx;
   border-top: 1rpx solid var(--line-soft);
-  color: var(--muted);
-  font-size: 22rpx;
 }
+.fn-item { font-size: 21rpx; color: var(--muted); }
+.fn-item .strong { font-weight: 750; color: var(--ink); }
+
+.card-action-row-dual {
+  display: flex;
+  gap: 12rpx;
+  margin-top: 16rpx;
+  padding-top: 16rpx;
+  border-top: 1rpx dashed var(--line);
+}
+.btn-action-esl {
+  flex: 1.5;
+  height: 72rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8rpx;
+  background: var(--green-700);
+  color: #fff;
+  font-size: 23rpx;
+  font-weight: 800;
+  border-radius: 12rpx;
+  border: none;
+}
+.btn-action-inv {
+  flex: 1;
+  height: 72rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--paper-2);
+  border: 1rpx solid var(--line);
+  color: var(--muted);
+  font-size: 23rpx;
+  font-weight: 650;
+  border-radius: 12rpx;
+}
+.btn-icon { font-size: 22rpx; }
 
 /* ── 进货建议卡片 ── */
 .qty-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10rpx; margin-top: 16rpx; }
 .qty-cell { padding: 12rpx 8rpx; text-align: center; background: var(--paper-2); border-radius: var(--r-md); }
-.qty-label { display: block; color: var(--muted); font-size: 22rpx; }
+.qty-cell.hi-cell { background: rgba(27, 122, 68, 0.08); border: 1rpx solid rgba(27, 122, 68, 0.25); }
+.qty-label { display: block; color: var(--muted); font-size: 21rpx; }
 .qty-num {
   display: block;
   margin-top: 6rpx;
   color: var(--ink);
-  font-size: 26rpx;
+  font-size: 25rpx;
   font-weight: 750;
   font-variant-numeric: tabular-nums;
 }
-.qty-num.strong { color: var(--green-700); font-size: 30rpx; font-weight: 800; }
+.qty-num.strong { font-size: 28rpx; font-weight: 850; }
+.text-green { color: var(--green-700); }
+
+.confidence-bar {
+  margin-top: 14rpx;
+  padding: 12rpx 16rpx;
+  background: var(--paper-2);
+  border-radius: var(--r-sm);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6rpx;
+}
+.cf-lbl { font-size: 20rpx; color: var(--muted); }
+.cf-val { font-size: 21rpx; font-weight: 800; color: var(--green-800); }
+.cf-hint { font-size: 20rpx; color: var(--muted); opacity: 0.8; }
+.font-mono { font-family: var(--font-num); }
+
+.btn-action-adopt {
+  width: 100%;
+  height: 74rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10rpx;
+  background: var(--green-700);
+  color: #fff;
+  font-size: 24rpx;
+  font-weight: 800;
+  border-radius: var(--r-md);
+  border: none;
+  margin-top: 14rpx;
+}
 
 /* ── 失败 / 空状态 ── */
 .section-fail {
@@ -133,7 +284,15 @@
   margin-top: 10rpx;
   color: var(--green-800);
   background: var(--green-50);
-  border-radius: 999rpx;
+  border-radius: var(--r-pill);
   font-size: 24rpx;
   font-weight: 700;
 }
+
+/* 触控反馈（走查补齐）：可点元素按压态 */
+.c-tab:active { opacity: .72; transform: scale(.985); transition: opacity .12s ease, transform .12s ease; }
+.tier-btn:active { opacity: .72; transform: scale(.985); transition: opacity .12s ease, transform .12s ease; }
+.retry-btn:active { opacity: .72; transform: scale(.985); transition: opacity .12s ease, transform .12s ease; }
+.btn-action-esl:active { opacity: .72; transform: scale(.985); transition: opacity .12s ease, transform .12s ease; }
+.btn-action-inv:active { opacity: .72; transform: scale(.985); transition: opacity .12s ease, transform .12s ease; }
+.btn-action-adopt:active { opacity: .72; transform: scale(.985); transition: opacity .12s ease, transform .12s ease; }

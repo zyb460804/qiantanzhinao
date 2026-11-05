@@ -1,0 +1,148 @@
+<!-- 熟客雷达 — 谁最照顾生意，一眼看清 -->
+<view class="page-shell regulars-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+
+  <!-- 顶部 hero -->
+  <view class="page-hero regulars-hero rise">
+    <view class="hero-kick">熟客雷达</view>
+    <text class="hero-title">熟客雷达</text>
+    <text class="hero-desc">谁最照顾生意 · 谁好久没来 · 一眼看清</text>
+
+    <view class="reg-stats">
+      <view class="reg-stat">
+        <text class="reg-stat-num">{{rawCount}}</text>
+        <text class="reg-stat-label">位客户</text>
+      </view>
+      <view class="reg-divider"></view>
+      <view class="reg-stat">
+        <text class="reg-stat-num gold">{{vipCount}}</text>
+        <text class="reg-stat-label">贵宾</text>
+      </view>
+      <view class="reg-divider"></view>
+      <view class="reg-stat">
+        <text class="reg-stat-num warn">{{riskCount}}</text>
+        <text class="reg-stat-label">待走动</text>
+      </view>
+      <view class="reg-divider"></view>
+      <view class="reg-stat">
+        <text class="reg-stat-num">¥{{debtTotalText}}</text>
+        <text class="reg-stat-label">在外欠款</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- 过滤 chips -->
+  <view class="reg-filters">
+    <view class="reg-chip {{filter === 'all' ? 'active' : ''}}" data-filter="all" bindtap="switchFilter">全部</view>
+    <view class="reg-chip {{filter === 'vip' ? 'active' : ''}}" data-filter="vip" bindtap="switchFilter">贵宾</view>
+    <view class="reg-chip {{filter === 'risk' ? 'active' : ''}}" data-filter="risk" bindtap="switchFilter">待走动</view>
+    <view class="reg-chip {{filter === 'debt' ? 'active' : ''}}" data-filter="debt" bindtap="switchFilter">有欠款</view>
+  </view>
+
+  <!-- ====== 熟客集点（轻营销闭环）：集点排行 + 集满待发放 ====== -->
+  <block wx:if="{{loyaltyEnabled && (loyaltyRank.length > 0 || readyList.length > 0)}}">
+    <view class="card loy-card">
+      <view class="loy-head">
+        <text class="loy-title">集点排行</text>
+        <text class="loy-sub">消费满{{loyaltyThreshold}}点可抵扣立减</text>
+      </view>
+      <view class="loy-rank-row" wx:for="{{loyaltyRank}}" wx:key="name">
+        <text class="loy-rank-no {{item.rankNo === 1 ? 'top' : ''}}">{{item.rankNo}}</text>
+        <text class="loy-rank-name">{{item.name}}</text>
+        <view class="loy-badge {{item.ready ? 'ready' : ''}}">{{item.points}}点</view>
+      </view>
+    </view>
+
+    <view class="card loy-card" wx:if="{{readyList.length > 0}}">
+      <view class="loy-head">
+        <text class="loy-title warn">集满待发放</text>
+        <text class="loy-sub">收款时选他即可一键用点抵扣</text>
+      </view>
+      <view class="loy-ready-row" wx:for="{{readyList}}" wx:key="name">
+        <view class="reg-avatar sm">{{item.name[0]}}</view>
+        <text class="loy-ready-name">{{item.name}}</text>
+        <view class="loy-badge ready">{{item.points}}点</view>
+      </view>
+    </view>
+  </block>
+
+  <!-- 骨架屏 -->
+  <block wx:if="{{loading}}">
+    <view class="card reg-skel" wx:for="{{[1,2,3]}}" wx:key="*this">
+      <view class="skel-avatar"></view>
+      <view class="skel-lines">
+        <view class="skel-line w60"></view>
+        <view class="skel-line w40"></view>
+      </view>
+    </view>
+  </block>
+
+  <!-- 加载失败 -->
+  <view class="card reg-empty" wx:elif="{{loadError}}">
+    <text class="reg-empty-glyph">📡</text>
+    <text class="reg-empty-title">雷达没转起来</text>
+    <text class="reg-empty-desc">网络不给力，下拉重试一次</text>
+  </view>
+
+  <!-- 空态：还没有记过客户名 -->
+  <view class="card reg-empty" wx:elif="{{regulars.length === 0}}">
+    <text class="reg-empty-glyph">🧺</text>
+    <text class="reg-empty-title">{{filter === 'all' ? '还没有熟客记录' : '这一类暂时没有人'}}</text>
+    <text class="reg-empty-desc" wx:if="{{filter === 'all'}}">收银或赊账时带上客户名（如「老陈」「川菜馆」），熟客就会自动攒起来</text>
+    <button class="btn btn-sm reg-empty-btn" wx:if="{{filter === 'all'}}" bindtap="goPos">去收银试试</button>
+  </view>
+
+  <!-- 熟客列表 -->
+  <block wx:else>
+    <view
+      class="card reg-item {{item.atRisk ? 'reg-item--risk' : ''}}"
+      wx:for="{{regulars}}"
+      wx:key="name"
+      data-name="{{item.name}}"
+      bindtap="toggleDetail"
+    >
+      <view class="reg-row">
+        <view class="reg-avatar">{{item.name[0]}}</view>
+        <view class="reg-main">
+          <view class="reg-name-line">
+            <text class="reg-name">{{item.name}}</text>
+            <text class="reg-level {{item.levelCls}}">{{item.levelLabel}}</text>
+          </view>
+          <view class="reg-meta">
+            <text class="reg-meta-item">消费 {{item.orderCount}} 单</text>
+            <text class="reg-meta-dot">·</text>
+            <text class="reg-meta-item">客单 ¥{{item.avgText}}</text>
+            <text class="reg-meta-dot">·</text>
+            <text class="reg-meta-item">{{item.lastVisitText}}</text>
+          </view>
+        </view>
+        <view class="reg-right">
+          <text class="reg-spent">¥{{item.spentText}}</text>
+          <text class="reg-spent-label">累计</text>
+        </view>
+      </view>
+
+      <!-- 流失预警条 -->
+      <view class="reg-risk-banner" wx:if="{{item.atRisk && item.visitHint}}">
+        <text class="reg-risk-glyph">🌱</text>
+        <text class="reg-risk-text">{{item.visitHint}}</text>
+      </view>
+
+      <!-- 欠款提示 -->
+      <view class="reg-debt-line" wx:if="{{item.debtText}}">
+        <text>欠款 ¥{{item.debtText}}</text>
+        <text class="reg-debt-sub" wx:if="{{item.creditCount}}">（赊过 {{item.creditCount}} 次）</text>
+      </view>
+
+      <!-- 展开详情 -->
+      <view class="reg-detail" wx:if="{{expanded === item.name}}">
+        <view class="reg-detail-row"><text class="reg-detail-label">首次来店</text><text>{{item.firstVisitText || '—'}}</text></view>
+        <view class="reg-detail-row"><text class="reg-detail-label">累计消费</text><text>¥{{item.spentText}}</text></view>
+        <view class="reg-detail-row"><text class="reg-detail-label">平均每单</text><text>¥{{item.avgText}}</text></view>
+        <view class="reg-detail-row" wx:if="{{item.points > 0}}"><text class="reg-detail-label">集点</text><text>{{item.points}} 点{{item.points >= loyaltyThreshold && loyaltyThreshold > 0 ? '（已集满）' : ''}}</text></view>
+        <view class="reg-detail-row"><text class="reg-detail-label">赊账情况</text><text>{{item.debtText ? '欠 ¥' + item.debtText : '无欠款'}}</text></view>
+      </view>
+    </view>
+
+    <view class="reg-footnote">按累计消费排序 · 统计近 90 天</view>
+  </block>
+</view>

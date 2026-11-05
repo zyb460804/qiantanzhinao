@@ -5,6 +5,7 @@
     "minified": true,
     "uglifyFileName": false,
     "enhance": true,
+    "urlCheck": false,
     "packNpmRelationList": [],
     "babelSetting": {
       "ignore": [],
@@ -18,7 +19,20 @@
   "compileType": "miniprogram",
   "miniprogramRoot": "qiantan-brain/miniprogram/",
   "packOptions": {
-    "ignore": [],
+    "ignore": [
+      {
+        "type": "folder",
+        "value": ".mimosa"
+      },
+      {
+        "type": "folder",
+        "value": "qiantan-brain/miniprogram/.mimosa"
+      },
+      {
+        "type": "suffix",
+        "value": ".test.js"
+      }
+    ],
     "include": []
   },
   "appid": "wx2e2334a77575f6ca"

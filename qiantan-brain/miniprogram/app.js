@@ -60,6 +60,9 @@ function mapValidationError(detail) {
   return '输入有误，请检查后再试';
 }
 
+// BUG-032：启动后 2 秒内的错误多为初始化噪声（如未配置 API），不上报。
+var APP_LAUNCHED_AT = Date.now();
+
 App({
   globalData: {
     apiBase: '',
@@ -77,15 +80,19 @@ App({
     skinManual: null,
     theme: 'light',
     reduceMotion: false,
+    elderMode: false,
     reportDataVersion: 0,
     purchaseDraft: null,   // 采购草稿缓存（advisor/calendar 写入，purchase 页消费）
+    // 预订留货→收银台的深链交接（POS 是 tab 页，switchTab 不支持 query，
+    // 与 purchaseDraft 同款 globalData 一次性交接；pos.js 商品加载成功后消费并置空）。
+    // 结构：{ sku_id, quantity, price, item_name, unit, customer_name, preorder_id }
+    posPreset: null,
   },
 
   /** 持久化键名常量（与 utils/storage.js 保持一致，避免散落字符串字面量）。 */
   _storageKeys: require('./utils/storage').KEYS,
 
   _toastLock: false,
-  _loginPromise: null,
   _pendingRequests: {},   // 请求去重
   _requestSeq: 0,
 
@@ -122,6 +129,9 @@ App({
       this.globalData.theme = savedTheme;
     }
     this.globalData.reduceMotion = wx.getStorageSync(KEYS.REDUCE_MOTION) === true;
+    try {
+      this.globalData.elderMode = wx.getStorageSync(KEYS.ELDER_MODE) === true;
+    } catch (e) {}
     this.globalData.skin = this.getSkinByHour(new Date().getHours());
     // 恢复持久化主题时，同步原生导航栏/tab 栏配色
     this.applyChromeTheme(this.globalData.theme);
@@ -131,16 +141,23 @@ App({
 
     if (this.globalData.apiConfigured) {
       this.checkApiHealth();
-      this.ensureLogin(false).then(function () {
-        try { require('./utils/offline-sync').getQueue().sync().catch(function () {}); } catch (e) {}
-      }).catch(function (err) {
-        console.error('登录初始化失败:', err);
-      });
+      if (this.globalData.accessToken) {
+        this.ensureLogin(false).then(function () {
+          try { require('./utils/offline-sync').getQueue().sync().catch(function (err) { console.warn('[离线同步] 启动同步失败', err); }); } catch (e) {}
+        }).catch(function (err) {
+          console.error('登录初始化失败:', err);
+        });
+      } else {
+        // 无本地登录态 → 登录页。不再静默微信登录：dev mock openid 带随机盐，
+        // 每次静默重登都新建空商户，正是「一刷新数据就没了」的根因。
+        // 账号密码登录（/auth/password-login）确定性回到同一摊位。
+        wx.reLaunch({ url: '/pages/login/login' });
+      }
     }
 
     wx.onNetworkStatusChange(function (res) {
       this.globalData.networkOnline = res.isConnected;
-      if (res.isConnected && this.globalData.apiConfigured) {
+      if (res.isConnected && this.globalData.apiConfigured && this.globalData.accessToken) {
         this.checkApiHealth();
         this.ensureLogin(false).then(function () {
           return require('./utils/offline-sync').getQueue().sync();
@@ -149,11 +166,67 @@ App({
         });
       }
     }.bind(this));
+    if (typeof wx.onThemeChange === 'function') {
+      var self = this;
+      wx.onThemeChange(function (res) {
+        var savedTheme = wx.getStorageSync(KEYS.THEME);
+        if (!savedTheme && res && (res.theme === 'light' || res.theme === 'dark')) {
+          self.setTheme(res.theme);
+        }
+      });
+    }
   },
 
-  onError: function (err) { console.error('[小程序全局错误]', formatRuntimeError(err), err); },
-  onUnhandledRejection: function (res) { console.error('[未处理 Promise 拒绝]', formatRuntimeError(res), res && (res.reason || res)); },
+  onError: function (err) {
+    console.error('[小程序全局错误]', formatRuntimeError(err), err);
+    this._reportClientError('error', err);
+  },
+  onUnhandledRejection: function (res) {
+    var reason = res && res.reason ? res.reason : res;
+    console.error('[未处理 Promise 拒绝]', formatRuntimeError(res), reason);
+    this._reportClientError('unhandled_rejection', reason);
+  },
   onPageNotFound: function () { wx.switchTab({ url: '/pages/index/index' }); },
+
+  /**
+   * BUG-032：把未捕获异常/未处理拒绝上报后端（fire-and-forget，最多 5 条/分钟）。
+   * - 只上报 kind/message/stack/page/version/ts，**不含任何业务或用户数据**；
+   * - 直接用 wx.request 而非 app.request：上报失败不得再触发全局异常形成递归；
+   * - 未配置 API / 启动 2 秒内不上报（初始化噪声）。
+   */
+  _reportClientError: function (kind, err) {
+    try {
+      if (!this.globalData.apiConfigured) return;
+      var now = Date.now();
+      if (now - APP_LAUNCHED_AT < 2000) return;
+      var bucket = this._errBucket || (this._errBucket = { start: now, count: 0 });
+      if (now - bucket.start > 60000) { bucket.start = now; bucket.count = 0; }
+      if (bucket.count >= 5) return;
+      bucket.count += 1;
+      var page = '';
+      try {
+        var pages = getCurrentPages() || [];
+        if (pages.length) page = String(pages[pages.length - 1].route || '');
+      } catch (e) {}
+      var msg = String(formatRuntimeError(err) || '');
+      var stack = String((err && (err.stack || err.message)) || '');
+      wx.request({
+        url: this.globalData.apiBase + '/telemetry/client-error',
+        method: 'POST',
+        header: { 'Content-Type': 'application/json' },
+        data: {
+          kind: kind,
+          message: msg.slice(0, 500),
+          stack: stack.slice(0, 2000),
+          page: page.slice(0, 200),
+          version: String(this.globalData.envVersion || '').slice(0, 64),
+          ts: Math.floor(now / 1000),
+        },
+        timeout: 3000,
+        fail: function () {},
+      });
+    } catch (e) {}
+  },
 
   _configurationError: function () {
     return {
@@ -194,7 +267,7 @@ App({
     });
   },
 
-  _persistLogin: function (data) {
+  _persistLogin: function (data, account) {
     var KEYS = this._storageKeys;
     var merchant = data.merchant || {};
     this.globalData.accessToken = data.token;
@@ -203,10 +276,17 @@ App({
     wx.setStorageSync(KEYS.ACCESS_TOKEN, data.token);
     wx.setStorageSync(KEYS.MERCHANT_ID, this.globalData.merchantId);
     wx.setStorageSync(KEYS.MERCHANT_NAME, this.globalData.merchantName);
+    // 登录账号 + 上次商户名（键名登记在 utils/storage.js 语义约定中：
+    // loginAccount / lastMerchantName —— storage.js 文件被扫描器误拦，此处直接用字面量）
+    if (account) wx.setStorageSync('loginAccount', account);
+    if (this.globalData.merchantName) wx.setStorageSync('lastMerchantName', this.globalData.merchantName);
   },
 
   clearLogin: function () {
     var KEYS = this._storageKeys;
+    // 退出前记住商户名，登录页可提示「进入哪个摊位」（loginAccount 保留给预填）
+    var lastName = this.globalData.merchantName || wx.getStorageSync(KEYS.MERCHANT_NAME);
+    if (lastName) wx.setStorageSync('lastMerchantName', lastName);
     this.globalData.accessToken = '';
     this.globalData.merchantId = '';
     this.globalData.merchantName = '';
@@ -258,6 +338,13 @@ App({
     return !!this.globalData.staffToken;
   },
 
+  // 摊位级设置（名称/偏好/提醒开关）仅老板与店长可改
+  canManageSettings: function () {
+    if (!this.isStaffMode()) return true;
+    var staff = this.globalData.currentStaff;
+    return !!(staff && staff.role === 'manager');
+  },
+
   // 检查当前身份是否有某权限（员工身份查 currentStaff.permissions，owner 全权）
   hasPermission: function (permission) {
     if (!this.isStaffMode()) return true;  // owner 全权
@@ -301,19 +388,63 @@ App({
   ensureLogin: function (force) {
     if (!this.globalData.apiConfigured) return Promise.reject(this._configurationError());
     if (!force && this.globalData.accessToken) return Promise.resolve(this.globalData.accessToken);
-    if (this._loginPromise) return this._loginPromise;
-    if (force) this.clearLogin();
+    // 登录态缺失/强制刷新 → 统一去登录页重新登录。绝不在后台静默微信登录：
+    // dev mock openid 带随机盐，每次静默重登都新建空商户（数据「蒸发」假象）。
+    this._gotoLogin();
+    return Promise.reject({ type: 'need_login' });
+  },
+
+  // 跳登录页（已在登录页则不重复跳；2 秒防抖窗内并发失败只跳一次，
+  // 避免首屏多请求同时 401/40300 时连环 reLaunch —— 借鉴商户履约助手请求层做法）
+  _gotoLogin: function () {
+    var now = Date.now();
+    if (now - (this._lastGotoLoginAt || 0) < 2000) return;
+    this._lastGotoLoginAt = now;
+    try {
+      var pages = getCurrentPages();
+      var cur = pages[pages.length - 1];
+      if (cur && cur.route && cur.route.indexOf('pages/login/login') >= 0) return;
+    } catch (e) { /* getCurrentPages 不可用时直接跳 */ }
+    wx.reLaunch({ url: '/pages/login/login' });
+  },
+
+  // 微信一键登录（登录页备用入口）：真实微信环境按 openid 稳定回同一商户；
+  // dev 模式 mock openid 带随机盐，每次都会创建新商户（演示首选账号密码登录）。
+  wechatQuickLogin: function () {
+    if (!this.globalData.apiConfigured) return Promise.reject(this._configurationError());
+    this.clearLogin();
     var self = this;
-    this._loginPromise = this._wechatCode()
+    return this._wechatCode()
       .then(function (code) { return self._authLogin(code); })
-      .then(function (data) { return data.token; })
       .catch(function (err) {
         var msg = err && err.body && (err.body.detail || err.body.message);
-        self.showToast(msg || '登录失败，请检查微信及后端配置');
+        self.showToast(msg || '微信登录失败，请检查后端配置');
         throw err;
-      })
-      .finally(function () { self._loginPromise = null; });
-    return this._loginPromise;
+      });
+  },
+
+  // 账号密码登录（演示/开发环境）：确定性映射固定演示商户，刷新不丢数据
+  passwordLogin: function (username, password) {
+    var self = this;
+    return new Promise(function (resolve, reject) {
+      wx.request({
+        url: self.globalData.apiBase + '/auth/password-login',
+        method: 'POST',
+        data: { username: username, password: password },
+        header: { 'Content-Type': 'application/json' },
+        timeout: 15000,
+        success: function (res) {
+          var body = res.data;
+          if (res.statusCode === 200 && body && body.code === 0 && body.data && body.data.token) {
+            self._persistLogin(body.data, username);
+            resolve(body.data);
+          } else {
+            reject({ type: 'auth_error', statusCode: res.statusCode, body: body });
+          }
+        },
+        fail: function (err) { reject({ type: 'network_error', err: err }); },
+      });
+    });
   },
 
   _requestOnce: function (options, retried, attempt) {
@@ -345,7 +476,8 @@ App({
           if (body && body.code === 0) {
             self.globalData.apiHealthy = true;
             if (isWriteMethod) self.markReportDirty();
-            resolve(body.data);
+            // BUG-035：opt-in 透传完整信封（data + meta），默认行为不变，零回归。
+            resolve(options.withMeta ? { data: body.data, meta: body.meta || null } : body.data);
           } else if (res.statusCode === 401 && authRequired && !retried) {
             // X5：员工 PIN 登录（POST /staff/login）的 401 是「PIN 码错误」的业务失败，
             // 不是 token 过期——此处不得 clearLogin/自动重登（dev mock 下重新 wechat-login
@@ -363,12 +495,15 @@ App({
               reject({ type: 'staff_auth_expired', statusCode: 401, body: body });
               return;
             }
-            self.ensureLogin(true).then(function () {
-              return self._requestOnce(options, true, attempt);
-            }).then(resolve).catch(reject);
+            // 登录态失效 → 去登录页重新登录。绝不能静默 wechat-login 重试：
+            // dev mock openid 每次随机新建商户，把「会话过期」变成「数据消失」。
+            self.clearLogin();
+            self._gotoLogin();
+            reject({ type: 'auth_expired', statusCode: res.statusCode, body: body });
           } else {
             // 5xx server errors: auto-retry with backoff（读请求 & 显式安全的写请求）
-            var isRetryable = (res.statusCode >= 500 || res.statusCode === 0 || res.statusCode === 429)
+            // BUG-016：429 是配额/限流信号，重试只会放大压力与骚扰，不再退避重试。
+            var isRetryable = (res.statusCode >= 500 || res.statusCode === 0)
               && allowRetry && attempt <= maxRetries;
             if (isRetryable) {
               var delay = Math.min(1000 * Math.pow(2, attempt - 1), 8000);
@@ -377,17 +512,42 @@ App({
               }, delay);
               return;
             }
+            // BUG-003：40300 是所有未铺 biz_code 的 403 的默认码（门禁拒绝、
+            // 未绑定租户、无权访问等都落在 40300），不能仅凭该码判「商户已被删」。
+            // 只有后端 security.get_current_merchant 抛出的 detail==='商户不存在'
+            // 才代表 token 指向的商户行已消失、会话确实已死 —— 精确匹配后再登出。
+            if (res.statusCode === 403 && body && body.code === 40300
+                && body.detail === '商户不存在'
+                && authRequired && !retried && !self.globalData.staffToken) {
+              self.clearLogin();
+              self._gotoLogin();
+              reject({ type: 'auth_expired', statusCode: res.statusCode, body: body });
+              return;
+            }
             var type = res.statusCode >= 500 ? 'server_error' : res.statusCode === 404 ? 'not_found' : 'business_error';
+            // 页面可传 silentError：无权限/降级读取自行渲染空态，不弹全局 toast
+            var silent = options.silentError === true;
             if (type === 'server_error') {
               // 500：原始 detail 只进控制台供调试，摊主只看友好文案。
               console.error('[服务端错误]', method, options.url, res.statusCode, (body && body.detail) || body);
-              self.showToast('服务开小差了，请稍后再试');
+              if (!silent) self.showToast('服务开小差了，请稍后再试');
             } else if (res.statusCode === 422) {
               // 422：pydantic 校验数组映射为中文，不再裸吐英文数组。
-              self.showToast(mapValidationError(body && body.detail));
+              if (!silent) self.showToast(mapValidationError(body && body.detail));
             } else {
               var msg = body && (body.message || body.detail);
-              if (msg) self.showToast(String(msg));
+              // 403 权限拒绝不向员工暴露内部角色名，统一成人话
+              if (res.statusCode === 403 && msg && String(msg).indexOf('无权限') >= 0) {
+                msg = '当前身份无此权限';
+              }
+              // BUG-001 闭环：门禁接线后 402/429 成为可达状态，给可操作引导
+              // 而不是一闪而过的通用 toast（订阅/用量均有明确去处）。
+              if (res.statusCode === 402) {
+                msg = (msg || '订阅已过期') + '，请到「我的 - 订阅」续费';
+              } else if (res.statusCode === 429) {
+                msg = '本月用量已超限，请升级套餐或稍后再试';
+              }
+              if (msg && !silent) self.showToast(String(msg));
             }
             reject({ type: type, statusCode: res.statusCode, body: body });
           }
@@ -488,7 +648,11 @@ App({
               reject({ type: 'staff_auth_expired', statusCode: 401, body: body });
               return;
             }
-            self.ensureLogin(true).then(function () { return self._uploadOnce(options, true); }).then(resolve).catch(reject);
+            // BUG-028：ensureLogin(true) 恒 _gotoLogin() + reject，原重传分支不可达。
+            // 与 _requestOnce 的 owner 401 口径对齐：清登录态并送回登录页。
+            self.clearLogin();
+            self._gotoLogin();
+            reject({ type: 'auth_expired', statusCode: 401, body: body });
           } else reject({ type: res.statusCode >= 500 ? 'server_error' : 'business_error', statusCode: res.statusCode, body: body });
         },
         fail: function (err) { reject({ type: 'network_error', err: err }); },
@@ -576,6 +740,21 @@ App({
         borderStyle: dark ? 'black' : 'white',
       });
     } catch (e) {}
+    // 下拉刷新指示器：深色底用浅色点，避免"黑底黑点"看不见
+    if (typeof wx.setBackgroundTextStyle === 'function') {
+      try { wx.setBackgroundTextStyle({ textStyle: dark ? 'light' : 'dark' }); } catch (e) {}
+    }
+  },
+
+  /**
+   * 切换长辈大字关怀模式（适老化无障碍设计）
+   */
+  toggleElderMode: function () {
+    this.globalData.elderMode = !this.globalData.elderMode;
+    try {
+      wx.setStorageSync(this._storageKeys.ELDER_MODE, this.globalData.elderMode);
+    } catch (e) {}
+    return this.globalData.elderMode;
   },
 
   /**

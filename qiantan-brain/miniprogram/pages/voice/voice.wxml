@@ -1,56 +1,106 @@
-<!-- 记账页 · 降低操作门槛，突出主任务 (v2.2 生鲜元气) -->
-<!-- with-records（v3.3）：有确认卡时加大底部留白，最后一张卡的按钮不被 TabBar 贴边遮挡 -->
-<view class="page-shell voice-page skin-{{skin}} {{showRecords ? 'with-records' : ''}}">
-  <view class="page-hero voice-hero">
-    <view class="voice-hero-top">
-      <view>
-        <text class="eyebrow">语音记账</text>
-        <text class="hero-title">今天发生了什么？</text>
+<!-- 记一笔 · v5 重设计（2026-10-24）
+     范式对齐（一木记账/说说记账调研）：录音键即首屏主角、一句话→解析→确认卡 3 秒闭环、文字兜底。
+     结构：紧凑问候条 → 录音舞台（主角）+ 三步状态轨道 → 模式分段 → 确认卡/纠错/最近记录。
+     演示话术条自首屏下沉至文字模式（路演工具不扰日常）。 -->
+<view class="page-shell voice-page skin-{{skin}} {{uiDark ? 'ui-dark' : ''}} {{showRecords ? 'with-records' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+
+  <!-- ① 紧凑问候条（原 270rpx hero 压缩为一行职责：谁+记了几笔+关怀开关） -->
+  <view class="v5-topbar">
+    <view class="v5-greet">
+      <text class="v5-greet-title">{{greeting || '记一笔'}}</text>
+      <view class="v5-count {{todayCount > 0 ? 'has' : ''}}">
+        <text class="v5-count-num">{{todayCount}}</text>
+        <text class="v5-count-label">笔今天</text>
       </view>
-      <mascot size="md" mood="{{state==='listening' ? 'think' : 'idle'}}" />
     </view>
-    <text class="hero-desc">按住说话，或直接打字。自动整理成商品、数量和金额。</text>
-    <view class="today-chip"><text class="chip-number">{{todayCount}}</text><text>今日已记</text></view>
-  </view>
-
-  <view class="mode-switch">
-    <view class="mode-option {{mode === 'voice' ? 'active' : ''}}" bindtap="switchToVoice">
-      <icon name="mic" size="34" color="{{mode==='voice' ? 'var(--green-950)' : 'var(--muted)'}}" /><text>语音记账</text>
-    </view>
-    <view class="mode-option {{mode === 'text' ? 'active' : ''}}" bindtap="switchToText">
-      <icon name="leaf" size="34" color="{{mode==='text' ? 'var(--green-950)' : 'var(--muted)'}}" /><text>文字记账</text>
+    <view class="elder-toggle-chip {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
+      <text>{{elderMode ? '✓ 大字' : 'Aa'}}</text>
     </view>
   </view>
 
+  <!-- ①' 记账 / 问经营 双态切换（语音问经营 2026-11）：只切提示与话术，
+       两种模式都由后端意图分流决定渲染军师卡还是记账确认卡 -->
+  <view class="v5-intent-switch">
+    <view class="v5-intent-btn {{!askMode ? 'active' : ''}}" bindtap="switchToLedgerMode"><text>记一笔账</text></view>
+    <view class="v5-intent-btn {{askMode ? 'active ask' : ''}}" bindtap="switchToAskMode"><text>问经营</text></view>
+  </view>
+
+  <!-- ② 录音舞台 · 首屏主角（语音模式） -->
   <block wx:if="{{mode === 'voice'}}">
-    <view class="voice-stage">
-      <!-- 声波纹（录音态跳动） -->
+    <view class="voice-stage v5-stage">
       <view class="wave-wrap {{state==='listening' ? 'on' : ''}}">
         <view class="wave-bar" wx:for="{{waveBars}}" wx:key="*this" style="--i:{{index}}"></view>
       </view>
-      <view class="voice-rings"><voice-button state="{{state}}" bind:start="onStart" bind:end="onEnd" bind:cancel="onCancel" /></view>
-      <text class="stage-tip" wx:if="{{state === 'idle'}}">例如：“今天进了白菜50斤，三毛一斤”</text>
-      <text class="stage-tip active" wx:elif="{{state === 'listening'}}">正在记录，松开后自动识别</text>
+      <view class="voice-rings {{state==='listening' ? 'listening' : ''}}"><voice-button state="{{state}}" bind:start="onStart" bind:end="onEnd" bind:cancel="onCancel" /></view>
+
+      <!-- 三步状态轨道：说出账 → 整理 → 确认（当前步高亮，其余弱化） -->
+      <view class="v5-steps" wx:if="{{!askMode}}">
+        <view class="v5-step {{state==='idle' || state==='listening' || state==='error' ? 'on' : 'done'}}">
+          <view class="v5-step-dot"></view><text>说出账</text>
+        </view>
+        <view class="v5-step-line {{state==='uploading' || asrText ? 'lit' : ''}}"></view>
+        <view class="v5-step {{state==='uploading' || (asrText && !showRecords) ? 'on' : showRecords ? 'done' : ''}}">
+          <view class="v5-step-dot"></view><text>AI 整理</text>
+        </view>
+        <view class="v5-step-line {{showRecords ? 'lit' : ''}}"></view>
+        <view class="v5-step {{showRecords ? 'on' : ''}}">
+          <view class="v5-step-dot"></view><text>确认入账</text>
+        </view>
+      </view>
+
+      <text class="stage-tip" wx:if="{{state === 'idle'}}">{{askMode ? '按住说话：「今天卖了多少」「哪些菜快断货」' : '按住说话：「今天进了白菜50斤，三毛一斤」'}}</text>
+      <text class="stage-tip active" wx:elif="{{state === 'listening'}}">正在听，松开后自动识别</text>
       <text class="stage-tip active" wx:elif="{{state === 'uploading'}}">上传中 {{uploadProgress}}%</text>
       <text class="stage-tip active" wx:elif="{{state === 'respeaking'}}">正在重说，说完点纠错卡上的按钮</text>
       <text class="stage-tip active" wx:elif="{{state === 'pending_retry'}}">网络异常，录音已暂存</text>
+      <text class="stage-tip active" wx:elif="{{askMode && advisorAnswer}}">军师答好了，答案在下面</text>
       <text class="stage-tip active" wx:else>正在把你的话整理成账目</text>
-      <!-- 上传进度条：仅在上传中且未到 100% 时显示 -->
+
       <view class="upload-progress" wx:if="{{state === 'uploading' && uploadProgress > 0 && uploadProgress < 100}}">
         <view class="upload-progress-bar" style="width:{{uploadProgress}}%"></view>
       </view>
-      <!-- 方言切换入口：与后端 Form(dialect) 对齐 -->
       <view class="dialect-chip" bindtap="chooseDialect" wx:if="{{state === 'idle'}}">方言：{{dialectLabel}}</view>
     </view>
   </block>
 
+  <!-- ②' 文字模式（含演示话术示例条，自首屏下沉至此；问经营模式换成问题示例） -->
   <block wx:if="{{mode === 'text'}}">
     <view class="text-panel">
-      <view class="input-head"><text>输入一笔经营流水</text><text class="input-count">{{textInput.length || 0}}/200</text></view>
-      <textarea class="text-input" value="{{textInput}}" placeholder="例如：卖了西瓜20斤，两块钱一斤" bindinput="onTextInput" maxlength="200" auto-height="{{true}}" />
-      <button class="btn-primary submit-text" bindtap="submitText" disabled="{{!textInput}}">识别并整理</button>
+      <view class="input-head"><text>{{askMode ? '问一句经营问题' : '输入一笔经营流水'}}</text><text class="input-count">{{textInput.length || 0}}/200</text></view>
+      <textarea class="text-input" value="{{textInput}}" placeholder="{{askMode ? '例如：今天卖了多少？哪些菜快断货？' : '例如：卖了西瓜20斤，两块钱一斤'}}" bindinput="onTextInput" maxlength="200" auto-height="{{true}}" />
+      <button class="btn-primary submit-text" bindtap="submitText" disabled="{{!textInput}}">{{askMode ? '问军师' : '识别并整理'}}</button>
+    </view>
+    <view class="demo-prompt-bar v5-demo">
+      <view class="demo-prompt-head">
+        <icon name="spark" size="24" color="var(--corn)" />
+        <text class="demo-prompt-title">{{askMode ? '问问军师（点一下就发出去）' : '试试这样说（点一下就填好）'}}</text>
+      </view>
+      <scroll-view scroll-x class="demo-prompt-scroll" enable-flex="{{true}}">
+        <block wx:if="{{askMode}}">
+          <view wx:for="{{askPrompts}}" wx:key="tag" class="demo-prompt-chip" data-text="{{item.text}}" bindtap="quickFillAskText">
+            <text class="demo-tag">{{item.tag}}</text>
+            <text class="demo-chip-text">{{item.label}}</text>
+          </view>
+        </block>
+        <block wx:else>
+          <view wx:for="{{demoPrompts}}" wx:key="tag" class="demo-prompt-chip" data-text="{{item.text}}" bindtap="quickFillDemoText">
+            <text class="demo-tag">{{item.tag}}</text>
+            <text class="demo-chip-text">{{item.label}}</text>
+          </view>
+        </block>
+      </scroll-view>
     </view>
   </block>
+
+  <!-- ③ 模式分段（舞台之下的轻量切换） -->
+  <view class="v5-mode-switch">
+    <view class="v5-mode-btn {{mode === 'voice' ? 'active' : ''}}" bindtap="switchToVoice">
+      <icon name="mic" size="30" color="{{mode==='voice' ? '#fff' : 'var(--muted)'}}" /><text>说话记</text>
+    </view>
+    <view class="v5-mode-btn {{mode === 'text' ? 'active' : ''}}" bindtap="switchToText">
+      <icon name="leaf" size="30" color="{{mode==='text' ? '#fff' : 'var(--muted)'}}" /><text>打字记</text>
+    </view>
+  </view>
 
   <!-- 流式字幕（逐字打印） -->
   <view class="subtitle" wx:if="{{streamingText}}">
@@ -61,6 +111,40 @@
   <view class="asr-card" wx:if="{{asrText}}">
     <view class="asr-head"><text class="asr-dot"></text><text>识别原文</text></view>
     <text class="asr-text">“{{asrText}}”</text>
+  </view>
+
+  <!-- 语音问经营：军师答案卡（复用参谋页经营军师卡结构；样式随本页 wxss）。
+       后端意图分流为 question 时由 _applyAdvisor 填充；问数不产生确认卡。 -->
+  <view class="qa-dialog-box advisor-inline" wx:if="{{advisorAnswer}}">
+    <view class="qa-msg user">
+      <view class="qa-bubble user"><text>{{advisorAnswer.question}}</text></view>
+    </view>
+    <view class="qa-msg ai">
+      <view class="qa-ai-header">
+        <icon name="spark" size="sm" color="var(--green-700)" />
+        <text class="qa-ai-name">经营军师</text>
+        <text class="qa-ai-badge {{advisorAnswer.fallback ? 'fallback' : ''}}">{{advisorAnswer.fallback ? '离线经验' : '已推演'}}</text>
+        <text class="qa-tts-btn" wx:if="{{ttsAvailable}}" bindtap="speakAnswer">播报</text>
+      </view>
+      <view class="qa-bubble ai">
+        <view class="qa-block">
+          <text class="qa-block-title">【经营研判】</text>
+          <text class="qa-block-text">{{advisorAnswer.analysis}}</text>
+        </view>
+        <view class="qa-block">
+          <text class="qa-block-title">【实操策略】</text>
+          <text class="qa-block-text">{{advisorAnswer.strategy}}</text>
+        </view>
+        <view class="qa-benefit-card">
+          <text class="qa-benefit-label">效益测算</text>
+          <text class="qa-benefit-num">{{advisorAnswer.benefit}}</text>
+        </view>
+        <view class="qa-actions-row" wx:if="{{advisorAnswer.route}}">
+          <button class="qa-action-btn" bindtap="goAskRoute">{{advisorAnswer.routeLabel}}</button>
+        </view>
+        <view class="qa-ask-again" bindtap="sayAgain"><text>再问一句</text></view>
+      </view>
+    </view>
   </view>
 
   <!-- 多意图：汇总条（逐条确认进度 + 一键全部确认） -->
@@ -74,7 +158,6 @@
     </view>
   </view>
 
-  <!-- 后端 warning（如部分内容没听清，整体仍可确认） -->
   <view class="parse-warning" wx:if="{{parseWarning}}"><text>{{parseWarning}}</text></view>
 
   <!-- 多意图：逐笔确认卡 -->
@@ -83,10 +166,8 @@
       <view class="multi-item-head">
         <text class="multi-item-tag {{item._confirmed ? 'ok' : ''}}">{{item._confirmed ? '已入账' : '第' + (index + 1) + '笔'}}</text>
       </view>
-      <!-- 时间语义提示（v3.3）：后端给出 time_hint（如「昨天」）时提醒记账归属日期 -->
       <view class="time-hint" wx:if="{{item.time_hint}}"><text>检测到『{{item.time_hint}}』：将记入今天，如需修改日期请到记录页处理</text></view>
       <record-card record="{{item}}" show-actions="{{!item._confirmed}}" bind:confirm="confirmRecord" bind:correct="correctAndConfirm" />
-      <!-- 词表外品名建议（v3.3）：没认出商品但给了候选词，点一下带出纠错卡 -->
       <view class="word-suggest" wx:if="{{!item._confirmed && !item.product && item.product_word}}">
         <text class="word-suggest-label">没认出这个商品，是不是：</text>
         <view class="word-suggest-chip" bindtap="pickSuggestedProduct" data-name="{{item.product_word}}" data-record="{{item}}">{{item.product_word}}</view>
@@ -94,7 +175,7 @@
     </view>
   </block>
 
-  <!-- 单条：渲染行为与旧版一致 -->
+  <!-- 单条确认卡 -->
   <block wx:if="{{parsed && !(parsedEvents && parsedEvents.length > 1)}}">
     <view class="time-hint" wx:if="{{parsed.time_hint}}"><text>检测到『{{parsed.time_hint}}』：将记入今天，如需修改日期请到记录页处理</text></view>
     <record-card record="{{parsed}}" show-actions="{{showRecords}}" bind:confirm="confirmRecord" bind:correct="correctAndConfirm" />
@@ -104,25 +185,18 @@
     </view>
   </block>
 
-  <!-- 页内纠错卡：商品 chips 点选 + 数字键盘 + 重说这一项（替代串行弹窗） -->
+  <!-- 页内纠错卡：商品 chips 点选 + 数字键盘 + 重说这一项 -->
   <view class="cp" wx:if="{{correction}}">
     <view class="cp-head">
-      <view>
-        <text class="cp-title">改一改这笔账</text>
-      </view>
+      <view><text class="cp-title">改一改这笔账</text></view>
       <text class="cp-close" bindtap="closeCorrection">收起</text>
     </view>
-
-    <!-- 类型/方向切换（v3.3）：ASR 把「卖」听成「买」、摊位费被记成进货时，直接改这笔账的类型；
-         选中值经 submitCorrection 写入 corrections.event_type 提交后端 -->
     <view class="cp-field">
       <text class="cp-label">这笔账的类型</text>
       <view class="cp-types">
         <view class="cp-type {{correction.event_type === item.value ? 'active' : ''}}" wx:for="{{typeOptions}}" wx:key="value" data-value="{{item.value}}" bindtap="pickTypeChip">{{item.label}}</view>
       </view>
     </view>
-
-    <!-- 商品选择（赊账/回款不需要商品，v3.4 起对 credit 隐藏，改填客户名） -->
     <view class="cp-field" wx:if="{{correction.event_type !== 'credit'}}">
       <text class="cp-label">商品（点一下就选好）</text>
       <view class="cp-chips" wx:if="{{correction.candidates.length > 0}}">
@@ -130,13 +204,10 @@
       </view>
       <input class="cp-input cp-input-text" type="text" value="{{correction.product}}" placeholder="列表没有？在这里改" bindinput="onCorrectProduct" />
     </view>
-
-    <!-- 客户名（v3.4 赊账/回款必填）：「老王赊了20块」的「老王」，确认后直写欠款本 -->
     <view class="cp-field" wx:if="{{correction.event_type === 'credit'}}">
       <text class="cp-label">客户名（赊账/回款给谁）</text>
       <input class="cp-input cp-input-text" type="text" value="{{correction.party}}" placeholder="如：老王" bindinput="onCorrectParty" />
     </view>
-
     <view class="cp-grid">
       <view class="cp-field" wx:if="{{correction.event_type !== 'credit'}}">
         <text class="cp-label">数量</text>
@@ -153,28 +224,30 @@
         </view>
       </view>
     </view>
-
     <view class="cp-respeak {{state === 'respeaking' ? 'on' : ''}}" bindtap="toggleRespeak">
       <icon name="mic" size="30" color="{{state === 'respeaking' ? 'var(--tomato)' : 'var(--green-700)'}}" />
       <text>{{state === 'respeaking' ? '正在说…说完点这里' : '重说这一项'}}</text>
     </view>
-
     <button class="btn-primary cp-submit" bindtap="submitCorrection" disabled="{{correction.submitting}}">保存并确认</button>
   </view>
 
   <view class="error-panel" wx:if="{{state === 'error'}}">
     <icon name="bulb" size="40" color="var(--red)" />
-    <view class="error-copy"><text class="error-title">这次没有听清</text><text class="error-desc">换个安静的地方，或改用文字输入。</text></view>
-    <button class="retry-btn" bindtap="sayAgain">重试</button>
+    <view class="error-copy">
+      <text class="error-title">{{micDenied ? '麦克风没打开' : '这次没有听清'}}</text>
+      <text class="error-desc">{{micDenied ? '语音记账需要麦克风权限，开启后再试；也可以先用文字。' : '换个安静的地方，或改用文字输入。'}}</text>
+    </view>
+    <button class="retry-btn" wx:if="{{micDenied}}" bindtap="openMicSetting">去开启</button>
+    <button class="retry-btn" wx:else bindtap="sayAgain">重试</button>
   </view>
 
-  <!-- 暂存重传面板：上传失败且已暂存时显示 -->
   <view class="error-panel pending-panel" wx:if="{{state === 'pending_retry'}}">
     <icon name="bulb" size="40" color="var(--corn)" />
     <view class="error-copy"><text class="error-title">网络异常，录音已暂存</text><text class="error-desc">连上网后点"重新上传"继续，或重新录一条。</text></view>
     <button class="retry-btn" bindtap="retryUpload">重新上传</button>
   </view>
 
+  <!-- 最近说过：分组收紧 -->
   <view class="section-head" wx:if="{{recentLogs.length > 0}}"><text class="section-title">最近说过</text><text class="section-caption">可撤销已记账</text></view>
   <view class="recent-list" wx:if="{{recentLogs.length > 0}}">
     <view wx:for="{{recentLogs}}" wx:key="id" class="recent-item">
@@ -185,7 +258,7 @@
       </view>
       <view class="recent-status">
         <text class="recent-tag {{item.status === 'confirmed' ? 'tag-green' : item.status === 'voided' ? 'tag-red' : 'tag-amber'}}">{{item.status === 'confirmed' ? '已记账' : item.status === 'voided' ? '已撤销' : '待确认'}}</text>
-        <text class="void-btn" wx:if="{{item.status === 'confirmed'}}" bindtap="voidRecord" data-id="{{item.id}}">撤销</text>
+        <text class="void-btn" wx:if="{{item.status === 'confirmed' && canVoid}}" bindtap="voidRecord" data-id="{{item.id}}">撤销</text>
       </view>
     </view>
   </view>

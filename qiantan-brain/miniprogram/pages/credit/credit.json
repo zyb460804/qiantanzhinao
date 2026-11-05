@@ -1,10 +1,11 @@
 {
-  "navigationBarTitleText": "经营镜像",
+  "navigationBarTitleText": "赊账客户",
   "usingComponents": {
-    "stock-chart": "/components/stock-chart/stock-chart",
-    "mascot": "/components/mascot/mascot"
+    "icon": "/components/icon/icon"
   },
   "navigationBarBackgroundColor": "#FFFFFF",
   "navigationBarTextStyle": "black",
+  "backgroundColor": "#f4f1e8",
+  "backgroundTextStyle": "dark",
   "enablePullDownRefresh": true
 }

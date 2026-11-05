@@ -9,6 +9,8 @@ var Theme = require('../../utils/theme');
 var Permissions = require('../../utils/permissions');
 var TimeFormat = require('../../utils/time-format'); // QA2-15 同类：UTC ISO 时间解析/格式化
 var push = require('../../utils/push'); // 经营提醒开关（PRD R5）→ /push/settings、/push/status
+var posOffline = require('../../utils/pos-offline'); // 收银台离线单队列（与 POS 页同一份数据）
+var storage = require('../../utils/storage');
 
 Page({
   data: {
@@ -16,6 +18,7 @@ Page({
     // ① 经营快照
     snapshotLoading: true,
     snapshotError: false,
+    snapshotLocked: false,
     todayRevenue: 0, todayRevenueDisplay: '0.00',
     todayOrders: 0, todayAov: '0.00', trendLabel: '—',
     weekTotal: 0, dayChangePct: null, dayChangeDir: '',
@@ -29,7 +32,7 @@ Page({
     // 身份切换条显隐：默认按上次检查的缓存渲染（''!==false → 首次视为有），再由 /staff 校正
     hasStaff: wx.getStorageSync('qt_has_staff') !== false,
     // 快捷操作可见性（老板全开，员工按权限过滤）
-    canDashboard: true,
+    canDashboard: true, staffPermissionSummary: '', canManageSettings: true,
     canPos: true,
     canPurchase: true,
 
@@ -43,24 +46,35 @@ Page({
     quickTools: [
       { page: 'stocktake', name: '盘点', glyph: '盘', tone: 'blue' },
       { page: 'ops', url: '/pages/ops/ops?tab=waste', name: '报损', glyph: '损', tone: 'corn' },
+      { page: 'credit', name: '赊账客户', glyph: '欠', tone: 'corn' },
       { page: 'finance', name: '财务', glyph: '财', tone: 'green' },
       { page: 'catalog', name: '商品目录', glyph: '录', tone: 'blue' },
     ],
     // v3.3 入口去重：经营镜像(快捷操作)/数据导出(财务tab)/临期清货(库存页场景入口)/设备管理(设备与同步区) 均已有更顺的入口
+    // v3.4 调研重组（2026-10-23）：常用=高频经营动作直达；进阶=低频工具折叠。
+    //    熟客雷达/今日特价牌为市场调研新增（会员熟客 + 促销叫卖是摊贩两大刚需）。
     moreTools: [
       // report 已移入 pkg-insight 分包，goDeep 优先取 url 跳转；page 名保留供 Permissions.can 过滤
       { page: 'report', url: '/pkg-insight/report/report', name: '经营报告', glyph: '报', tone: 'blue' },
-      { page: 'sandbox', name: '决策沙盘', glyph: '算', tone: 'corn' },
+      { page: 'insight', url: '/pkg-insight/insight/insight', name: '智能分析', glyph: '析', tone: 'green' },
+      { page: 'regulars', url: '/pkg-insight/regulars/regulars', name: '熟客雷达', glyph: '客', tone: 'corn' },
+      { page: 'preorders', name: '预订留货', glyph: '订', tone: 'green' },
+      { page: 'promo', url: '/pkg-settings/promo-board/promo-board', name: '特价牌', glyph: '牌', tone: 'corn' },
       { page: 'calendar', name: '经营日历', glyph: '历', tone: 'blue' },
-      { page: 'vision', name: '拍照识货', glyph: '识', tone: 'blue' },
       { page: 'supplier', name: '供应商', glyph: '供', tone: 'corn' },
+    ],
+    // 进阶工具（低频下沉，默认折叠）：沙盘/识货/追溯/员工
+    advTools: [
+      { page: 'sandbox', name: '决策沙盘', glyph: '算', tone: 'blue' },
+      { page: 'vision', name: '拍照识货', glyph: '识', tone: 'blue' },
       { page: 'trace', name: '安全追溯', glyph: '溯', tone: 'green' },
-      { page: 'staff', name: '员工管理', glyph: '员', tone: 'corn' },
+      { page: 'staff', name: '员工管理', glyph: '员', tone: 'green' },
     ],
     moreOpen: false,
 
     // ⑤ 摊位设置入口（详情页：/pkg-settings/stall-settings/stall-settings）
     merchantName: '',
+    planName: '', planIsAi: false,   // 订阅方案（tenant/subscription 只读，2026-10-24 机会 C）
     stallSummary: '',
 
     // ⑦ 关于
@@ -80,17 +94,38 @@ Page({
     this.loadDevices();
     this.refreshPurchasePending();
     this._loadPushSetting();
+    this._loadPlanStatus();
   },
 
   // ── 员工身份切换（权限体系）──────────────────────────────
-  _ROLE_LABELS: { owner: '老板', manager: '店长', cashier: '收银员', market_admin: '市场管理' },
+  _ROLE_LABELS: {
+    owner: '老板', manager: '店长', cashier: '收银员',
+    purchaser: '采购员', stocker: '理货员', market_admin: '市场管理',
+  },
 
   _syncStaffMode: function () {
     var staff = app.globalData.currentStaff;
+    var summary = '';
     if (staff) {
       staff.roleLabel = this._ROLE_LABELS[staff.role] || staff.role;
+      // 把权限键翻译成摊主/员工都能看懂的「能做什么」
+      var labels = {
+        view_profit: '看经营数据', change_price: '改价', purchase_confirm: '采购验收',
+        supplier_payment: '供应商付款', credit_sale: '收银/赊账', order_refund: '退款',
+        inventory_adjust: '库存调整', record_waste: '报损', daily_settle: '日结',
+        void_record: '撤销记录', export_data: '导出', manage_staff: '员工管理',
+        batch_lock: '批次锁定', batch_destroy: '批次销毁',
+      };
+      var perms = staff.permissions || [];
+      var names = perms.map(function (p) { return labels[p]; }).filter(Boolean);
+      summary = names.slice(0, 4).join('、');
+      if (names.length > 4) summary += ' 等';
     }
-    this.setData({ staffMode: app.isStaffMode(), currentStaff: staff });
+    this.setData({
+      staffMode: app.isStaffMode(), currentStaff: staff,
+      staffPermissionSummary: summary,
+      canManageSettings: app.canManageSettings(),
+    });
     this._applyToolGroups();
     this._applyQuickActions();
   },
@@ -110,14 +145,15 @@ Page({
     }).catch(function () { /* 拉取失败沿用缓存值，避免闪隐 */ });
   },
 
-  /** 按当前身份过滤工具入口：老板全量，员工只保留有权限页面（常用+更多同规则） */
+  /** 按当前身份过滤工具入口：老板全量，员工只保留有权限页面（常用+进阶同规则） */
   _applyToolGroups: function () {
     if (!this._allQuickTools) {
       this._allQuickTools = this.data.quickTools;
       this._allMoreTools = this.data.moreTools;
+      this._allAdvTools = this.data.advTools;
     }
     if (!app.isStaffMode()) {
-      this.setData({ quickTools: this._allQuickTools, moreTools: this._allMoreTools });
+      this.setData({ quickTools: this._allQuickTools, moreTools: this._allMoreTools, advTools: this._allAdvTools });
       return;
     }
     var permissions = (app.globalData.currentStaff && app.globalData.currentStaff.permissions) || [];
@@ -129,6 +165,7 @@ Page({
     this.setData({
       quickTools: filterByPerm(this._allQuickTools),
       moreTools: filterByPerm(this._allMoreTools),
+      advTools: filterByPerm(this._allAdvTools),
     });
   },
 
@@ -212,6 +249,9 @@ Page({
               // 3. 调登录
               app.switchToStaff(chosen.staff_id, pin).then(function () {
                 self._syncStaffMode();
+                // 立即按员工权限重算快照/设备，避免老板的经营数字残留到员工身份
+                self.loadSnapshot();
+                self.loadDevices();
                 wx.showToast({ title: '已切换为 ' + chosen.name, icon: 'success' });
               }).catch(function (err) {
                 var msg = (err && err.body && (err.body.detail || err.body.message)) || 'PIN 错误或网络异常';
@@ -242,16 +282,22 @@ Page({
   // ── ① 经营快照 ──────────────────────────────
   loadSnapshot: function (onSuccess, onError) {
     var self = this;
+    // 员工无 view_profit：不请求经营接口，直接显示「仅老板可见」，避免报错误导
+    if (!this.data.canDashboard) {
+      this.setData({ snapshotLoading: false, snapshotError: false, snapshotLocked: true });
+      if (onSuccess) onSuccess();
+      return;
+    }
     // 代际守卫（QA2-06）：身份切换/退出后旧 token 的在飞请求若 401/后到，
     // 不允许回写页面（避免刚清掉的错误横幅/旧身份态被旧响应翻回来）。
     var gen = (this._snapshotGen = (this._snapshotGen || 0) + 1);
-    this.setData({ snapshotLoading: true });
+    this.setData({ snapshotLoading: true, snapshotLocked: false });
 
     Promise.all([
-      app.request({ url: '/twin/dashboard' }).catch(function () { return null; }),
-      app.request({ url: '/reports/daily' }).catch(function () { return null; }),
+      app.request({ url: '/twin/dashboard', silentError: true }).catch(function () { return null; }),
+      app.request({ url: '/reports/daily', silentError: true }).catch(function () { return null; }),
       // /reports/daily 不返回 week_total_revenue，改从 /reports/weekly 取 week_revenue
-      app.request({ url: '/reports/weekly' }).catch(function () { return null; }),
+      app.request({ url: '/reports/weekly', silentError: true }).catch(function () { return null; }),
     ]).then(function (results) {
       if (gen !== self._snapshotGen) return;
       var dash = results[0];
@@ -307,15 +353,34 @@ Page({
   },
 
   // ── ③ 设备与同步 ────────────────────────────
+  /** BUG-021：合并统计旧队列 + POS 离线单剩余条数。
+   *  角标与「同步」结果提示共用同一口径，避免只看 POS stats 时误报「同步完成」。
+   */
+  _offlineQueueTotal: function () {
+    try {
+      // offline-sync 经 storage.set 直存原生数组（utils/offline-sync.js _write），
+      // getStorageSync 返回的就是数组，不能 JSON.parse；历史 JSON 字符串形态兼容。
+      var raw = wx.getStorageSync('qt_offline_queue');
+      var queue = Array.isArray(raw) ? raw : [];
+      if (typeof raw === 'string' && raw) {
+        try { queue = JSON.parse(raw) || []; } catch (err) { queue = []; }
+      }
+      var pending = 0;
+      // H-M02：角标只统计当前商户的条目（无归属历史条目同步引擎已拒发，也计入提醒）
+      var mid = app.getMerchantId();
+      // 队列内条目均为未同步，无需再按字段判定
+      queue.forEach(function (item) {
+        if (item && (!item.merchant_id || item.merchant_id === mid)) pending++;
+      });
+      var posStats = posOffline.counts(mid);
+      return pending + posStats.pending + posStats.failed;
+    } catch (e) { return 0; }
+  },
+
   loadDevices: function () {
     var self = this;
-    // 离线队列
-    try {
-      var queue = JSON.parse(wx.getStorageSync('qt_offline_queue') || '[]');
-      var pending = 0;
-      queue.forEach(function (item) { if (!item.synced) pending++; });
-      this.setData({ offlineQueueCount: pending });
-    } catch (e) {}
+    // 离线队列角标：合并统计，口径与 triggerSync 提示一致（BUG-021）
+    this.setData({ offlineQueueCount: this._offlineQueueTotal() });
 
     // 设备状态
     app.request({ url: '/devices' }).catch(function () { return null; }).then(function (data) {
@@ -342,14 +407,33 @@ Page({
   },
 
   triggerSync: function () {
-    // 同步是 Promise，必须链式 catch；try/catch 只能捕获 sync() 同步抛错。
+    var self = this;
+    if (this._syncing) return;
+    this._syncing = true;
+    wx.showLoading({ title: '正在同步…', mask: true });
+    // 同步是 Promise，必须链式 catch；try/catch 只能捕获同步抛错。
+    var legacy = Promise.resolve(null);
     try {
-      require('../../utils/offline-sync').getQueue().sync()
-        .then(function () { wx.showToast({ title: '同步成功', icon: 'success' }); })
-        .catch(function () { wx.showToast({ title: '同步失败，请稍后重试', icon: 'none' }); });
-    } catch (e) {
-      wx.showToast({ title: '同步组件加载失败', icon: 'none' });
-    }
+      legacy = require('../../utils/offline-sync').getQueue().sync().catch(function () { return null; });
+    } catch (e) {}
+    var pos = posOffline.sync({
+      merchantId: app.getMerchantId() || null,
+      request: function (options) { return app.request(options); },
+    }).catch(function () { return null; });
+
+    Promise.all([legacy, pos]).then(function (res) {
+      self._syncing = false;
+      wx.hideLoading();
+      self.loadDevices();
+      // BUG-021：以合并队列真实剩余数判定，不能只看 POS stats（res[1]），
+      // 否则旧队列仍有 pending/failed 时会误报「同步完成」而角标仍非 0。
+      var remaining = self._offlineQueueTotal();
+      if (remaining > 0) {
+        wx.showToast({ title: '还有 ' + remaining + ' 笔未同步，请到收银台重试', icon: 'none', duration: 2500 });
+      } else {
+        wx.showToast({ title: '同步完成', icon: 'success' });
+      }
+    });
   },
 
   // ── ⑤ 摊位设置入口 ──────────────────────────
@@ -357,6 +441,8 @@ Page({
   _loadMerchantName: function () {
     this.setData({
       merchantName: app.globalData.merchantName || wx.getStorageSync('merchantName') || '',
+      // 登录账号（登录页 admin/admin123 写入）—— 与登录页展示同一身份信息
+      loginAccount: wx.getStorageSync('loginAccount') || '',
     });
   },
 
@@ -387,6 +473,11 @@ Page({
    * 接口失败静默容错：UI 回滚为后端真实值，不弹错、不阻塞页面。
    */
   onPushToggle: function (e) {
+    if (!app.canManageSettings()) {
+      wx.showToast({ title: '当前身份无权限修改摊位提醒', icon: 'none' });
+      this.setData({ pushEnabled: !e.detail.value });
+      return;
+    }
     var self = this;
     var enabled = !!(e && e.detail && e.detail.value);
     this.setData({ pushEnabled: enabled });
@@ -409,8 +500,8 @@ Page({
           .then(function () {
             app.clearLogin();
             wx.showToast({ title: '已退出登录', icon: 'success' });
-            // 重启到首页，触发 ensureLogin 重新登录
-            wx.reLaunch({ url: '/pages/index/index' });
+            // 回登录页重新登录（账号密码登录确定性回到原摊位数据）
+            wx.reLaunch({ url: '/pages/login/login' });
           });
       },
     });
@@ -420,6 +511,7 @@ Page({
   goQuick: function (e) {
     var page = e.currentTarget.dataset.page;
     if (!page) return;
+    if (page === 'dashboard') { try { wx.setStorageSync('qt_inventory_view', 'board'); } catch (e) {} wx.switchTab({ url: '/pages/inventory/inventory' }); return; }
     if (page === 'voice' || page === 'inventory' || page === 'advisor') wx.switchTab({ url: '/pages/' + page + '/' + page });
     else wx.navigateTo({ url: '/pages/' + page + '/' + page });
   },
@@ -439,8 +531,36 @@ Page({
   },
 
   goDevices: function () { wx.navigateTo({ url: '/pkg-settings/devices/devices' }); },
-  goDashboard: function () { wx.navigateTo({ url: '/pages/dashboard/dashboard' }); },
-  goStallSettings: function () { wx.navigateTo({ url: '/pkg-settings/stall-settings/stall-settings' }); },
+  // 经营镜像已并入库存页看板视图（2026-10-24 拆页并仓）：switchTab 不能带参，借 storage 传视图书签
+  goDashboard: function () {
+    try { wx.setStorageSync('qt_inventory_view', 'board'); } catch (e) {}
+    wx.switchTab({ url: '/pages/inventory/inventory' });
+  },
+  /** 订阅方案状态（只读展示；AI 版售卖走运营台/后续自助升级端点） */
+  _loadPlanStatus: function () {
+    var self = this;
+    app.request({ url: '/tenant/subscription' })
+      .then(function (d) {
+        self.setData({
+          planName: (d && d.plan_name) || '',
+          planIsAi: !!(d && d.plan_code === 'stall_ai'),
+        });
+      })
+      .catch(function () { self.setData({ planName: '' }); });
+  },
+
+  goStallSettings: function () {
+    if (!app.canManageSettings()) {
+      wx.showToast({ title: '当前身份无权限修改摊位设置', icon: 'none' });
+      return;
+    }
+    wx.navigateTo({ url: '/pkg-settings/stall-settings/stall-settings' });
+  },
+
+  // BUG-022：组件总览页（含减少动效开关）入口，设计文档 §七 要求可达
+  goStyleguide: function () {
+    wx.navigateTo({ url: '/pages/styleguide/styleguide' });
+  },
 
   // ── ⑥ 帮助与反馈 ─────────────────────────────
   showFeedback: function () {
@@ -486,4 +606,96 @@ Page({
   },
   showPrivacy: function () { wx.navigateTo({ url: '/pkg-settings/doc/doc?type=privacy' }); },
   showTerms: function () { wx.navigateTo({ url: '/pkg-settings/doc/doc?type=terms' }); },
+
+  // ── ★ 竞赛答辩与演示模式 ────────────────────────
+  // 修复（MOD-50）：演示数据会写入真实商户的首页缓存并覆盖快照显示——
+  // ① 仅摊主可用（员工误触会把假营收当成真实台账看板）；
+  // ② 注入前二次确认并明确告知影响与撤销方式。
+  openCompetitionDemo: function () {
+    var self = this;
+    if (app.isStaffMode && app.isStaffMode()) {
+      wx.showToast({ title: '演示模式仅摊主可用', icon: 'none' });
+      return;
+    }
+    var haptic = require('../../utils/haptic');
+    haptic.light();
+    wx.showActionSheet({
+      itemList: ['注入大赛高光全景演示数据', '查看 3 分钟评委路演剧本路线', '清空演示缓存恢复默认'],
+      success: function (res) {
+        if (res.tapIndex === 0) {
+          self.seedCompetitionData();
+        } else if (res.tapIndex === 1) {
+          self.showCompetitionPitchGuide();
+        } else if (res.tapIndex === 2) {
+          wx.removeStorageSync('homeCache'); // 清理历史全局键
+          wx.removeStorageSync(storage.homeCacheKey(app.getMerchantId()));
+          wx.showToast({ title: '已恢复初始状态', icon: 'success' });
+          self.loadSnapshot();
+        }
+      }
+    });
+  },
+
+  seedCompetitionData: function () {
+    var self = this;
+    var haptic = require('../../utils/haptic');
+    haptic.medium();
+    // 二次确认：演示数据写入真实商户缓存，误触后首页即展示假营收
+    wx.showModal({
+      title: '注入演示数据？',
+      content: '将把虚构经营数据（¥2,468.50 等）写入本摊位首页缓存并立即覆盖显示，非真实台账。可在本页「清空演示缓存恢复默认」撤销。',
+      confirmText: '确认注入',
+      cancelText: '取消',
+      success: function (r) { if (r.confirm) self._seedCompetitionDataInner(); }
+    });
+  },
+
+  _seedCompetitionDataInner: function () {
+    var demoHomeCache = {
+      ts: Date.now(),
+      todayRevenue: 2468.50,
+      todayCost: 1680.00,
+      todayProfit: 788.50,
+      todayPurchaseCost: 1250.00,
+      riskScore: 28,
+      expiringCount: 2,
+      inventoryCategoryCount: 18,
+      inStockCount: 16,
+      lowStockCount: 3,
+      recentRecords: [
+        { id: 1, display_text: '卖了番茄 15 斤 45 元 · 微信收款' },
+        { id: 2, display_text: '进了大葱 50 斤 75 元 · 已关联今日采购单' },
+        { id: 3, display_text: '老王赊账 20 元番茄 · 记入赊账台账' }
+      ],
+      todayTasks: [
+        { id: 'weather_rain', tone: 'warn', glyph: '雨', title: '下午暴雨预警', desc: '预计降雨导致客流减少，叶菜类建议提前降价促销清库。', action: '看策略', route: 'advisor' },
+        { id: 'low_stock', tone: 'normal', glyph: '购', title: '3 项商品库存见底', desc: '土豆、大葱、青椒低于安全阈值，请尽快生成采购单。', action: '去采购', route: 'purchase' }
+      ]
+    };
+    wx.setStorageSync(storage.homeCacheKey(app.getMerchantId()), demoHomeCache);
+    this.setData({
+      todayRevenueDisplay: '2,468.50',
+      todayOrders: 42,
+      todayAov: '58.8',
+      dayChangePct: 18.5,
+      dayChangeDir: 'up',
+      trendLabel: '经营向好',
+      purchasePending: 3
+    });
+    wx.showModal({
+      title: '【演示数据】已注入',
+      content: '以下为虚构演示数据（非真实台账）：\n• 今日营收 ¥2,468.50 · 毛利 ¥788.50\n• 42 单 · 客单价 ¥58.8\n• 2 批次临期预警 + 3 种缺货商品\n\n可用本页「清空演示缓存恢复默认」撤销。',
+      showCancel: false,
+      confirmText: '去经营台查看'
+    });
+  },
+
+  showCompetitionPitchGuide: function () {
+    wx.showModal({
+      title: '大赛路演 3 分钟黄金答辩路线',
+      content: '1. 痛点：菜市场摊主算账慢、记账烦、烂菜损耗高达20%。\n2. 亮点1：语音流式多意图记账（一句话自动拆分进销存与赊账）。\n3. 亮点2：虚拟/BLE电子秤直连 + 一键抹零收银。\n4. 亮点3：气象动力学与报童模型AI进货定价决策。\n5. 亮点4：微信采购单1秒发群与晚市打烊复盘三件事。\n6. 架构：端云协同 + 离线高可用（极端菜市断网不瘫痪）。',
+      showCancel: false,
+      confirmText: '收到'
+    });
+  },
 });

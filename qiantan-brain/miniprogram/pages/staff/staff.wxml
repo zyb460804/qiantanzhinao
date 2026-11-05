@@ -35,7 +35,7 @@
   };
 </wxs>
 
-<view class="page-shell staff-page {{skinClass}}">
+<view class="page-shell staff-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
 
   <!-- Hero -->
   <view class="page-hero staff-hero">
@@ -43,6 +43,73 @@
     <text class="hero-title">员工管理</text>
     <text class="hero-desc">管理店员角色与操作权限</text>
   </view>
+
+  <!-- 交接班对账快照（调研新增：收摊/换班时对钱，不算账） -->
+  <view class="card shift-card" wx:if="{{!shiftEmpty}}">
+    <view class="row-between">
+      <view class="shift-head">
+        <text class="shift-title">交接班对账</text>
+        <text class="shift-date">{{shiftDate}}</text>
+      </view>
+      <view class="shift-copy" bindtap="copyShiftText">复制交接文本</view>
+    </view>
+    <view class="shift-rows">
+      <view class="shift-row" wx:for="{{shiftChannels}}" wx:key="method">
+        <text class="shift-label">{{item.label}}</text>
+        <text class="shift-count">{{item.count}} 笔</text>
+        <text class="shift-amt">¥{{item.amount}}</text>
+      </view>
+    </view>
+    <view class="shift-total">
+      <text>实收净额</text>
+      <text class="shift-net">¥{{shiftNet}}</text>
+    </view>
+    <view class="shift-foot">
+      收款 ¥{{shiftReceived}}<text wx:if="{{shiftRefund > 0}}"> · 退款 ¥{{shiftRefund}}</text>
+      · 挂单 {{shiftOrders.held || 0}} · 赊账 {{shiftOrders.credit || 0}} · 退款单 {{shiftOrders.refunded || 0}}
+    </view>
+  </view>
+
+  <!-- 团队概览（修复 MOD-17：删除无数据源的「打卡出勤 100%/敏感违规 0 笔」假考勤，
+       系统无考勤/违规模型，改为真实在册口径） -->
+  <view class="staff-roster-card" wx:if="{{staffList.length > 0}}">
+    <view class="roster-head">
+      <view>
+        <text class="roster-title">团队概览</text>
+        <text class="roster-desc">独立员工微信登录 · 操作留审计记录</text>
+      </view>
+    </view>
+    <view class="roster-grid">
+      <view class="roster-cell">
+        <text class="roster-num">{{staffList.length}}</text>
+        <text class="roster-label">在册员工</text>
+      </view>
+      <view class="roster-cell">
+        <text class="roster-num">{{roleOptions.length}}</text>
+        <text class="roster-label">岗位角色</text>
+      </view>
+      <view class="roster-cell">
+        <text class="roster-num">{{inactiveCount}}</text>
+        <text class="roster-label">已停用</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- 交接班对账（修复 MOD-17：写死「老王/阿芳」的排班时间轴已移除；
+       交割单改用 /ops/shift-summary 真实收款数据生成，见 openHandoverModal） -->
+  <view class="staff-roster-card shift-roster-card">
+    <view class="roster-head">
+      <view>
+        <text class="roster-title">交接班对账</text>
+        <text class="roster-desc">按今日真实收款流水生成交割单</text>
+      </view>
+      <button class="btn-handover-entry" bindtap="openHandoverModal">生成交接班对账 ›</button>
+    </view>
+    <view class="shift-foot">上方「今日收款」为 /ops/shift-summary 真实数据，交割单据此生成。</view>
+  </view>
+
+  <!-- 修复（MOD-17）：原「控损激励」看板（3.8%/¥1,450/¥435 与「随月底打入
+       员工微信零钱」）为虚构数据且不存在打款能力，已整体移除。 -->
 
   <!-- 操作栏 -->
   <view class="staff-toolbar">
@@ -89,6 +156,7 @@
       <mascot size="md" mood="idle"/>
       <text class="empty-title">还没有员工</text>
       <text>添加员工后，他们可用自己的身份登录并按角色限权操作，不用共享你的微信。</text>
+      <button class="btn-primary" bindtap="openForm" data-mode="create" style="margin-top:24rpx;width:320rpx;">+ 添加第一位员工</button>
     </view>
     <view class="staff-list">
       <view wx:for="{{staffList}}" wx:key="staff_id" class="staff-card {{expandedId === item.staff_id ? 'expanded' : ''}}">
@@ -141,7 +209,7 @@
       </view>
       <view class="form-field">
         <text class="form-label">PIN 码</text>
-        <input class="form-input" type="number" placeholder="4-6位数字, 可选" value="{{form.pin_code}}" data-field="pin_code" bindinput="onFormField" maxlength="6" />
+        <input class="form-input" type="number" placeholder="{{formMode === 'create' ? '4-6位数字（创建时必填）' : '不修改请留空'}}" value="{{form.pin_code}}" data-field="pin_code" bindinput="onFormField" maxlength="6" />
         <text class="form-clear-pin" wx:if="{{formMode === 'edit' && formPinCleared}}" >已标记清空</text>
         <button class="btn-ghost btn-sm form-clear-btn" wx:if="{{formMode === 'edit' && !formPinCleared}}" catchtap="clearPin">清空已有 PIN</button>
       </view>
@@ -152,5 +220,27 @@
       </view>
     </view>
   </view>
+
+  <!-- ═══ 早晚班交接班对账弹窗 ═══ -->
+  <view class="mask" wx:if="{{showHandoverModal}}" catchtap="closeHandoverModal">
+    <view class="staff-modal-dialog" catchtap="stopMaskTap">
+      <view class="smd-head">
+        <text class="smd-icon">📋</text>
+        <view class="smd-titles">
+          <text class="smd-title">早晚班交接班对账交割单</text>
+          <text class="smd-sub">责任明确 · 现钞/流水/报损双人核对</text>
+        </view>
+      </view>
+      <view class="smd-body">
+        <text class="smd-text">{{handoverSummaryText}}</text>
+      </view>
+      <view class="smd-footer">
+        <button class="smd-btn-confirm" bindtap="confirmHandover">确认交接并复制交割单</button>
+        <button class="smd-btn-close" bindtap="closeHandoverModal">关闭</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 修复（MOD-17）：控损激励细则弹窗已随虚构激励块移除 -->
 
 </view>

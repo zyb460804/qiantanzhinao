@@ -1,9 +1,14 @@
 <!-- 经营报告 — 每日/每周/月度经营状况与 AI 总结 -->
-<view class="page-shell report-page {{skinClass}}">
+<view class="page-shell report-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
 
   <!-- 顶部 hero -->
   <view class="page-hero report-hero rise">
-    <view class="hero-kick">经营报告</view>
+    <view class="row-between">
+      <view class="hero-kick">经营报告</view>
+      <view class="elder-toggle-chip {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
+        <text>{{elderMode ? '✓ 大字关怀' : 'Aa 大字'}}</text>
+      </view>
+    </view>
     <text class="hero-title">经营报告</text>
     <text class="hero-desc">{{rangeLabel}} · 更新于 {{refreshTime}}</text>
 
@@ -12,6 +17,12 @@
       <view class="range-tab {{activeTab === 'daily' ? 'active' : ''}}" data-tab="daily" bindtap="switchTab">今日</view>
       <view class="range-tab {{activeTab === 'weekly' ? 'active' : ''}}" data-tab="weekly" bindtap="switchTab">近7日</view>
       <view class="range-tab {{activeTab === 'monthly' ? 'active' : ''}}" data-tab="monthly" bindtap="switchTab">近30日</view>
+    </view>
+    <view class="hero-share-action">
+      <button class="hero-share-btn" bindtap="openShareCard">
+        <text class="hero-share-icon">⚡</text>
+        <text>生成今日经营战报大字报</text>
+      </button>
     </view>
   </view>
 
@@ -45,6 +56,7 @@
     <mascot size="md" mood="idle"></mascot>
     <text>{{errorText || '暂无经营数据'}}</text>
     <text class="empty-tip">{{errorText ? '检查网络或下拉刷新重试' : '开始记账后即可查看报告'}}</text>
+    <button wx:if="{{errorText}}" class="btn-secondary" style="margin-top:20rpx;" bindtap="retryLoad">重新加载</button>
   </view>
 
   <!-- 数据内容 -->
@@ -104,14 +116,25 @@
       </view>
     </view>
 
-    <!-- 销量排行榜 -->
+    <!-- 销量排行榜（升级：杂音过滤与动销TOP10聚焦） -->
     <view class="block">
       <view class="section-head">
         <text class="section-title">销量排行榜</text>
-        <text class="section-caption">{{salesRanking.length}} 个商品</text>
+        <text class="section-caption">{{(filteredSalesRanking.length > 0 ? filteredSalesRanking.length : salesRanking.length)}} 个商品</text>
       </view>
-      <view class="card rank-card" wx:if="{{salesRanking.length > 0}}">
-        <view class="rank-row" wx:for="{{salesRanking}}" wx:key="product_id" wx:for-index="idx">
+
+      <!-- 排行榜杂音过滤条 -->
+      <view class="rank-filter-bar">
+        <view class="rfb-chips">
+          <text class="rf-chip {{rankFilterMode==='hideZero'?'active':''}}" data-mode="hideZero" bindtap="changeRankFilterMode">🛡️ 仅动销商品</text>
+          <text class="rf-chip {{rankFilterMode==='top10'?'active':''}}" data-mode="top10" bindtap="changeRankFilterMode">🏆 TOP 10 爆款</text>
+          <text class="rf-chip {{rankFilterMode==='all'?'active':''}}" data-mode="all" bindtap="changeRankFilterMode">全部商品</text>
+        </view>
+        <text class="rf-badge" wx:if="{{rankNoiseCount > 0}}">已过滤 {{rankNoiseCount}} 个零动销</text>
+      </view>
+
+      <view class="card rank-card" wx:if="{{filteredSalesRanking.length > 0 || salesRanking.length > 0}}">
+        <view class="rank-row" wx:for="{{(filteredSalesRanking.length > 0 ? filteredSalesRanking : salesRanking)}}" wx:key="product_id" wx:for-index="idx">
           <view class="rank-num rank-{{idx < 3 ? idx + 1 : 'normal'}}">{{idx + 1}}</view>
           <view class="rank-info">
             <view class="rank-name">{{item.product_name}}</view>
@@ -127,7 +150,50 @@
       </view>
       <view wx:else class="empty-state card">
         <mascot size="sm" mood="idle"></mascot>
-        <text>暂无销量数据</text>
+        <text class="empty-desc">暂无销量数据</text>
+      </view>
+    </view>
+
+    <!-- 生鲜 ABC 价值分类矩阵 -->
+    <view class="block">
+      <view class="section-head">
+        <text class="section-title">生鲜 ABC 价值法则</text>
+        <text class="section-caption">帕累托 80/20 利润与周转矩阵</text>
+      </view>
+      <view class="card abc-matrix-card">
+        <!-- A 类 -->
+        <view class="abc-row class-a">
+          <view class="abc-head-row">
+            <view class="abc-badge tag-green">A 类核心爆款 (前 70% 营收)</view>
+            <text class="abc-strategy">策略：高动销利器 · 重点保供 · 严防缺货</text>
+          </view>
+          <view class="abc-items">
+            <text wx:for="{{abcClassA}}" wx:key="name" class="abc-chip chip-green">{{item.name}} · ¥{{item.revenue}}</text>
+            <text wx:if="{{!abcClassA.length}}" class="abc-empty">暂无此梯队商品</text>
+          </view>
+        </view>
+        <!-- B 类 -->
+        <view class="abc-row class-b">
+          <view class="abc-head-row">
+            <view class="abc-badge tag-corn">B 类平稳走量 (20% 营收)</view>
+            <text class="abc-strategy">策略：毛利基石 · 维持常态库存 · 适时搭售</text>
+          </view>
+          <view class="abc-items">
+            <text wx:for="{{abcClassB}}" wx:key="name" class="abc-chip chip-corn">{{item.name}} · ¥{{item.revenue}}</text>
+            <text wx:if="{{!abcClassB.length}}" class="abc-empty">暂无此梯队商品</text>
+          </view>
+        </view>
+        <!-- C 类 -->
+        <view class="abc-row class-c">
+          <view class="abc-head-row">
+            <view class="abc-badge tag-tomato">C 类长尾滞销 (后 10% 营收)</view>
+            <text class="abc-strategy">策略：易腐死损重灾区 · 严格控量 · 临期速清</text>
+          </view>
+          <view class="abc-items">
+            <text wx:for="{{abcClassC}}" wx:key="name" class="abc-chip chip-tomato">{{item.name}} · ¥{{item.revenue}}</text>
+            <text wx:if="{{!abcClassC.length}}" class="abc-empty">暂无此梯队商品</text>
+          </view>
+        </view>
       </view>
     </view>
 
@@ -149,8 +215,8 @@
         </view>
       </view>
       <view wx:else class="empty-state card">
-        <text>✓</text>
-        <text>{{activeTab === 'daily' ? '暂无滞销商品' : '暂无损耗记录'}}</text>
+        <text class="empty-icon">✓</text>
+        <text class="empty-desc">{{activeTab === 'daily' ? '暂无滞销商品' : '暂无损耗记录'}}</text>
       </view>
     </view>
 
@@ -215,6 +281,56 @@
       <view class="btn-secondary voice-btn" bindtap="goVoice">去记账</view>
     </view>
 
+    <!-- 修复（MOD-04）：原「普惠金融征信画像」整块为硬编码假数据（信用分 792/授信额度/四维
+         得分），且「征信证明函」属向第三方出示的伪造金融文件，风险极高——已整体移除。
+         系统无征信评估模型，不得输出任何信用评分/授信额度。 -->
+
     <view class="safe-bottom"></view>
   </block>
+
+  <!-- ═══ 微信经营战报大字报弹窗 ═══ -->
+  <view class="share-card-mask" wx:if="{{showReportCardModal}}" catchtap="closeShareCard">
+    <view class="share-card-dialog" catchtap="stopMaskTap">
+      <view class="share-poster">
+        <view class="poster-head">
+          <text class="poster-stall">{{stallName || '千摊智脑 · 生鲜示范商户'}}</text>
+          <text class="poster-title">今日经营战报</text>
+          <text class="poster-date">{{todayDateText}} · 天气优良</text>
+        </view>
+        <view class="poster-body">
+          <view class="poster-kpi-row">
+            <view class="poster-kpi-cell">
+              <text class="poster-kpi-num">¥{{metrics.revenueDisplay || '0.00'}}</text>
+              <text class="poster-kpi-lbl">今日营业额</text>
+            </view>
+            <view class="poster-kpi-cell">
+              <text class="poster-kpi-num profit">¥{{metrics.profitDisplay || '0.00'}}</text>
+              <text class="poster-kpi-lbl">综合毛利润</text>
+            </view>
+          </view>
+          <view class="poster-sub-row">
+            <view class="poster-sub-item"><text class="poster-sub-lbl">毛利率：</text><text class="poster-sub-val">{{metrics.profitMargin !== null && metrics.profitMargin !== undefined ? metrics.profitMargin : '—'}}</text></view>
+            <view class="poster-sub-item"><text class="poster-sub-lbl">销量：</text><text class="poster-sub-val">{{dailyData && dailyData.sale_qty != null ? dailyData.sale_qty + ' 件' : '—'}}</text></view>
+          </view>
+          <view class="poster-highlight-box">
+            <view class="poster-hl-row">
+              <text class="poster-hl-icon">🏆</text>
+              <text class="poster-hl-text">今日销冠：{{salesRanking[0] ? salesRanking[0].product_name + ' (¥' + salesRanking[0].revenueDisplay + ')' : '今日暂无销量数据'}}</text>
+            </view>
+          </view>
+          <view class="poster-ai-box" wx:if="{{aiSummary}}">
+            <text class="poster-ai-title">🤖 智能参谋点评</text>
+            <text class="poster-ai-desc">{{aiSummary}}</text>
+          </view>
+        </view>
+      </view>
+      <view class="poster-actions">
+        <button class="poster-btn-copy" bindtap="copyShareReportText">复制战报文案发微信</button>
+        <button class="poster-btn-close" bindtap="closeShareCard">关闭</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 修复（MOD-04）：征信证明弹窗已随假数据块一并移除 -->
+
 </view>

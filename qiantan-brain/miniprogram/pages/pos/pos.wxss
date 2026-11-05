@@ -16,22 +16,24 @@
 
 .product-scroll { width:100%; white-space:nowrap; }
 .product-row { display:inline-flex; gap:18rpx; padding:6rpx 4rpx 16rpx; }
-.product-card { position:relative; display:flex; flex-direction:column; width:220rpx; min-height:170rpx; padding:22rpx; background:var(--paper); border:2rpx solid var(--line); border-radius:24rpx; box-shadow:var(--shadow-sm); }
+.product-card { position:relative; display:flex; flex-direction:column; width:220rpx; min-height:170rpx; padding:22rpx; background:var(--paper); border:2rpx solid var(--line); border-radius:var(--r-lg); box-shadow:var(--shadow-sm); }
 .product-card:active { transform:scale(.97); border-color:var(--green-300); }
 .product-name { overflow:hidden; color:var(--ink); font-size:29rpx; font-weight:750; text-overflow:ellipsis; }
 .product-stock { margin-top:10rpx; color:var(--muted); font-size:22rpx; }
 .product-price { margin-top:auto; padding-top:18rpx; color:var(--green-800); font-family:var(--font-num); font-size:28rpx; font-weight:800; word-break:break-all; }
 /* QA-37 可读性：促销角标 17rpx→22rpx（用户群中老年摊主，关键信息 ≥22rpx） */
 .estimate { position:absolute; top:14rpx; right:12rpx; padding:4rpx 8rpx; color:var(--corn-ink); background:var(--corn-soft); border-radius:9rpx; font-size:22rpx; }
-.cart { overflow:hidden; background:var(--paper); border-radius:24rpx; box-shadow:var(--shadow); }
+.cart { overflow:hidden; background:var(--paper); border-radius:var(--r-lg); box-shadow:var(--shadow); }
 .cart-item { display:flex; align-items:center; gap:18rpx; padding:22rpx; border-bottom:1rpx solid var(--line); }
 .cart-main { flex:1; min-width:0; }
 .cart-name,.cart-price { display:block; }
 .cart-name { color:var(--ink); font-size:27rpx; font-weight:750; }
 .cart-price { margin-top:6rpx; color:var(--muted); font-size:22rpx; word-break:break-all; }
-.qty { display:flex; align-items:center; gap:10rpx; }
-.qty button { width:58rpx; min-width:58rpx; height:52rpx; padding:0; line-height:50rpx; color:var(--green-800); background:var(--green-50); }
-.qty text { min-width:92rpx; text-align:center; color:var(--ink); font-family:var(--font-num); font-size:24rpx; font-weight:700; }
+.qty { display:flex; align-items:center; gap:18rpx; }
+.qty button, .qty-btn { width:76rpx; height:76rpx; min-width:76rpx; border-radius:50%; display:flex; align-items:center; justify-content:center; color:var(--green-800); background:var(--green-50); font-size:36rpx; font-weight:700; transition:transform var(--dur-fast); border:1.5rpx solid var(--green-200); }
+.qty-btn:active { transform:scale(.92); opacity:.85; }
+.qty-btn.is-add { color:#fff; background:var(--green-700); border-color:var(--green-700); }
+.qty text, .qty-val { min-width:96rpx; text-align:center; color:var(--ink); font-family:var(--font-num); font-size:28rpx; font-weight:750; padding:0 8rpx; }
 .summary-line { display:flex; justify-content:space-between; padding:16rpx 24rpx; color:var(--muted); font-size:24rpx; }
 .summary-line.discount { color:var(--corn); }
 .summary-line.total { padding-top:20rpx; color:var(--ink); border-top:1rpx dashed var(--line); font-size:31rpx; font-weight:800; }
@@ -42,12 +44,12 @@
 .payment-chip.active { color:#fff; background:var(--green-700); border-color:var(--green-700); }
 
 /* 组合支付 */
-.multi-pay { overflow:hidden; background:var(--paper); border:2rpx solid var(--green-200); border-radius:20rpx; }
+.multi-pay { overflow:hidden; background:var(--paper); border:2rpx solid var(--green-200); border-radius:var(--r-lg); }
 .split-row { display:flex; justify-content:space-between; align-items:center; padding:20rpx 24rpx; border-bottom:1rpx solid var(--line); }
 .split-row:last-child { border-bottom:none; }
 .split-label { color:var(--ink); font-size:26rpx; font-weight:700; }
 .split-right { display:flex; align-items:center; gap:14rpx; }
-.split-fill { color:var(--green-700); font-size:22rpx; font-weight:700; padding:6rpx 12rpx; background:var(--green-50); border:1rpx solid var(--green-200); border-radius:10rpx; }
+.split-fill { color:var(--green-700); font-size:23rpx; font-weight:700; padding:10rpx 20rpx; min-height:48rpx; display:inline-flex; align-items:center; justify-content:center; background:var(--green-50); border:1rpx solid var(--green-200); border-radius:12rpx; transition:transform var(--dur-fast); }
 .split-fill:active { background:var(--green-100); }
 .split-amount { color:var(--green-800); font-family:var(--font-num); font-size:28rpx; font-weight:800; padding:6rpx 14rpx; background:var(--green-50); border-radius:12rpx; }
 .split-hint { display:block; padding:14rpx 24rpx; color:var(--muted); font-size:22rpx; text-align:center; }
@@ -61,7 +63,7 @@
 
 /* 挂单列表 */
 .held-head { margin-top:28rpx; }
-.held-list { overflow:hidden; background:var(--paper); border-radius:24rpx; box-shadow:var(--shadow); }
+.held-list { overflow:hidden; background:var(--paper); border-radius:var(--r-lg); box-shadow:var(--shadow); }
 .held-empty { padding:38rpx; text-align:center; color:var(--muted); font-size:24rpx; }
 .held-item { display:flex; align-items:center; justify-content:space-between; padding:20rpx 24rpx; border-bottom:1rpx solid var(--line); }
 .held-item:active { background:var(--green-50); }
@@ -73,9 +75,26 @@
 .held-amount { display:block; color:var(--ink); font-family:var(--font-num); font-size:25rpx; font-weight:800; }
 .held-items { display:block; margin-top:4rpx; color:var(--green-700); font-size:22rpx; }
 
+/* 顾客自助单（扫码点单待确认） */
+.cust-order-head { margin-top:28rpx; }
+.coc-left { display:flex; align-items:center; gap:12rpx; }
+.coc-badge { min-width:34rpx; height:34rpx; padding:0 8rpx; border-radius:999rpx; background:var(--tomato); color:#fff; font-size:20rpx; line-height:34rpx; text-align:center; font-weight:700; }
+.cust-order-list { overflow:hidden; background:var(--paper); border-radius:var(--r-lg); box-shadow:var(--shadow); }
+.cust-order-item { display:flex; align-items:center; justify-content:space-between; padding:20rpx 24rpx; border-bottom:1rpx solid var(--line); }
+.cust-order-item:active { background:var(--green-50); }
+.co-main { flex:1; min-width:0; }
+.co-row1 { display:flex; align-items:center; gap:10rpx; }
+.co-no { color:var(--ink); font-size:24rpx; font-weight:700; }
+.co-tag { flex-shrink:0; padding:2rpx 12rpx; border-radius:8rpx; background:var(--info-soft); color:var(--info-ink); font-size:20rpx; }
+.co-items { display:block; margin-top:6rpx; color:var(--ink-2); font-size:24rpx; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.co-meta { display:block; margin-top:4rpx; color:var(--muted); font-size:22rpx; }
+.co-right { text-align:right; flex-shrink:0; margin-left:16rpx; }
+.co-amount { display:block; color:var(--ink); font-family:var(--font-num); font-size:25rpx; font-weight:800; }
+.co-act { display:block; margin-top:4rpx; color:var(--green-700); font-size:22rpx; font-weight:600; }
+
 /* 日结 */
-.close-day { margin-top:20rpx; color:var(--green-800); background:var(--green-50); border:2rpx solid var(--green-200); border-radius:20rpx; font-weight:750; }
-.settlement-card { margin-top:28rpx; padding:24rpx; background:var(--paper); border-radius:24rpx; box-shadow:var(--shadow); }
+.close-day { margin-top:20rpx; color:var(--green-800); background:var(--green-50); border:2rpx solid var(--green-200); border-radius:var(--r-lg); font-weight:750; }
+.settlement-card { margin-top:28rpx; padding:24rpx; background:var(--paper); border-radius:var(--r-lg); box-shadow:var(--shadow); }
 .settlement-title { display:block; color:var(--ink); font-size:28rpx; font-weight:800; }
 .settlement-grid { display:grid; grid-template-columns:1fr 1fr; gap:12rpx; margin-top:18rpx; color:var(--muted); font-size:23rpx; }
 .diff { display:block; margin-top:18rpx; font-weight:800; }
@@ -83,7 +102,19 @@
 .settlement-extra { display:block; margin-top:12rpx; color:var(--green-800); font-size:22rpx; font-weight:700; }
 
 /* 订单列表 */
-.record-list { overflow:hidden; background:var(--paper); border-radius:24rpx; box-shadow:var(--shadow); }
+.order-filter { display:flex; flex-direction:column; gap:14rpx; margin-bottom:18rpx; }
+.of-chips { display:flex; gap:12rpx; flex-wrap:wrap; }
+.of-chip { padding:10rpx 22rpx; color:var(--muted); background:var(--paper); border:2rpx solid var(--line); border-radius:var(--r-pill); font-size:23rpx; font-weight:700; }
+.of-chip.active { color:#fff; background:var(--green-700); border-color:var(--green-700); }
+.of-row { display:flex; align-items:center; gap:10rpx; }
+.of-picker { flex:1; min-width:0; }
+.of-date { padding:14rpx 18rpx; color:var(--ink); background:var(--paper); border:2rpx solid var(--line); border-radius:var(--r-md); font-size:23rpx; text-align:center; }
+.of-placeholder { color:var(--muted); }
+.of-sep { color:var(--muted); font-size:22rpx; }
+.of-clear { flex:0 0 auto; padding:10rpx 16rpx; color:var(--green-800); font-size:23rpx; font-weight:700; }
+.of-kw-input { height:72rpx; padding:0 22rpx; color:var(--ink); background:var(--paper); border:2rpx solid var(--line); border-radius:var(--r-md); font-size:24rpx; }
+.of-empty { padding:32rpx; text-align:center; color:var(--muted); font-size:23rpx; }
+.record-list { overflow:hidden; background:var(--paper); border-radius:var(--r-lg); box-shadow:var(--shadow); }
 .pos-record { display:flex; align-items:center; justify-content:space-between; padding:20rpx 24rpx; border-bottom:1rpx solid var(--line); }
 .pos-record:active { background:var(--green-50); }
 .rec-body { flex:1; min-width:0; }.rec-title,.rec-time,.rec-amount,.rec-status { display:block; }
@@ -91,7 +122,9 @@
 .rec-amount { text-align:right; color:var(--ink); font-family:var(--font-num); font-size:25rpx; font-weight:800; }
 .rec-status { margin-top:4rpx; text-align:right; color:var(--green-700); font-size:22rpx; }
 .rec-status.refunded { color:var(--tomato); }
-.empty-state { padding:38rpx; text-align:center; color:var(--muted); background:var(--paper); border:2rpx dashed var(--line); border-radius:22rpx; font-size:24rpx; }
+/* 自助单来源标（订单列表行内） */
+.rec-src-tag { display:inline-block; margin-left:10rpx; padding:0 10rpx; border-radius:8rpx; background:var(--info-soft); color:var(--info-ink); font-size:20rpx; font-weight:600; }
+.empty-state { padding:64rpx 32rpx; text-align:center; color:var(--muted); background:var(--paper); border:2rpx dashed var(--line); border-radius:var(--r-lg); font-size:24rpx; }
 
 /* 退款弹窗 */
 .refund-mask { position:fixed; inset:0; z-index:1000; display:flex; align-items:flex-end; justify-content:center; background:rgba(0,0,0,.45); }
@@ -102,23 +135,27 @@
 .refund-label { display:block; color:var(--muted); font-size:24rpx; }
 .refund-input { margin-top:10rpx; padding:18rpx 20rpx; background:var(--green-50); border:2rpx solid var(--line); border-radius:16rpx; font-size:26rpx; }
 .refund-toggle { display:flex; justify-content:space-between; align-items:center; margin-top:24rpx; padding:14rpx 0; font-size:26rpx; color:var(--ink); font-weight:700; }
-.toggle { width:100rpx; height:56rpx; border-radius:28rpx; display:flex; align-items:center; padding:4rpx; transition:background .2s; }
+.toggle { width:100rpx; height:56rpx; border-radius:var(--r-xl); display:flex; align-items:center; padding:4rpx; transition:background .2s; }
 .toggle.on { background:var(--green-600); justify-content:flex-end; }
-.toggle.off { background:#c4c4c4; justify-content:flex-start; }
+.toggle.off { background:var(--line); justify-content:flex-start; }
 .toggle-knob { width:48rpx; height:48rpx; border-radius:50%; background:#fff; box-shadow:0 2rpx 6rpx rgba(0,0,0,.15); }
 .refund-actions { display:flex; gap:16rpx; margin-top:32rpx; }
-.refund-cancel { flex:1; color:var(--muted); background:var(--paper); border:2rpx solid var(--line); border-radius:20rpx; font-size:26rpx; font-weight:700; }
-.refund-confirm { flex:2; color:#fff; background:var(--tomato); border-radius:20rpx; font-size:26rpx; font-weight:800; }
+.refund-cancel { flex:1; color:var(--muted); background:var(--paper); border:2rpx solid var(--line); border-radius:var(--r-lg); font-size:26rpx; font-weight:700; }
+.refund-confirm { flex:2; color:#fff; background:var(--tomato); border-radius:var(--r-lg); font-size:26rpx; font-weight:800; }
 .refund-confirm[disabled] { opacity:.5; }
 
-/* 部分退款：商品列表 */
-.refund-item-list { margin-top: 16rpx; max-height: 400rpx; overflow-y: auto; }
-.refund-item-row { display: flex; align-items: center; gap: 12rpx; padding: 12rpx 0; border-bottom: 1rpx solid var(--line-soft); }
-.refund-item-name { flex: 1; min-width: 0; color: var(--ink); font-size: 24rpx; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.refund-item-qty { flex: 0 0 auto; color: var(--muted); font-size: 22rpx; }
-.refund-item-input { flex: 0 0 100rpx; width: 100rpx; height: 60rpx; text-align: center; border: 2rpx solid var(--line); border-radius: 12rpx; font-size: 24rpx; font-weight: 700; color: var(--green-800); }
+/* 同步失败离线单 */
+.failed-tip { display: block; margin-top: 10rpx; color: var(--muted); font-size: 22rpx; line-height: 1.5; }
+.failed-list { margin-top: 20rpx; max-height: 520rpx; }
+.failed-item { display: flex; align-items: center; gap: 14rpx; padding: 16rpx 0; border-bottom: 1rpx solid var(--line-soft); }
+.failed-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4rpx; }
+.failed-no { font-size: 24rpx; font-weight: 750; color: var(--ink); }
+.failed-reason { font-size: 21rpx; color: var(--tomato); line-height: 1.4; word-break: break-all; }
+.failed-act { flex: none; padding: 8rpx 16rpx; font-size: 22rpx; border-radius: var(--r-pill); }
+.failed-act.retry { color: var(--green-800); background: var(--green-50); }
+.failed-act.del { color: var(--tomato); background: var(--tomato-soft); }
 
-/* 部分退款：商品列表 */
+/* 部分退款：商品列表（v5.3 去重：此块原先定义了两遍，后者覆盖前者，删去第一份） */
 .refund-item-list { margin-top: 12rpx; max-height: 500rpx; overflow-y: auto; }
 .refund-item-row { display: flex; align-items: center; gap: 14rpx; padding: 14rpx 0; border-bottom: 1rpx solid var(--line-soft); }
 .refund-item-name { flex: 1; min-width: 0; color: var(--ink); font-size: 24rpx; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -141,7 +178,378 @@
 .product-card:active { border-color: var(--green-300); transform: translateY(2rpx); }
 .cart { border: 1.5rpx solid var(--ring); box-shadow: var(--shadow-sm); }
 .cart-item { padding: 22rpx 20rpx; }
-.payment-grid { padding: 8rpx; background: var(--paper-2); border-radius: 20rpx; }
+.payment-grid { padding: 8rpx; background: var(--paper-2); border-radius: var(--r-lg); }
 .payment-chip { border: 0; }
 .payment-chip.active { box-shadow: var(--shadow-sm); }
 .action-row { position: sticky; bottom: 16rpx; z-index: 20; padding: 12rpx; background: rgba(255,254,250,.94); border: 1rpx solid var(--ring); border-radius: 24rpx; box-shadow: 0 12rpx 36rpx rgba(16, 32, 24,.14); }
+
+/* 蓝牙计价秤状态条 */
+.ble-bar {
+  display: flex; align-items: center; gap: 12rpx;
+  margin: 16rpx 0 20rpx; padding: 18rpx 24rpx;
+  background: var(--paper); border: 1.5rpx solid var(--ring); border-radius: var(--r-lg);
+  font-size: 24rpx; color: var(--ink-2);
+  transition: all var(--dur-fast);
+}
+.ble-bar.online {
+  background: var(--green-50); border-color: var(--green-200); color: var(--green-800);
+}
+.ble-text { flex: 1; font-weight: 600; }
+.ble-action { color: var(--green-700); font-weight: 700; font-size: 24rpx; }
+
+/* 快捷抹零行（v5.3 修复：wxml 实际用 .maling-label/.maling-btn，旧 .maling-title/.maling-chip 为失效类，
+ * 导致抹零条此前完全无样式；现按真实类名重建，视觉语言对齐 psb-maling-chip 价签金） */
+.maling-strip {
+  display: flex; align-items: center; gap: 16rpx;
+  padding: 14rpx 24rpx; background: var(--paper-2);
+  border-top: 1rpx dashed var(--line);
+}
+.maling-label { flex: 0 0 auto; font-size: 23rpx; color: var(--muted); font-weight: 600; }
+.maling-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 56rpx; padding: 8rpx 22rpx; font-size: 22rpx; font-weight: 700;
+  color: var(--corn-ink); background: var(--corn-soft);
+  border-radius: var(--r-pill); transition: transform var(--dur-fast);
+}
+.maling-btn:active { transform: scale(0.95); opacity: 0.85; }
+.maling-btn.reset {
+  color: var(--muted); background: var(--paper-3); font-weight: 600;
+}
+
+/* 现金找零助手 */
+.cash-calc {
+  margin-top: 18rpx; padding: 22rpx 24rpx;
+  background: var(--paper); border: 1.5rpx solid var(--ring);
+  border-radius: var(--r-lg); box-shadow: var(--shadow-sm);
+}
+.cash-calc-head { display: flex; justify-content: space-between; align-items: center; }
+.cash-calc-title { font-size: 24rpx; font-weight: 750; color: var(--ink); }
+/* v5.3 修复：wxml 实际用 .cash-chips-row/.cash-chip/.cash-calc-clear/.cash-change-box/.cash-received-label，
+ * 旧 .cash-presets/.cash-preset/.cash-result-row/.cash-received-tag/.cash-clear-btn 为失效类，
+ * 此前快捷付额与找零结果区完全无样式；按真实类名重建（视觉对齐旧 preset 药丸）。 */
+.cash-calc-clear { flex: 0 0 auto; font-size: 23rpx; color: var(--muted); padding: 8rpx 12rpx; }
+.cash-chips-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12rpx; margin-top: 16rpx; }
+.cash-chip {
+  padding: 16rpx 0; text-align: center;
+  font-family: var(--font-num); font-size: 26rpx; font-weight: 750;
+  color: var(--ink); background: var(--paper-2); border-radius: var(--r-md);
+  border: 1rpx solid var(--line); transition: all var(--dur-fast);
+}
+.cash-chip:active, .cash-chip.active {
+  color: #fff; background: var(--green-700); border-color: var(--green-700);
+}
+.cash-chip.custom { border-style: dashed; }
+.cash-change-box {
+  display: flex; justify-content: space-between; align-items: center;
+  margin-top: 16rpx; padding-top: 14rpx; border-top: 1rpx dashed var(--line);
+}
+.cash-received-label { font-size: 24rpx; color: var(--muted); font-weight: 600; }
+.cash-change-text { font-family: var(--font-num); font-size: 28rpx; font-weight: 800; }
+.cash-change-text.good { color: var(--green-700); }
+.cash-change-text.warn { color: var(--tomato); }
+
+/* 订单侧边与催款标签 */
+.rec-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6rpx; }
+.rec-tags-row { display: flex; align-items: center; gap: 8rpx; }
+.rec-remind-tag {
+  display: inline-flex; align-items: center;
+  margin-top: 4rpx; padding: 4rpx 14rpx;
+  color: var(--corn-ink); background: var(--corn-soft);
+  border-radius: var(--r-pill); font-size: 21rpx; font-weight: 700;
+}
+.rec-remind-tag:active { transform: scale(0.95); opacity: 0.85; }
+.rec-ticket-tag {
+  display: inline-flex; align-items: center;
+  margin-top: 4rpx; padding: 4rpx 14rpx;
+  color: var(--green-900); background: var(--green-100);
+  border-radius: var(--r-pill); font-size: 21rpx; font-weight: 700;
+}
+.rec-ticket-tag:active { transform: scale(0.95); opacity: 0.85; }
+
+/* ── 蓝牙秤大赛模拟器 ── */
+.ble-actions { display: flex; align-items: center; gap: 14rpx; }
+.ble-sim-btn { padding: 4rpx 14rpx; font-size: 20rpx; font-weight: 700; color: var(--corn-ink); background: var(--corn-soft); border-radius: var(--r-pill); border: 1rpx solid rgba(200, 144, 42, .3); }
+.ble-sim-btn:active { opacity: .75; }
+
+.scale-sim-mask { position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-end; justify-content: center; background: rgba(0,0,0,.45); }
+.scale-sim-sheet { width: 100%; max-height: 85%; padding: 32rpx 30rpx calc(30rpx + env(safe-area-inset-bottom)); background: var(--paper); border-radius: 36rpx 36rpx 0 0; box-shadow: 0 -12rpx 36rpx rgba(0,0,0,.15); }
+.scale-sim-head { display: flex; align-items: center; justify-content: space-between; }
+.scale-sim-title-wrap { display: flex; align-items: center; gap: 10rpx; }
+.scale-sim-title { font-size: 30rpx; font-weight: 800; color: var(--ink); }
+.scale-sim-close { padding: 10rpx; font-size: 32rpx; color: var(--muted); }
+.scale-sim-desc { display: block; margin-top: 10rpx; font-size: 22rpx; color: var(--muted); line-height: 1.5; }
+.scale-display { display: flex; align-items: baseline; justify-content: space-between; margin: 24rpx 0; padding: 22rpx 28rpx; background: var(--green-950); border-radius: var(--r-lg); color: #fff; }
+.scale-lcd-unit { font-size: 24rpx; color: rgba(255,255,255,.7); }
+.scale-lcd-val { font-family: var(--font-num); font-size: 52rpx; font-weight: 850; color: var(--up-bright); }
+.scale-lcd-jin { font-size: 26rpx; color: rgba(255,255,255,.8); font-family: sans-serif; font-weight: 600; }
+.scale-chips-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14rpx; margin-bottom: 20rpx; }
+.scale-chip { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4rpx; padding: 18rpx 10rpx; background: var(--paper-2); border: 2rpx solid var(--line); border-radius: 18rpx; transition: transform var(--dur-fast); }
+.scale-chip:active { transform: scale(.96); background: var(--green-100); border-color: var(--green-700); }
+.scale-chip-wt { font-family: var(--font-num); font-size: 30rpx; font-weight: 850; color: var(--ink); }
+.scale-chip-sub { font-size: 20rpx; color: var(--muted); }
+.scale-zero-row { margin-top: 10rpx; }
+.scale-zero-btn { height: 76rpx; display: flex; align-items: center; justify-content: center; background: var(--paper-2); color: var(--muted); font-size: 24rpx; font-weight: 700; border-radius: var(--r-pill); border: 1rpx solid var(--line); }
+
+/* ── POS 电子小票与溯源凭据卡 ── */
+.receipt-mask { position: fixed; inset: 0; z-index: 110; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.5); padding: 30rpx; }
+.receipt-sheet { width: 100%; max-width: 620rpx; max-height: 90%; background: var(--paper); border-radius: var(--r-xl); box-shadow: 0 16rpx 48rpx rgba(0,0,0,.25); overflow: hidden; display: flex; flex-direction: column; }
+.receipt-paper { padding: 36rpx 32rpx; background: var(--paper-2); border-bottom: 2rpx dashed var(--line); position: relative; }
+.receipt-stall { font-size: 32rpx; font-weight: 850; color: var(--ink); text-align: center; }
+.receipt-sub { font-size: 20rpx; color: var(--muted); text-align: center; margin-top: 6rpx; letter-spacing: 2rpx; }
+.receipt-divider { border-bottom: 2rpx dashed var(--line); margin: 24rpx 0 16rpx; }
+.receipt-meta-row { display: flex; justify-content: space-between; font-size: 22rpx; color: var(--muted); margin-bottom: 6rpx; }
+.receipt-table { margin: 16rpx 0; }
+.receipt-tbl-head { display: flex; justify-content: space-between; font-size: 22rpx; font-weight: 700; color: var(--ink-2); border-bottom: 1rpx solid var(--line); padding-bottom: 8rpx; }
+.receipt-tbl-row { display: flex; justify-content: space-between; font-size: 24rpx; color: var(--ink); padding: 10rpx 0; border-bottom: 1rpx dashed var(--line); }
+.receipt-tbl-name { font-weight: 600; flex: 2; }
+.receipt-tbl-qty { flex: 1.5; text-align: right; color: var(--ink-2); }
+.receipt-tbl-price { flex: 1.2; text-align: right; font-weight: 700; }
+.receipt-totals { margin-top: 14rpx; }
+.receipt-tot-line { display: flex; justify-content: space-between; font-size: 22rpx; color: var(--muted); margin-bottom: 4rpx; }
+.receipt-tot-line.discount { color: var(--tomato); }
+.receipt-tot-line.payable { font-size: 30rpx; font-weight: 850; color: var(--ink); margin-top: 8rpx; padding-top: 8rpx; border-top: 2rpx solid var(--ink-2); }
+.receipt-tot-val { font-family: var(--font-num); font-size: 38rpx; color: var(--green-700); }
+.receipt-stamp-wrap { display: flex; align-items: center; justify-content: space-between; margin-top: 24rpx; padding: 14rpx 18rpx; background: rgba(27,122,68,.06); border-radius: 12rpx; border: 1rpx solid rgba(27,122,68,.2); }
+.receipt-stamp-left { display: flex; flex-direction: column; gap: 4rpx; }
+.receipt-stamp-code { font-size: 20rpx; color: var(--ink-2); }
+.receipt-stamp-badge { font-size: 22rpx; font-weight: 800; color: var(--green-800); }
+.receipt-stamp-seal { font-size: 20rpx; font-weight: 800; color: var(--green-800); border: 2rpx solid var(--green-700); border-radius: 50%; width: 70rpx; height: 70rpx; display: flex; align-items: center; justify-content: center; transform: rotate(-12deg); opacity: .85; }
+.receipt-actions { display: flex; gap: 16rpx; padding: 24rpx 30rpx; background: var(--paper); }
+.receipt-btn-copy { flex: 1.5; height: 76rpx; font-size: 26rpx; font-weight: 750; background: var(--green-700); color: #fff; border-radius: var(--r-pill); display: flex; align-items: center; justify-content: center; }
+.receipt-btn-copy:active { opacity: .85; }
+.receipt-btn-close { flex: 1; height: 76rpx; font-size: 26rpx; font-weight: 600; background: var(--paper-2); color: var(--muted); border-radius: var(--r-pill); display: flex; align-items: center; justify-content: center; border: 1rpx solid var(--line); }
+
+/* =============================================================
+ * 2026 触控人机工程优化 (Steven Hoober Thumb Zone + 宫格双模)
+ * ============================================================= */
+.pos-page.has-sticky-bar { padding-bottom: calc(180rpx + env(safe-area-inset-bottom)); }
+
+/* 宫格/横滑视图切换药丸 */
+.view-mode-tabs { display: inline-flex; gap: 6rpx; padding: 6rpx; background: var(--paper-2); border-radius: var(--r-pill); border: 1rpx solid var(--line); }
+.vm-tab { padding: 6rpx 18rpx; font-size: 22rpx; font-weight: 700; color: var(--muted); border-radius: var(--r-pill); transition: all var(--dur-fast); }
+.vm-tab.active { color: #fff; background: var(--green-700); box-shadow: var(--shadow-sm); }
+
+/* 宫格模式 (Touch-Friendly 3列高频大卡片) */
+.product-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14rpx; margin-top: 18rpx; }
+.product-grid-card { position: relative; display: flex; flex-direction: column; min-height: 180rpx; padding: 18rpx 16rpx; background: var(--paper); border: 1.5rpx solid var(--ring); border-radius: var(--r-lg); box-shadow: var(--shadow-sm); transition: transform var(--dur-fast); }
+.product-grid-card:active { transform: scale(0.96); border-color: var(--green-500); background: var(--green-50); }
+.pg-card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 6rpx; }
+.pg-name { font-size: 27rpx; font-weight: 750; color: var(--ink); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.pg-badge-est { padding: 2rpx 8rpx; font-size: 20rpx; font-weight: 700; color: var(--corn-ink); background: var(--corn-soft); border-radius: 6rpx; flex-shrink: 0; }
+.pg-stock { font-size: 21rpx; color: var(--muted); margin-top: 6rpx; }
+.pg-card-bot { display: flex; align-items: baseline; justify-content: space-between; margin-top: auto; padding-top: 12rpx; }
+.pg-price-wrap { display: flex; align-items: baseline; }
+.pg-price { font-family: var(--font-num); font-size: 30rpx; font-weight: 850; color: var(--green-800); }
+.pg-unit { font-size: 20rpx; color: var(--muted); }
+.pg-add-btn { width: 44rpx; height: 44rpx; border-radius: 50%; background: var(--green-700); color: #fff; display: flex; align-items: center; justify-content: center; font-size: 28rpx; font-weight: 800; box-shadow: var(--glow-primary); }
+.pg-warn { position: absolute; bottom: 8rpx; left: 16rpx; }
+
+/* ── 黄金拇指吸底常驻结算操作栏 (Thumb Zone Golden Bar) ── */
+.pos-sticky-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14rpx;
+  padding: 16rpx 24rpx calc(16rpx + env(safe-area-inset-bottom));
+  background: rgba(255, 255, 255, 0.96);
+  border-top: 1.5rpx solid rgba(27, 122, 68, 0.18);
+  box-shadow: 0 -8rpx 32rpx rgba(15, 40, 25, 0.12);
+}
+.ui-dark .pos-sticky-bar {
+  background: var(--sticky-dark);
+  border-top-color: rgba(200, 230, 215, 0.12);
+}
+
+.psb-left {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  flex: 1;
+  min-width: 0;
+}
+.psb-cart-pill {
+  position: relative;
+  width: 76rpx;
+  height: 76rpx;
+  background: var(--green-50);
+  border: 1.5rpx solid var(--green-200);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.psb-cart-icon { font-size: 34rpx; }
+.psb-badge-num {
+  position: absolute;
+  top: -8rpx;
+  right: -8rpx;
+  min-width: 34rpx;
+  height: 34rpx;
+  padding: 0 8rpx;
+  border-radius: var(--r-pill);
+  background: var(--tomato);
+  color: #fff;
+  font-size: 20rpx;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.psb-amt-col { display: flex; flex-direction: column; min-width: 0; }
+.psb-amt-row { display: flex; align-items: baseline; gap: 4rpx; }
+.psb-amt-label { font-size: 22rpx; color: var(--muted); }
+.psb-amt-val { font-family: var(--font-num); font-size: 40rpx; font-weight: 850; color: var(--green-800); }
+/* v5.3 修复：wxml 实际用 .psb-amt-sub（原 .psb-discount-hint 为失效类，吸底栏副行此前无样式撑大行高） */
+.psb-amt-sub { font-size: 20rpx; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.psb-maling-group { display: flex; flex-direction: column; gap: 6rpx; flex-shrink: 0; }
+.psb-maling-chip { padding: 4rpx 14rpx; font-size: 20rpx; font-weight: 750; color: var(--corn-ink); background: var(--corn-soft); border-radius: 8rpx; text-align: center; border: 1rpx solid rgba(217, 154, 38, 0.3); }
+.psb-maling-chip:active { background: var(--corn); color: #fff; }
+
+.psb-checkout-btn {
+  flex: 0 0 240rpx;
+  height: 88rpx;
+  background: var(--green-700);
+  color: #fff;
+  border-radius: var(--r-pill);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8rpx 24rpx rgba(27, 122, 68, 0.35);
+}
+.psb-checkout-btn:active { transform: scale(0.97); opacity: 0.92; }
+.psb-btn-text { font-size: 30rpx; font-weight: 850; }
+
+/* ── 升级小功能：在线心跳胶囊 ── */
+.hero-left-row { display: flex; align-items: center; gap: 14rpx; }
+.net-pulse-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 4rpx 14rpx;
+  border-radius: var(--r-pill);
+  font-size: 20rpx;
+  font-weight: 750;
+}
+.net-pulse-pill.online { background: rgba(27, 122, 68, 0.22); color: var(--up-bright); }
+.net-pulse-pill.offline { background: rgba(217, 58, 43, 0.25); color: var(--alarm-bright); }
+.npp-dot { width: 10rpx; height: 10rpx; border-radius: 50%; background: currentColor; }
+
+/* ── 升级小功能：常售热词智能置顶 ── */
+.frequent-pins-bar {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  margin: 12rpx 0;
+  padding: 10rpx 16rpx;
+  background: var(--paper-2);
+  border-radius: 16rpx;
+  border: 1rpx solid var(--line);
+}
+.fpb-label { font-size: 21rpx; font-weight: 800; color: var(--corn-600); flex-shrink: 0; }
+.fpb-scroll { flex: 1; white-space: nowrap; overflow-x: auto; }
+.fpb-row { display: flex; gap: 10rpx; }
+.fpb-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 6rpx 16rpx;
+  background: var(--paper);
+  border: 1rpx solid var(--line);
+  border-radius: var(--r-pill);
+  flex-shrink: 0;
+}
+.fpb-chip:active { background: var(--green-50); border-color: var(--green-600); }
+.fpb-name { font-size: 22rpx; font-weight: 750; color: var(--ink); }
+.fpb-price { font-size: 20rpx; font-weight: 850; color: var(--green-700); font-family: var(--font-num); }
+
+/* ── 升级小功能：找零速算器与建议配钞 ── */
+.cch-title-wrap { display: flex; align-items: center; gap: 8rpx; }
+.cch-icon { font-size: 26rpx; }
+.cash-chip.exact { color: #fff; background: var(--green-700); border-color: var(--green-700); font-weight: 800; }
+.ccb-main-row { display: flex; align-items: baseline; justify-content: space-between; }
+.cash-breakdown-note {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 21rpx;
+  color: var(--green-800);
+  background: var(--green-50);
+  padding: 6rpx 14rpx;
+  border-radius: 8rpx;
+  font-weight: 650;
+}
+
+/* ── 升级小功能：3秒 Undo 撤销后悔药 ── */
+.undo-floating-bubble {
+  position: fixed;
+  bottom: 180rpx;
+  left: 32rpx;
+  right: 32rpx;
+  z-index: 99;
+  background: var(--overlay-strong);
+  color: #fff;
+  padding: 18rpx 24rpx;
+  border-radius: var(--r-pill);
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  box-shadow: 0 12rpx 36rpx rgba(0, 0, 0, 0.35);
+}
+.ufb-icon { font-size: 26rpx; }
+.ufb-text { font-size: 23rpx; flex: 1; }
+.ufb-action { color: var(--up-bright); font-weight: 800; text-decoration: underline; margin-left: 8rpx; }
+
+/* ── 升级小功能：长列表平滑缓动悬浮回顶球 ── */
+.floating-back-top {
+  position: fixed;
+  right: 28rpx;
+  bottom: 210rpx;
+  z-index: 95;
+  width: 80rpx;
+  height: 80rpx;
+  border-radius: 50%;
+  background: var(--paper);
+  border: 2rpx solid var(--line);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8rpx 24rpx rgba(0, 0, 0, 0.15);
+}
+.fbt-icon { font-size: 26rpx; font-weight: 900; line-height: 1; color: var(--green-800); }
+.fbt-text { font-size: 20rpx; font-weight: 750; color: var(--muted); margin-top: 2rpx; }
+
+
+/* ── 订单查询筛选条（修复 MOD-29：为既有的 orderPeriod/onOrderDate/onOrderKw
+   状态机补 UI 绑定；样式与页内 chip/输入风格一致，走设计令牌） ── */
+.order-filter-bar { display: flex; flex-direction: column; gap: 14rpx; padding: 18rpx 22rpx; margin-bottom: 18rpx; background: var(--paper-2); border: 1.5rpx solid var(--ring); border-radius: var(--r-md, 16rpx); }
+.of-chips { display: flex; flex-wrap: wrap; gap: 12rpx; }
+.of-row { display: flex; align-items: center; gap: 12rpx; }
+.of-date { flex: 1; height: 64rpx; line-height: 64rpx; padding: 0 18rpx; background: var(--paper); border: 1.5rpx solid var(--ring); border-radius: 12rpx; font-size: 24rpx; color: var(--ink); text-align: center; }
+.of-sep { font-size: 24rpx; color: var(--muted); }
+.of-search { display: flex; align-items: center; gap: 12rpx; }
+.of-input { flex: 1; height: 64rpx; padding: 0 18rpx; background: var(--paper); border: 1.5rpx solid var(--ring); border-radius: 12rpx; font-size: 24rpx; color: var(--ink); }
+.of-clear { flex-shrink: 0; font-size: 22rpx; color: var(--green-700); padding: 8rpx 14rpx; border: 1.5rpx solid var(--green-300); border-radius: 10rpx; }
+
+/* ====== 熟客集点（轻营销闭环）：徽标 + 用点抵扣 ====== */
+.summary-line.loyalty { color: var(--green-700); font-weight: 700; }
+.loyalty-bar { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; margin: 4rpx 0 16rpx; padding: 20rpx 22rpx; background: var(--paper-2); border: 1.5rpx solid var(--ring); border-radius: var(--r-md, 16rpx); }
+.lb-left { display: flex; align-items: center; gap: 14rpx; min-width: 0; flex: 1; }
+.lb-title { flex-shrink: 0; font-size: 24rpx; font-weight: 800; color: var(--ink); }
+.lb-name { font-size: 24rpx; color: var(--ink-2); max-width: 220rpx; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-badge { flex-shrink: 0; padding: 4rpx 14rpx; border-radius: var(--r-pill); font-size: 20rpx; font-weight: 700; background: var(--paper-3); color: var(--muted); }
+.lb-badge.ready { background: var(--green-100); color: var(--green-700); }
+.lb-clear { flex-shrink: 0; font-size: 22rpx; color: var(--muted); padding: 8rpx 10rpx; }
+.lb-pick { font-size: 22rpx; color: var(--green-700); font-weight: 700; }
+.lb-hint { flex-shrink: 0; font-size: 20rpx; color: var(--muted); }
+.lb-toggle { flex-shrink: 0; display: flex; align-items: center; gap: 14rpx; font-size: 24rpx; color: var(--ink-2); font-weight: 600; }
+.loyalty-bar .toggle { width: 84rpx; height: 48rpx; }
+.loyalty-bar .toggle-knob { width: 40rpx; height: 40rpx; }
+.receipt-loyalty { margin-top: 10rpx; padding-top: 10rpx; border-top: 1rpx dashed var(--line-soft); font-size: 20rpx; color: var(--green-700); text-align: center; }
+.loyalty-bar:active { opacity: .72; transition: opacity .12s ease; }

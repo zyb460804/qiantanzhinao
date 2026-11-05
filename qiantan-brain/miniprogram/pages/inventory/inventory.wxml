@@ -1,10 +1,15 @@
 <!-- 库存总览 · 库存健康工作台 v3.0 -->
-<view class="page-shell inv-page {{skinClass}}">
+<view class="page-shell inv-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
 
   <!-- Hero -->
   <view class="page-hero inv-hero">
     <view class="hero-top">
-      <view class="hero-kick">库存健康</view>
+      <view class="row" style="gap: 12rpx;">
+        <view class="hero-kick">库存健康</view>
+        <view class="elder-toggle-chip {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
+          <text>{{elderMode ? '✓ 大字关怀' : 'Aa 大字'}}</text>
+        </view>
+      </view>
       <view class="refresh-btn {{loading ? 'is-loading' : ''}}" bindtap="manualRefresh">
         <icon name="refresh" size="sm" color="#fff"></icon>
         <text>{{updatedAt}}</text>
@@ -29,6 +34,102 @@
     </view>
   </view>
 
+  <!-- 视图切换：货架 / 经营看板（dashboard 页合并，2026-10-24） -->
+  <view class="inv-view-switch">
+    <view class="inv-view-btn {{view === 'shelf' ? 'active' : ''}}" data-view="shelf" bindtap="switchView">
+      <icon name="leaf" size="28" color="{{view==='shelf' ? '#fff' : 'var(--muted)'}}" /><text>货架</text>
+    </view>
+    <view class="inv-view-btn {{view === 'board' ? 'active' : ''}}" data-view="board" bindtap="switchView">
+      <icon name="mirror" size="28" color="{{view==='board' ? '#fff' : 'var(--muted)'}}" /><text>经营看板</text>
+    </view>
+  </view>
+
+  <!-- ═══ 经营看板视图（自 pages/dashboard/dashboard 原样并入，字段按新名映射）═══ -->
+  <block wx:if="{{view === 'board'}}">
+    <view class="board-hero ledger-hero" wx:if="{{dashboard}}">
+      <text class="eyebrow">今日账目</text>
+      <view class="ledger-main">
+        <text class="ledger-amount">¥{{dashboard.today_revenue}}</text>
+        <text class="ledger-amount-label">今日收入</text>
+      </view>
+      <view class="ledger-sub-row">
+        <view class="ledger-sub">
+          <text class="ledger-sub-value">¥{{dashboard.today_profit}}</text>
+          <text class="ledger-sub-label">今日毛利</text>
+        </view>
+        <view class="ledger-sub">
+          <text class="ledger-sub-value {{dashboard.risk_score > 60 ? 'is-warn' : ''}}">{{dashboard.risk_score}}</text>
+          <text class="ledger-sub-label">综合风险</text>
+        </view>
+        <view class="ledger-sub">
+          <text class="ledger-sub-value">{{healthScore}}</text>
+          <text class="ledger-sub-label">健康度</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="mirror-tabs" wx:if="{{!boardError}}">
+      <view wx:for="{{mirrorTabs}}" wx:key="key" class="mirror-tab {{mirrorTab === item.key ? 'active' : ''}}" data-key="{{item.key}}" bindtap="mirrorTabChange"><text class="tab-mark">{{item.icon}}</text><text>{{item.label}}</text></view>
+    </view>
+
+    <view wx:if="{{mirrorTab === 'inventory'}}">
+      <view class="section-head"><text class="section-title">品类库存分布</text><text class="section-caption">当前库存结构</text></view>
+      <view class="chart-card"><stock-chart items="{{inventoryChartItems}}" compact="{{true}}" /></view>
+      <text class="data-note">不同商品单位不可直接相加;混合单位的品类仅作总量参考,以批次实际单位为准。</text>
+
+      <view class="heatmap-card" wx:if="{{heatmapRows && heatmapRows.length}}">
+        <view class="section-head"><text class="section-title">存货剩余天数</text><text class="section-caption">按保质期分布</text></view>
+        <view class="heatmap-grid">
+          <view class="heatmap-corner"></view>
+          <view wx:for="{{heatmapBuckets}}" wx:key="*this" class="heatmap-col-head">{{item}}</view>
+        </view>
+        <view wx:for="{{heatmapRows}}" wx:key="product_name" class="heatmap-grid heatmap-row">
+          <view class="heatmap-row-name">{{item.product_name}}</view>
+          <view wx:for="{{item.cells}}" wx:for-item="cell" wx:key="bucket" class="heatmap-cell" style="{{cell.style}}">
+            <text wx:if="{{cell.remaining_qty !== null}}">{{cell.remaining_qty}}</text>
+          </view>
+        </view>
+        <view class="heatmap-legend">
+          <text class="hl red">临期</text>
+          <text class="hl yellow">关注</text>
+          <text class="hl green">安全</text>
+          <text class="hl gray">无库存</text>
+        </view>
+      </view>
+    </view>
+
+    <view wx:if="{{mirrorTab === 'risk'}}">
+      <view class="section-head"><text class="section-title">经营风险</text><text class="section-caption">分越高越要紧</text></view>
+      <view class="risk-ring-card">
+        <view class="risk-ring" style="background:conic-gradient({{riskRingColor}} {{dashboard.risk_score || 0}}%, var(--paper-3) 0)">
+          <view class="risk-ring-hole"><text class="risk-ring-num">{{dashboard.risk_score || 0}}</text><text class="risk-ring-unit">综合风险</text></view>
+        </view>
+        <view class="risk-ring-copy">
+          <text class="t-card-title">{{riskRingLabel}}</text>
+          <text class="t-caption" style="margin-top:6rpx;">分越低越安心；下面是各维度明细，点条目可看当天建议。</text>
+        </view>
+      </view>
+      <view class="risk-card" wx:if="{{riskMirror}}">
+        <view class="risk-row"><view class="risk-name"><text class="risk-mark amber">库</text><text>库存风险</text></view><view class="bar-track"><view class="bar-fill amber" style="width:{{riskMirror.inventory_risk}}%"></view></view><text class="risk-score">{{riskMirror.inventory_risk}}</text></view>
+        <view class="risk-row"><view class="risk-name"><text class="risk-mark blue">天</text><text>天气风险</text></view><view class="bar-track"><view class="bar-fill blue" style="width:{{riskMirror.weather_risk}}%"></view></view><text class="risk-score">{{riskMirror.weather_risk}}</text></view>
+        <view class="risk-row"><view class="risk-name"><text class="risk-mark red-bg">损</text><text>损耗风险</text></view><view class="bar-track"><view class="bar-fill red-fill" style="width:{{riskMirror.waste_risk}}%"></view></view><text class="risk-score">{{riskMirror.waste_risk}}</text></view>
+        <view class="risk-row"><view class="risk-name"><text class="risk-mark green">客</text><text>客流风险</text></view><view class="bar-track"><view class="bar-fill green" style="width:{{riskMirror.customer_flow_risk}}%"></view></view><text class="risk-score">{{riskMirror.customer_flow_risk}}</text></view>
+        <view class="risk-row"><view class="risk-name"><text class="risk-mark corn">资</text><text>资本风险</text></view><view class="bar-track"><view class="bar-fill corn" style="width:{{riskMirror.capital_risk}}%"></view></view><text class="risk-score">{{riskMirror.capital_risk}}</text></view>
+        <view class="risk-row"><view class="risk-name"><text class="risk-mark violet">集</text><text>品类集中</text></view><view class="bar-track"><view class="bar-fill violet" style="width:{{riskMirror.category_concentration_risk}}%"></view></view><text class="risk-score">{{riskMirror.category_concentration_risk}}</text></view>
+      </view>
+    </view>
+
+    <view class="loading-state" wx:if="{{boardLoading}}"><view class="loading-spinner"></view><text>正在算账…</text></view>
+    <view class="empty-state surface" wx:if="{{boardError}}">
+      <mascot size="md" mood="think"/>
+      <text>账目加载失败</text>
+      <text class="data-note">请检查网络后重试</text>
+      <button class="retry-btn" bindtap="onRetryBoard">重新加载</button>
+    </view>
+  </block>
+
+  <!-- ═══ 货架视图（原有内容整体包裹）═══ -->
+  <block wx:if="{{view === 'shelf'}}">
   <!-- 骨架屏 -->
   <view wx:if="{{loading && inventoryItems.length === 0}}" class="skel-wrap">
     <view class="skeleton-block card-line"></view>
@@ -50,6 +151,44 @@
   </block>
 
   <block wx:else>
+    <!-- 生鲜保鲜生命周期时钟（修复 MOD-20：分段/图例按 /inventory/alerts
+         真实 hours_remaining 计算，删除写死的 88 分与 65/22/13% 假分布） -->
+    <view class="freshness-card" wx:if="{{inventoryItems.length > 0}}">
+      <view class="freshness-head">
+        <view class="freshness-title-wrap">
+          <text class="freshness-badge">鲜度时钟</text>
+          <text class="freshness-title">批次鲜度分布</text>
+        </view>
+        <view class="freshness-score-badge">
+          <text class="freshness-score-num">{{expiringCount}}</text>
+          <text class="freshness-score-unit">批临期预警</text>
+        </view>
+      </view>
+      <view class="freshness-progress-bar">
+        <view class="freshness-seg fresh" style="width: {{freshness.freshPct}}%;"></view>
+        <view class="freshness-seg normal" style="width: {{freshness.normalPct}}%;"></view>
+        <view class="freshness-seg urgent" style="width: {{freshness.urgentPct}}%;"></view>
+      </view>
+      <view class="freshness-legend">
+        <view class="freshness-legend-item">
+          <view class="freshness-dot fresh"></view>
+          <text class="freshness-legend-label">安全窗口 (>72h) {{freshness.freshPct}}%</text>
+        </view>
+        <view class="freshness-legend-item">
+          <view class="freshness-dot normal"></view>
+          <text class="freshness-legend-label">保鲜周转 (24-72h) {{freshness.normalPct}}%</text>
+        </view>
+        <view class="freshness-legend-item">
+          <view class="freshness-dot urgent"></view>
+          <text class="freshness-legend-label">晚市必清 (≤24h) {{freshness.urgentPct}}%</text>
+        </view>
+      </view>
+      <view class="freshness-strategy-box">
+        <text class="freshness-strategy-icon">⏱️</text>
+        <text class="freshness-strategy-text">鲜度建议：{{expiringCount > 0 ? '全场有 ' + expiringCount + ' 个批次接近保鲜临界，建议 17:00 开启晚市特惠改价清货。' : '当前无临期预警批次，全部批次处于安全鲜度窗口。'}}</text>
+      </view>
+    </view>
+
     <!-- 小智洞察 -->
     <view class="insight-card {{insightTone}}" wx:if="{{inventoryItems.length > 0}}">
       <mascot size="sm" mood="{{insightTone === 'good' ? 'idle' : 'think'}}"></mascot>
@@ -110,7 +249,7 @@
     <view class="block">
       <view class="section-head product-head">
         <view><text class="section-title">全部商品</text><text class="tag tag-green">{{filteredCount}} 项</text></view>
-        <text class="section-caption">实时流水汇总</text>
+        <button class="btn-restock-quick" bindtap="openRestockModal">一键智能补货</button>
       </view>
 
       <!-- 搜索 + 筛选 + 排序工具栏 -->
@@ -176,5 +315,39 @@
     </view>
   </block>
 
+  <!-- 一键智能补货清单弹窗 -->
+  <view wx:if="{{showRestockModal}}" class="picker-mask" bindtap="closeRestockModal">
+    <view class="picker-sheet restock-sheet" catchtap="stopMaskTap">
+      <view class="restock-sheet-head">
+        <text class="picker-title">生鲜智能补货清单</text>
+        <text class="restock-sheet-sub">{{restockSubtitle || ('已筛查 ' + restockItems.length + ' 种库存紧缺与售罄商品')}}</text>
+      </view>
+      <scroll-view class="restock-scroll" scroll-y="true">
+        <view wx:if="{{!restockItems.length}}" class="empty-state">
+          <text>当前所有商品库存充足，无需补货 ✓</text>
+        </view>
+        <view wx:for="{{restockItems}}" wx:key="product_id" class="restock-item">
+          <view class="restock-item-left">
+            <text class="restock-item-name">{{item.display_name}}</text>
+            <text class="restock-item-status {{item.status}}">{{item.status === 'empty' ? '已售罄' : '余量仅 ' + item.qty_value + item.unit}}</text>
+          </view>
+          <view class="restock-item-right">
+            <text class="restock-item-suggest">建议进货 +{{item.suggestedRestockQty}}{{item.unit}}</text>
+            <text class="restock-item-est" wx:if="{{item.avg_cost}}">约 ¥{{item.estRestockCost}}</text>
+          </view>
+        </view>
+      </scroll-view>
+      <view class="restock-summary-box" wx:if="{{restockItems.length}}">
+        <text class="restock-summary-label">预计总补货支出：</text>
+        <text class="restock-summary-num">¥{{totalEstRestockCost}}</text>
+      </view>
+      <view class="picker-actions">
+        <button class="btn-secondary" bindtap="copyRestockList">复制订货单发微信</button>
+        <button class="btn-primary" bindtap="goToPurchaseOrder">一键转采购清单 ›</button>
+      </view>
+    </view>
+  </view>
+
   <view class="safe-bottom"></view>
+  </block> <!-- /货架视图 -->
 </view>

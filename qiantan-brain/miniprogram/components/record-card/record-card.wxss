@@ -6,7 +6,7 @@
 .rc-amount { color: var(--green-700); font-weight: 750; }
 .rc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18rpx; }
 .rc-title { display: block; color: var(--ink); font-size: 31rpx; font-weight: 760; }
-.rc-confidence { flex: 0 0 auto; padding: 8rpx 13rpx; color: var(--corn-ink); background: var(--corn-soft); border-radius: 999rpx; font-size: 22rpx; }
+.rc-confidence { flex: 0 0 auto; padding: 8rpx 13rpx; color: var(--corn-ink); background: var(--corn-soft); border-radius: var(--r-pill); font-size: 22rpx; }
 .rc-confidence.good { color: var(--green-800); background: var(--green-100); }
 .rc-summary { display: flex; align-items: center; gap: 16rpx; margin-top: 23rpx; padding: 20rpx; background: var(--paper-2); border-radius: 18rpx; }
 .summary-mark { display: flex; align-items: center; justify-content: center; width: 58rpx; height: 58rpx; color: #fff; background: var(--green-700); border-radius: 17rpx; font-size: 22rpx; font-weight: 800; }

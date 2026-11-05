@@ -25,7 +25,7 @@
   display: flex; align-items: center; justify-content: center;
   padding: 8rpx 13rpx;
   color: var(--corn-ink); background: var(--corn-soft);
-  border-radius: 999rpx; font-size: 22rpx; font-weight: 700;
+  border-radius: var(--r-pill); font-size: 22rpx; font-weight: 700;
 }
 
 /* ── 空态 ── */

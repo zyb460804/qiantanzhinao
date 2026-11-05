@@ -1,13 +1,13 @@
 /**
- * 统一 Canvas 2D 图表工具 — chart.js
+ * 【已弃用 / DEPRECATED】统一 Canvas 2D 图表工具 — chart.js
  *
- * 消除 sandbox / dashboard / report 三处重复的 Canvas 图表绘制代码。
- * 提供柱状图和折线图两种图表类型，通过 options 配置样式。
+ * 设计系统 v5.6 起小程序禁用原生 canvas，各页图表均已改纯 CSS 实现；
+ * WXML 层 <canvas> 标签数为 0，全仓无任何页面 require 本文件。
+ * 按 docs/设计系统-v5.0 §103-109 保留文件仅作历史参考（BUG-023），
+ * 请勿在新页面引用；可在下次大版本随其它死代码一并清理。
  *
- * 使用方式：
- *   var Chart = require('../../utils/chart');
- *   Chart.drawLineChart(ctx, width, height, data, { series: [...] });
- *   Chart.drawBarChart(ctx, width, height, data, { valueKey: 'net_profit', ... });
+ * 历史用途：消除 sandbox / dashboard / report 三处重复的 Canvas 绘制代码，
+ * 提供柱状图与折线图两种图表类型。
  */
 
 // ── Canvas 初始化辅助 ──────────────────────────────

@@ -5,7 +5,6 @@
     "pages/inventory/inventory",
     "pages/advisor/advisor",
     "pages/sandbox/sandbox",
-    "pages/dashboard/dashboard",
     "pages/profile/profile",
     "pages/vision/vision",
     "pages/purchase/purchase",
@@ -13,18 +12,25 @@
     "pages/pos/pos",
     "pages/calendar/calendar",
     "pages/catalog/catalog",
+    "pages/catalog-units/catalog-units",
     "pages/ops/ops",
+    "pages/credit/credit",
+    "pages/preorders/preorders",
     "pages/finance/finance",
     "pages/trace/trace",
     "pages/supplier/supplier",
-    "pages/staff/staff"
+    "pages/supplier-detail/supplier-detail",
+    "pages/staff/staff",
+    "pages/login/login",
+    "pages/styleguide/styleguide"
   ],
   "subPackages": [
     {
       "root": "pkg-insight",
       "pages": [
         "insight/insight",
-        "report/report"
+        "report/report",
+        "regulars/regulars"
       ]
     },
     {
@@ -32,7 +38,15 @@
       "pages": [
         "devices/devices",
         "stall-settings/stall-settings",
-        "doc/doc"
+        "doc/doc",
+        "promo-board/promo-board"
+      ]
+    },
+    {
+      "root": "pkg-customer",
+      "pages": [
+        "pages/menu/menu",
+        "pages/order-status/order-status"
       ]
     }
   ],
@@ -49,13 +63,52 @@
     "backgroundColor": "#FFFFFF",
     "borderStyle": "white",
     "list": [
-      { "pagePath": "pages/index/index", "text": "经营台", "iconPath": "images/tabbar/tab-home.png", "selectedIconPath": "images/tabbar/tab-home-active.png" },
-      { "pagePath": "pages/voice/voice", "text": "记一笔", "iconPath": "images/tabbar/tab-voice.png", "selectedIconPath": "images/tabbar/tab-voice-active.png" },
-      { "pagePath": "pages/inventory/inventory", "text": "库存", "iconPath": "images/tabbar/tab-inventory.png", "selectedIconPath": "images/tabbar/tab-inventory-active.png" },
-      { "pagePath": "pages/advisor/advisor", "text": "参谋", "iconPath": "images/tabbar/tab-advisor.png", "selectedIconPath": "images/tabbar/tab-advisor-active.png" },
-      { "pagePath": "pages/profile/profile", "text": "我的", "iconPath": "images/tabbar/tab-profile.png", "selectedIconPath": "images/tabbar/tab-profile-active.png" }
+      {
+        "pagePath": "pages/index/index",
+        "text": "经营台",
+        "iconPath": "images/tabbar/tab-home.png",
+        "selectedIconPath": "images/tabbar/tab-home-active.png"
+      },
+      {
+        "pagePath": "pages/voice/voice",
+        "text": "记一笔",
+        "iconPath": "images/tabbar/tab-voice.png",
+        "selectedIconPath": "images/tabbar/tab-voice-active.png"
+      },
+      {
+        "pagePath": "pages/inventory/inventory",
+        "text": "库存",
+        "iconPath": "images/tabbar/tab-inventory.png",
+        "selectedIconPath": "images/tabbar/tab-inventory-active.png"
+      },
+      {
+        "pagePath": "pages/advisor/advisor",
+        "text": "参谋",
+        "iconPath": "images/tabbar/tab-advisor.png",
+        "selectedIconPath": "images/tabbar/tab-advisor-active.png"
+      },
+      {
+        "pagePath": "pages/profile/profile",
+        "text": "我的",
+        "iconPath": "images/tabbar/tab-profile.png",
+        "selectedIconPath": "images/tabbar/tab-profile-active.png"
+      }
     ]
   },
   "style": "v2",
-  "sitemapLocation": "sitemap.json"
+  "usingComponents": {
+    "icon": "/components/icon/icon",
+    "mascot": "/components/mascot/mascot"
+  },
+  "sitemapLocation": "sitemap.json",
+  "lazyCodeLoading": "requiredComponents",
+  "preloadRule": {
+    "pages/profile/profile": {
+      "network": "all",
+      "packages": [
+        "pkg-insight",
+        "pkg-settings"
+      ]
+    }
+  }
 }

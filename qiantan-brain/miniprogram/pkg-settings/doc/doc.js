@@ -79,6 +79,8 @@ Page({
     var doc = DOCS[type] || DOCS.guide;
     this.setData({
       skinClass: 'skin-' + app.resolveSkin(),
+      uiDark: app.globalData.theme === 'dark',
+      elderMode: !!app.globalData.elderMode,
       docTitle: doc.title,
       docVersion: doc.version || '',
       docEffectiveDate: doc.effective_date || '',

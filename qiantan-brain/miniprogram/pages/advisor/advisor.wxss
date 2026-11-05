@@ -29,7 +29,7 @@
 .env-strip > view:last-child { border-right: 0; }
 .env-num, .env-label { display: block; }
 .env-num {
-  color: #e8f5ed;
+  color: var(--green-50);
   font-family: var(--font-num);
   font-size: 30rpx; font-weight: 760;
   font-variant-numeric: tabular-nums;
@@ -169,11 +169,12 @@
 .advice-feedback { display: flex; align-items: center; gap: 12rpx; margin-top: 18rpx; }
 .fb-label { font-size: 22rpx; color: var(--muted); }
 .fb-btn {
-  padding: 8rpx 18rpx; font-size: 22rpx; font-weight: 600;
+  padding: 12rpx 26rpx; min-height: 54rpx; font-size: 23rpx; font-weight: 600; display: inline-flex; align-items: center; justify-content: center;
   color: var(--ink-2); background: transparent;
   border: 1rpx solid var(--line);
   border-radius: var(--r-pill);
 }
+.fb-btn:active { transform: scale(0.95); opacity: 0.85; }
 .fb-btn.active {
   color: var(--green-700); background: var(--green-50);
   border-color: var(--green-200);
@@ -279,4 +280,173 @@
 .sandbox-title, .sandbox-desc { display: block; }
 .sandbox-title { font-size: 27rpx; font-weight: 730; }
 .sandbox-desc { margin-top: 3rpx; color: rgba(255, 255, 255, 0.62); font-size: 22rpx; }
-.sandbox-arrow { color: #e8f5ed; font-size: 23rpx; font-weight: 700; }
+.sandbox-arrow { color: var(--green-50); font-size: 23rpx; font-weight: 700; }
+
+/* ── 大赛路演：AI 经营军师智能问答卡 ── */
+.qa-card {
+  margin-top: 16rpx;
+  background: var(--paper);
+  border: 1rpx solid var(--ring);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 24rpx;
+}
+.qa-chips-row {
+  display: flex;
+  flex-direction: column;
+  gap: 12rpx;
+  margin-bottom: 20rpx;
+}
+.qa-chip {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  padding: 14rpx 18rpx;
+  background: var(--paper-2);
+  border-radius: var(--r-md);
+  border: 2rpx solid transparent;
+  transition: all var(--dur-fast);
+}
+.qa-chip.active {
+  background: var(--green-50);
+  border-color: var(--green-700);
+}
+.qa-chip:active {
+  opacity: .8;
+}
+.qa-chip-title {
+  flex: 0 0 auto;
+  font-size: 20rpx;
+  font-weight: 800;
+  color: #fff;
+  background: var(--green-800);
+  padding: 4rpx 12rpx;
+  border-radius: var(--r-pill);
+}
+.qa-chip-q {
+  flex: 1;
+  font-size: 24rpx;
+  font-weight: 650;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qa-dialog-box {
+  margin-top: 16rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 16rpx;
+  border-top: 1rpx dashed var(--line);
+  padding-top: 20rpx;
+}
+.qa-msg.user {
+  display: flex;
+  justify-content: flex-end;
+}
+.qa-bubble.user {
+  max-width: 85%;
+  background: var(--green-700);
+  color: #fff;
+  padding: 16rpx 22rpx;
+  border-radius: 20rpx 4rpx 20rpx 20rpx;
+  font-size: 25rpx;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.qa-msg.ai {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+}
+.qa-ai-header {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+}
+.qa-ai-name {
+  font-size: 23rpx;
+  font-weight: 800;
+  color: var(--green-800);
+}
+.qa-ai-badge {
+  font-size: 20rpx;
+  color: var(--muted);
+}
+.qa-bubble.ai {
+  background: var(--paper-2);
+  border-left: 6rpx solid var(--green-700);
+  padding: 20rpx 22rpx;
+  border-radius: 4rpx 20rpx 20rpx 20rpx;
+  display: flex;
+  flex-direction: column;
+  gap: 14rpx;
+}
+.qa-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4rpx;
+}
+.qa-block-title {
+  font-size: 22rpx;
+  font-weight: 800;
+  color: var(--green-900);
+}
+.qa-block-text {
+  font-size: 24rpx;
+  color: var(--ink);
+  line-height: 1.5;
+}
+.qa-block-text.highlight {
+  color: var(--green-800);
+  font-weight: 750;
+}
+.qa-actions-row {
+  margin-top: 8rpx;
+  display: flex;
+}
+.qa-action-btn {
+  width: 100%;
+  height: 68rpx;
+  background: var(--green-700);
+  color: #fff;
+  font-size: 24rpx;
+  font-weight: 700;
+  border-radius: var(--r-pill);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.qa-action-btn:active {
+  opacity: .85;
+}
+
+/* ══ v5 重设计（2026-10-24）：三层信息架构 · 行动流时间线 ══ */
+/* 行动流：要紧的/顺手的两组标签 + 左竖线贯通（把分散的 push/待办 编织成一条「现在做什么」） */
+.v5-actionflow { position: relative; padding-left: 20rpx; }
+.v5-actionflow::before { content: ''; position: absolute; left: 6rpx; top: 20rpx; bottom: 20rpx; width: 3rpx; border-radius: 2rpx; background: linear-gradient(to bottom, var(--tomato-soft), var(--corn-soft), var(--green-100)); }
+.v5-action { position: relative; margin-left: 8rpx; }
+.v5-action-group-label { display: flex; align-items: center; gap: 10rpx; margin: 18rpx 0 12rpx 8rpx; font-size: var(--fs-xs); color: var(--tomato-ink); font-weight: 700; letter-spacing: 2rpx; }
+.v5-action-group-label.ok { color: var(--green-700); }
+.v5-action-group-label text::after { content: ''; flex: 1; height: 1rpx; background: var(--line-soft); margin-left: 8rpx; }
+
+/* 效益测算高亮数字卡（自适应卡片「结果强调」：从文本段落升为独立视觉单元） */
+.qa-benefit-card { display: flex; flex-direction: column; gap: 8rpx; margin-top: 14rpx; padding: 22rpx 26rpx; background: var(--green-50); border: 1rpx solid var(--green-200); border-radius: var(--r-md); }
+.qa-benefit-label { font-size: var(--fs-xs); color: var(--green-700); font-weight: 700; letter-spacing: 2rpx; }
+.qa-benefit-num { font-family: var(--font-num); font-size: var(--fs-lg); font-weight: 800; color: var(--green-800); line-height: 1.4; }
+
+/* 暗色 */
+.ui-dark .qa-benefit-card { background: var(--green-900); border-color: var(--green-800); }
+.ui-dark .qa-benefit-num { color: var(--green-200); }
+
+/* 自由问数输入行（2026-10-24 机会 A） */
+.qa-ask-row { display: flex; gap: 14rpx; margin-bottom: 18rpx; }
+.qa-ask-input { flex: 1; min-width: 0; min-height: 84rpx; box-sizing: border-box; padding: 20rpx 26rpx; background: var(--paper-2); border: 1rpx solid var(--line); border-radius: var(--r-md); font-size: var(--fs-base); color: var(--ink); }
+.qa-ask-btn { flex-shrink: 0; min-height: 84rpx; padding: 0 34rpx; border-radius: var(--r-md); background: var(--green-700); color: #fff; font-size: var(--fs-base); font-weight: 700; line-height: 84rpx; }
+.qa-ask-btn[disabled] { opacity: .6; }
+.qa-chips-label { font-size: var(--fs-xs); color: var(--muted); margin-bottom: 10rpx; }
+.qa-ai-badge.fallback { background: var(--corn-soft); color: var(--corn-ink); }
+
+
+/* 修复（MOD-73）：冷启动引导期提示文案 */
+.purchase-btn-hint { font-size: 24rpx; color: var(--muted); text-align: center; display: block; padding: 8rpx 0; }

@@ -6,9 +6,14 @@
  */
 function money(v) {
   var n = Number(v);
-  if (!isFinite(n)) return v == null || v === '' ? '0.00' : String(v);
+  if (!isFinite(n)) {
+    // 数值型 NaN/Infinity 显示 0.00；非数字字符串原样返回便于定位坏数据
+    if (v === undefined || v === null || v === '' || typeof v === 'number') return '0.00';
+    return String(v);
+  }
   var neg = n < 0;
-  var s = (Math.round(Math.abs(n) * 100) / 100).toFixed(2);
+  // 与 POS/采购的 money() 同口径：EPSILON 规避 1.005 这类浮点边界
+  var s = (Math.round((Math.abs(n) + Number.EPSILON) * 100) / 100).toFixed(2);
   var parts = s.split('.');
   parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   return (neg ? '-' : '') + parts.join('.');

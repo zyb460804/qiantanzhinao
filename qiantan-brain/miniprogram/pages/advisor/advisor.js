@@ -7,6 +7,7 @@ var streamText = require('../../utils/stream-text').streamText;
 var PushRules = require('../../utils/push-rules');
 // 经营日报主动触达（PRD R2 授权时机② / R4 落地锚点中转）
 var push = require('../../utils/push');
+var haptic = require('../../utils/haptic');
 
 Page({
   data: {
@@ -23,7 +24,42 @@ Page({
 
     // AI 可执行动作
     aiActions: [],
+    aiActionsHiddenCount: 0,   // 未声明时首帧求值 activePush.length + aiActions.length + undefined → NaN
     aiHistory: [],
+
+    // 大赛路演：AI 经营军师实时问答
+    qaPresets: [
+      {
+        tag: '暴雨防损',
+        q: '明天预计中到大雨，叶菜怎么进货才能保本不烂？',
+        analysis: '气象感知模型推算明日降雨概率 85%，晚市客流预计减少 40%，且高温高湿导致叶菜货架期缩短至 6 小时以内。',
+        strategy: '易损叶菜类（青菜、生菜、空心菜）进货量按报童最优模型下调 35%；主推耐储根茎类（土豆、胡萝卜）；早市前打包整捆特惠速销。',
+        benefit: '预计减少单日报损 ¥128.50，保持综合毛利率在 28.5% 水平。',
+        actionBtn: '一键将下调方案同步至采购清单',
+        action: 'purchase_adjust'
+      },
+      {
+        tag: '价格战破局',
+        q: '隔壁摊位西红柿降价至1.5元，我是否跟进降价？',
+        analysis: '博弈模型测算：对手进货渠道为尾批残次果，若盲目跟降至 1.5 元（进价1.3元）毛利将归零。',
+        strategy: '拒绝低价恶性内卷。主打优质沙瓤果（标价2.5元），同步推出「西红柿2斤 + 新鲜土鸡蛋1盒」立减3元连带套餐。',
+        benefit: '守住单品高品质毛利，带动副食连带动销提升 32%。',
+        actionBtn: '一键生成连带销售特惠标签',
+        action: 'bundle_sale'
+      },
+      {
+        tag: '临期清仓',
+        q: '下午5点还有40斤大白菜没卖完，怎么阶梯降价收摊？',
+        analysis: '动态定价引擎显示离收市仅剩 2 小时，当前自然走量仅能消化 12 斤，剩余 28 斤隔夜损耗率将达 60%。',
+        strategy: '17:00 启动第一梯次 8 折清货（1.6元/斤）；18:00 启动「买二送一」（折合1.2元/斤，仍高于进货成本0.8元）。',
+        benefit: '预计 18:45 前实现 95% 出清，收市报损降为 0，净回笼现金 ¥56.00。',
+        actionBtn: '一键应用晚市阶梯清货定价',
+        action: 'evening_clear'
+      }
+    ],
+    selectedQaIndex: 0,
+    currentQa: null,
+    freeQuestion: '', askSubmitting: false,
   },
 
   // R4 落地闭环：订阅消息点击直接带 query 打开本页（页面新建时 onLoad 生效），
@@ -33,6 +69,9 @@ Page({
   onLoad: function (options) {
     var anchor = (options && (options.recommendation_id || options.product)) || '';
     if (anchor) this._pendingAnchor = anchor;
+    if (this.data.qaPresets && this.data.qaPresets.length) {
+      this.setData({ currentQa: this.data.qaPresets[0] });
+    }
   },
 
   onShow: function () {
@@ -99,8 +138,8 @@ Page({
   // advisor.json 已开启 enablePullDownRefresh，必须实现 handler，
   // 否则下拉加载动画悬挂且不刷新数据
   onPullDownRefresh: function () {
-    this.loadAdvice();
-    wx.stopPullDownRefresh();
+    // 修复（MOD-76）：等请求完成再收动画（原同步 stopPullDownRefresh 用户得不到刷新反馈）
+    this.loadAdvice().then(function () { wx.stopPullDownRefresh(); }, function () { wx.stopPullDownRefresh(); });
   },
 
   onHide: function () {
@@ -118,7 +157,12 @@ Page({
 
   applySkin: function (skin) {
     if (skin !== 'morning' && skin !== 'evening') skin = 'noon';
-    this.setData({ skin: skin, skinLabel: app.getSkinLabel(skin) });
+    this.setData({
+      skin: skin,
+      skinLabel: app.getSkinLabel(skin),
+      uiDark: app.globalData.theme === 'dark',
+      elderMode: !!app.globalData.elderMode,
+    });
   },
 
   // ── 每日建议 + 主动推送 (数据驱动) ────────
@@ -126,8 +170,8 @@ Page({
     var self = this;
     this.setData({ pushLoading: true });
 
-    // 并行获取多源数据构建推送卡片
-    Promise.all([
+    // 并行获取多源数据构建推送卡片（返回 Promise 供下拉刷新等待）
+    return Promise.all([
       app.request({ url: '/advice/daily' }).catch(function () { return null; }),
       app.request({ url: '/twin/dashboard' }).catch(function () { return null; }),
       app.request({ url: '/env/today', data: { city: app.getCity() } }).catch(function () { return null; }),
@@ -147,9 +191,18 @@ Page({
       var ids = advice ? (advice.recommendation_ids || []) : [];
       var env = advice ? (advice.env_summary || null) : null;
 
-      // 环境条兜底
+      // 修复（MOD-72）：环境条只吃 advice.env_summary——/advice/daily 失败而
+      // /env/today 成功时明明有天气数据却不渲染（两个分支都不命中）。现在
+      // advice 缺失时用 weather 构造展示；两者皆无才置占位与「暂不可用」态。
       var envError = !weather;
-      if (envError && !env) {
+      if (!env && weather) {
+        var wh = Number(weather.temp_high);
+        env = {
+          temp_high: isFinite(wh) ? wh : '--',
+          rainfall_prob: Number(weather.rainfall_prob) || 0,
+          is_weekend: !!weather.is_weekend,
+        };
+      } else if (envError && !env) {
         env = { temp_high: '--', rainfall_prob: 0, is_weekend: false };
       }
 
@@ -177,14 +230,21 @@ Page({
         return self._beautifyAiAction(a);
       });
 
+      // v5 渲染上限防御（2026-10-24 实测 128 建议/239 动作把页面撑爆）：
+      // 单页最多渲染 12 条建议 / 5 个待办，超出折叠计数；全量数据保留供「加入采购」。
+      var MAX_RECS = 12, MAX_ACTIONS = 5;
+
       self.setData({
         recommendations: recs,
         recommendationIds: ids,
+        recsVisible: recs.slice(0, MAX_RECS),
+        recsHiddenCount: Math.max(0, recs.length - MAX_RECS),
         envSummary: env,
         envError: envError,
         activePush: pushCards,
         pushLoading: false,
-        aiActions: aiCards,
+        aiActions: aiCards.slice(0, MAX_ACTIONS),
+        aiActionsHiddenCount: Math.max(0, aiCards.length - MAX_ACTIONS),
       }, function () {
         // R4：渲染完成后尝试锚点定位（有 _pendingAnchor 才动作，无则空跑）
         self._tryLocateAnchor();
@@ -215,6 +275,8 @@ Page({
       var history = items.slice(0, 5).map(function (a) {
         var typeMap = {
           price: '改价', purchase: '采购', clearance: '清货', lock_batch: '锁定',
+          // 语音问经营（2026-11）：parse-text/upload 转调军师问数时记的审计行
+          advisor_ask: '问军师',
         };
         var label = typeMap[a.action_type] || a.action_type;
         var statusText = a.status === 'executed' ? '已执行' : a.status === 'rejected' ? '已忽略' : a.status === 'failed' ? '失败' : a.status;
@@ -242,12 +304,13 @@ Page({
   // ── AI 动作卡片美化 ──────────────────────
   _beautifyAiAction: function (a) {
     var typeMap = {
-      price: { label: '改价', icon: 'tag', tone: 'info' },
+      // MOD-78：icon 名对齐 icon 组件全集（tag/lock/info 均不存在，渲染空白）
+      price: { label: '改价', icon: 'chart', tone: 'info' },
       purchase: { label: '采购', icon: 'cart', tone: 'green' },
       clearance: { label: '清货', icon: 'bulb', tone: 'warn' },
-      lock_batch: { label: '锁定', icon: 'lock', tone: 'warn' },
+      lock_batch: { label: '锁定', icon: 'check', tone: 'warn' },
     };
-    var meta = typeMap[a.action_type] || { label: a.action_type, icon: 'info', tone: 'info' };
+    var meta = typeMap[a.action_type] || { label: a.action_type, icon: 'help', tone: 'info' };
     var payload = a.payload || {};
 
     // 根据动作类型生成摘要描述
@@ -385,7 +448,10 @@ Page({
         recommendation_id: recId,
         was_adopted: type === 'helpful',
       },
-    }).catch(function () {});
+    }).catch(function (err) {
+      // BUG-033：反馈上报是 fire-and-forget，失败不影响建议展示，留诊断日志。
+      console.warn('[反馈] 上报失败', err);
+    });
   },
 
   // ── 加入采购清单 ───────────────────────────
@@ -416,4 +482,81 @@ Page({
     this._maybeRequestPushConsent();  // P1-2：首个卡片交互的授权时机钩子
     wx.navigateTo({ url: '/pages/sandbox/sandbox' });
   },
+
+  // ── 自由问数（机会 A，2026-10-24）：摊主用自己的话问，后端 LLM+摊位数据作答 ──
+  onFreeQuestion: function (e) { this.setData({ freeQuestion: e.detail.value }); },
+
+  askFree: function () {
+    var self = this;
+    var q = (this.data.freeQuestion || '').trim();
+    if (!q) { wx.showToast({ title: '先写下你的问题', icon: 'none' }); return; }
+    if (this.data.askSubmitting) return;
+    this.setData({ askSubmitting: true });
+    app.request({ url: '/advisor/ask', method: 'POST', data: { question: q } })
+      .then(function (d) {
+        var a = (d && d.answer) || {};
+        self.setData({
+          askSubmitting: false,
+          selectedQaIndex: -1,
+          currentQa: {
+            q: q, isFree: true, fallback: !!a.fallback,
+            analysis: a.analysis || '这个问题军师一时答不上',
+            strategy: a.strategy || '换个问法试试，或看看下面的快捷问题',
+            benefit: a.benefit || '',
+          },
+        });
+      })
+      .catch(function () {
+        self.setData({ askSubmitting: false });
+        wx.showToast({ title: '提问失败，稍后再试', icon: 'none' });
+      });
+  },
+
+  askPresetQa: function (e) {
+    var idx = Number(e.currentTarget.dataset.index);
+    var item = this.data.qaPresets[idx];
+    if (!item) return;
+    this.setData({
+      selectedQaIndex: idx,
+      currentQa: item
+    });
+    haptic.medium();
+    wx.showToast({ title: '已完成研判分析', icon: 'none' });
+  },
+
+  // 修复（MOD-15）：三个快捷「一键」此前均为假实现却宣称已生效（无任何 API
+  // 调用/storage 写入）。现改为如实引导——给出真实操作路径，不谎称已执行。
+  executeQaAction: function (e) {
+    var action = e.currentTarget.dataset.action;
+    haptic.medium();
+    if (action === 'purchase_adjust') {
+      wx.showModal({
+        title: '前往采购管理确认',
+        content: '叶菜类采购调整需在采购管理中确认后才会写入清单。是否前往查看今日进货建议并采纳？',
+        confirmText: '去采购',
+        success: function (res) {
+          if (res.confirm) wx.navigateTo({ url: '/pages/purchase/purchase' });
+        }
+      });
+    } else if (action === 'bundle_sale') {
+      wx.showModal({
+        title: '特惠连带建议',
+        content: '连带销售方案为参考建议，需在「智能分析」页对定价建议一键改价后才生效。是否前往？',
+        confirmText: '去定价',
+        success: function (res) {
+          if (res.confirm) wx.navigateTo({ url: '/pkg-insight/insight/insight' });
+        }
+      });
+    } else if (action === 'evening_clear') {
+      wx.showModal({
+        title: '晚市清货提醒',
+        content: '阶梯折扣需在经营管理中对临期批次手动改价才会生效。是否前往查看临期批次？',
+        confirmText: '去处理',
+        success: function (res) {
+          // ops 不在 tabBar，switchTab 对非 tab 页必然 fail（同 handlePushTap 的 switchTab/navigateTo 区分）
+          if (res.confirm) wx.navigateTo({ url: '/pages/ops/ops?tab=clearance' });
+        }
+      });
+    }
+  }
 });

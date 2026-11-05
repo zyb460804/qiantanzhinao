@@ -1,0 +1,71 @@
+/* 今日特价牌 · v5 鲜·晨光菜市 */
+.promo-page { padding-top: 22rpx; }
+.promo-hero { padding-bottom: 32rpx; }
+.promo-hero::after { pointer-events: none; z-index: 0; }
+.promo-hero > view, .promo-hero > text { position: relative; z-index: 1; }
+
+/* ── 编辑模式 ── */
+.promo-form { margin-top: 24rpx; padding: 30rpx; display: flex; flex-direction: column; gap: 24rpx; }
+.promo-form-title { font-size: var(--fs-lg); font-weight: 800; color: var(--ink); }
+
+.field-row { display: flex; gap: 16rpx; align-items: flex-end; }
+.field-main { flex: 1; }
+.field-label { font-size: var(--fs-xs); color: var(--muted); margin-bottom: 8rpx; }
+.field-input { background: var(--paper-2); border-radius: var(--r-md); padding: 20rpx 24rpx; font-size: var(--fs-lg); color: var(--ink); min-height: 84rpx; box-sizing: border-box; }
+.field-input--hot { background: var(--corn-soft); color: var(--corn-ink); font-weight: 800; }
+.ph { color: var(--muted); }
+.field-picker { flex-shrink: 0; }
+.field-pick-btn { min-height: 84rpx; display: flex; align-items: center; padding: 0 24rpx; border-radius: var(--r-md); background: var(--info-soft); color: var(--info-ink); font-size: var(--fs-sm); font-weight: 600; }
+
+.field-cols { display: flex; gap: 16rpx; }
+.field-col { flex: 1; min-width: 0; }
+.field-col--unit { flex: 0.7; }
+.field-unit { background: var(--paper-2); border-radius: var(--r-md); padding: 20rpx 24rpx; font-size: var(--fs-lg); color: var(--ink); min-height: 84rpx; box-sizing: border-box; display: flex; align-items: center; }
+
+.promo-add { background: var(--green-700); color: #fff; font-weight: 700; min-height: 92rpx; }
+
+/* 条目列表 */
+.promo-list-card { margin-top: 24rpx; padding: 30rpx; display: flex; flex-direction: column; gap: 8rpx; }
+.promo-list-head { margin-bottom: 8rpx; }
+.promo-clear { font-size: var(--fs-sm); color: var(--tomato); padding: 12rpx 8rpx; }
+.promo-row { display: flex; align-items: center; gap: 16rpx; padding: 20rpx 0; border-bottom: 1rpx solid var(--line-soft); }
+.promo-row-main { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6rpx; }
+.promo-row-name { font-size: var(--fs-base); font-weight: 700; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.promo-row-unit { font-size: var(--fs-xs); color: var(--muted); }
+.promo-row-prices { display: flex; align-items: baseline; gap: 12rpx; }
+.promo-row-orig { font-size: var(--fs-sm); color: var(--muted); text-decoration: line-through; }
+.promo-row-promo { font-family: var(--font-num); font-size: var(--fs-lg); font-weight: 800; color: var(--tomato); }
+.promo-row-del { width: 72rpx; height: 72rpx; border-radius: 50%; background: var(--tomato-soft); color: var(--tomato-ink); display: flex; align-items: center; justify-content: center; font-size: var(--fs-sm); flex-shrink: 0; }
+
+.promo-show-btn { margin-top: 20rpx; background: var(--green-800); color: #fff; font-weight: 800; min-height: 96rpx; font-size: var(--fs-lg); }
+
+/* 空态 */
+.promo-empty { margin-top: 24rpx; padding: 72rpx 40rpx; display: flex; flex-direction: column; align-items: center; gap: 10rpx; }
+.promo-empty-glyph { font-size: 64rpx; }
+.promo-empty-title { font-size: var(--fs-lg); font-weight: 700; color: var(--ink); }
+.promo-empty-desc { font-size: var(--fs-sm); color: var(--muted); text-align: center; line-height: 1.6; max-width: 520rpx; }
+
+/* ── 展示模式：全屏大字牌（暗绿底金字，摊位场景高对比）── */
+.board { position: fixed; left: 0; right: 0; top: 0; bottom: 0; background: linear-gradient(168deg, var(--green-950), var(--green-900) 60%, var(--green-900)); z-index: 50; display: flex; flex-direction: column; padding: calc(env(safe-area-inset-top) + 30rpx) 36rpx calc(env(safe-area-inset-bottom) + 24rpx); box-sizing: border-box; }
+.board-head { text-align: center; margin-bottom: 24rpx; }
+.board-title { font-family: var(--font-display); font-size: 76rpx; font-weight: 900; color: var(--gold-bright); letter-spacing: 14rpx; display: block; text-shadow: 0 4rpx 0 rgba(0,0,0,.35); }
+.board-sub { display: block; margin-top: 10rpx; font-size: 26rpx; color: rgba(255,255,255,.6); letter-spacing: 4rpx; }
+
+.board-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 18rpx; }
+.board-item { display: flex; align-items: center; justify-content: space-between; gap: 20rpx; background: rgba(255,255,255,.07); border: 2rpx solid rgba(244,200,106,.25); border-radius: var(--r-xl); padding: 26rpx 34rpx; }
+.board-name-wrap { display: flex; flex-direction: column; gap: 6rpx; min-width: 0; }
+.board-name { font-size: 56rpx; font-weight: 900; color: #fff; line-height: 1.15; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.board-unit { font-size: 28rpx; color: rgba(255,255,255,.55); }
+.board-orig { font-size: 26rpx; color: rgba(255,255,255,.45); text-decoration: line-through; }
+.board-price-wrap { display: flex; align-items: baseline; gap: 8rpx; flex-shrink: 0; }
+.board-cny { font-size: 40rpx; font-weight: 900; color: var(--gold-bright); }
+.board-price { font-family: var(--font-num); font-size: 92rpx; font-weight: 900; color: var(--gold-bright); line-height: 1; letter-spacing: -2rpx; text-shadow: 0 4rpx 0 rgba(0,0,0,.35); }
+.board-save { font-size: 26rpx; color: var(--risk-bright); font-weight: 700; }
+
+.board-exit { margin-top: 22rpx; text-align: center; color: rgba(255,255,255,.55); font-size: 26rpx; padding: 18rpx; }
+
+/* 暗色下编辑区微调 */
+.ui-dark .field-input { background: var(--paper-3); }
+
+/* 修复（MOD-11）：分包时漏带的 hero 眉题（与 report.wxss 同款） */
+.hero-kick { font-size: 22rpx; letter-spacing: 2rpx; color: var(--green-200); font-weight: 700; }

@@ -5,23 +5,159 @@ var skinBehavior = require('../../utils/skin-behavior');
 
 Page({
   behaviors: [skinBehavior],
+  stopMaskTap: function () {},
 
   data: {
     inventoryItems: [], displayItems: [],
     expiryAlerts: [], expiringCount: 0,
+    // 鲜度时钟分段（MOD-20：按 alerts 真实 hours_remaining 计算）
+    freshness: { urgentPct: 0, normalPct: 0, freshPct: 100, urgent: 0, normal: 0, fresh: 0, total: 0 },
     totalCategories: 0, inStockCount: 0, healthyCount: 0, attentionCount: 0, emptyCount: 0,
     insightTitle: '库存记录平稳', insightText: '当前没有需要优先处理的库存问题。', insightTone: 'good',
     sortMode: 'low', filterMode: 'all', searchKeyword: '', filteredCount: 0,
     updatedAt: '--:--', loading: true, isEmpty: false, loadError: false,
+    showRestockModal: false, restockItems: [], totalEstRestockCost: '0.00',
+
+    // ── 经营看板视图（自 pages/dashboard/dashboard 合并，2026-10-24 拆页并仓）──
+    view: 'shelf',              // shelf 货架列表 | board 经营看板
+    boardLoaded: false,         // 看板数据懒加载（首次切入才拉）
+    mirrorTab: 'inventory',     // 看板内镜像 tab: inventory | risk
+    mirrorTabs: [
+      { key: 'inventory', label: '库存', icon: '📦' },
+      { key: 'risk', label: '风险', icon: '险' },
+    ],
+    dashboard: null, inventoryMirror: null, inventoryChartItems: [],
+    heatmapRows: [], heatmapBuckets: ['今日', '1天内', '2天内', '3天以上'],
+    riskMirror: null,
+    riskRingColor: '#1b7a44', riskRingLabel: '',
+    boardLoading: true, boardError: false, maxCategoryQty: 1,
   },
 
   onShow: function () {
     this.applySkinClass(app.resolveSkin());
+    // 外部入口（经营镜像卡片/推送）经 storage 标记直达看板视图，消费即清
+    var pendingView = 'shelf';
+    try {
+      pendingView = wx.getStorageSync('qt_inventory_view') || 'shelf';
+      if (pendingView) wx.removeStorageSync('qt_inventory_view');
+    } catch (e) {}
+    if (pendingView === 'board') {
+      this.setData({ view: 'board' });
+      if (!this.data.boardLoaded) this.loadBoard();
+    }
     this.loadInventory();
+  },
+
+  // ── 视图切换：货架 / 经营看板 ──
+  switchView: function (e) {
+    var v = e.currentTarget.dataset.view;
+    if (v === this.data.view) return;
+    this.setData({ view: v });
+    if (v === 'board' && !this.data.boardLoaded) this.loadBoard();
+  },
+
+  mirrorTabChange: function (e) {
+    this.setData({ mirrorTab: e.currentTarget.dataset.key });
+  },
+
+  /** 看板数据（原 dashboard.loadAllData 原样搬迁，loading→boardLoading 防与本页货架态互踩） */
+  loadBoard: function (onDone) {
+    var self = this;
+    this.setData({ boardLoading: true, boardError: false });
+    var req = function (options) { return app.request(options); };
+    Promise.all([
+      req({ url: '/twin/dashboard' }).catch(function(){return null}),
+      req({ url: '/twin/inventory-mirror' }).catch(function(){return null}),
+      req({ url: '/twin/risk-mirror' }).catch(function(){return null}),
+    ]).then(function (results) {
+      var invData = results[1];
+      var riskData = results[2];
+      var allFailed = !results[0] && !invData && !riskData;
+      if (allFailed) {
+        self.setData({ boardLoading: false, boardError: true, boardLoaded: true });
+        if (onDone) onDone();
+        return;
+      }
+      var chartItems = [];
+      var maxQty = 1;
+      if (invData && invData.by_category) {
+        invData.by_category.forEach(function (c) {
+          var q = Number(c.total_qty) || 0;
+          if (q > maxQty) maxQty = q;
+        });
+        chartItems = invData.by_category.slice(0, 7).map(function (c) {
+          return { name: c.category || '', qty: Math.round(c.total_qty || 0), unit: c.unit || '' };
+        });
+      }
+      var db = results[0];
+      var healthScore = db ? Math.max(0, Math.min(100, 100 - (db.risk_score || 0))) : 0;
+      var riskScore = db ? (db.risk_score || 0) : 0;
+      self.setData({
+        dashboard: db,
+        inventoryMirror: invData,
+        inventoryChartItems: chartItems,
+        maxCategoryQty: maxQty,
+        heatmapRows: self._buildHeatmap(invData),
+        riskMirror: riskData,
+        healthScore: healthScore,
+        healthLevel: self._healthLevel(healthScore),
+        riskRingColor: riskScore <= 30 ? '#1b7a44' : (riskScore <= 60 ? '#d99a26' : '#d93a2b'),
+        riskRingLabel: riskScore <= 30 ? '经营平稳，放心卖' : (riskScore <= 60 ? '有要紧事的苗头，看看下面哪项分高' : '风险偏高，建议今天就处理'),
+        boardLoading: false, boardError: false, boardLoaded: true,
+      }, function () { if (onDone) onDone(); });
+    }).catch(function () {
+      self.setData({ boardLoading: false, boardError: true, boardLoaded: true });
+      if (onDone) onDone();
+    });
+  },
+
+  onRetryBoard: function () { this.loadBoard(); },
+
+  _buildHeatmap: function (invData) {
+    if (!invData || !invData.lifecycle_heatmap) return [];
+    var buckets = ['today', '1day', '2days', '3days+'];
+    var severity = { red: 3, yellow: 2, green: 1, gray: 0 };
+    var colorHex = { red: '#d93a2b', yellow: '#d99a26', green: '#1b7a44', gray: '#e2e6df' };
+    var textColor = { red: '#FFFFFF', yellow: '#5A4500', green: '#FFFFFF', gray: '#8A938D' };
+    var byProduct = {};
+    invData.lifecycle_heatmap.forEach(function (b) {
+      if (!byProduct[b.product_name]) byProduct[b.product_name] = [];
+      byProduct[b.product_name].push(b);
+    });
+    return Object.keys(byProduct).map(function (name) {
+      var batches = byProduct[name];
+      var cells = buckets.map(function (bk) {
+        var inBucket = batches.filter(function (b) { return b.time_bucket === bk; });
+        if (!inBucket.length) {
+          return { bucket: bk, color: 'gray', style: 'background:' + colorHex.gray + ';', remaining_qty: null };
+        }
+        var worst = inBucket.reduce(function (acc, b) {
+          return severity[b.color] > severity[acc.color] ? b : acc;
+        });
+        var minQty = Math.min.apply(null, inBucket.map(function (b) {
+          return Number(b.remaining_qty) || 0;
+        }));
+        var c = worst.color;
+        return { bucket: bk, color: c, style: 'background:' + colorHex[c] + ';color:' + textColor[c] + ';', remaining_qty: minQty };
+      });
+      return { product_name: name, cells: cells };
+    });
+  },
+
+  _healthLevel: function (score) {
+    var s = Number(score) || 0;
+    if (s >= 85) return '经营状况优秀,继续保持';
+    if (s >= 70) return '经营状况良好,小幅优化';
+    if (s >= 60) return '经营状况一般,需关注异常';
+    if (s > 0) return '经营状况偏弱,建议改进';
+    return '暂未评分';
   },
 
   onPullDownRefresh: function () {
     var self = this;
+    // 修复（MOD-67）：加载在途时 loadInventory 会 _loading 早退、不执行回调，
+    // 把 stopPullDownRefresh 放回调里会让刷新动画永远不收起
+    if (this._loading) { wx.stopPullDownRefresh(); return; }
     this.loadInventory(function () { wx.stopPullDownRefresh(); },
                       function () { wx.stopPullDownRefresh(); });
   },
@@ -85,8 +221,29 @@ Page({
   _loadAlerts: function () {
     var self = this;
     return app.request({ url: '/inventory/alerts' }).then(function (data) {
-      self.setData({ expiryAlerts: self._decorateAlerts((data && data.expiry_alerts) || []), expiringCount: Number(data && data.expiring_count) || 0 });
-    }).catch(function () { self.setData({ expiryAlerts: [], expiringCount: 0 }); });
+      var alerts = self._decorateAlerts((data && data.expiry_alerts) || []);
+      // 修复（MOD-20）：鲜度时钟此前为写死的 88 分/65%/22%/13%，与任何后端数据
+      // 无关。现按 /inventory/alerts 真实 hours_remaining 分段（≤24h 必清 /
+      // 24-72h 周转 / >72h 新鲜）；无临期批次时如实显示 100% 安全窗口。
+      var urgent = 0, normal = 0, fresh = 0;
+      alerts.forEach(function (a) {
+        var h = Number(a.hours_remaining);
+        if (isNaN(h) || h <= 24) urgent += 1;
+        else if (h <= 72) normal += 1;
+        else fresh += 1;
+      });
+      var total = alerts.length;
+      var urgentPct = total ? Math.round(urgent / total * 100) : 0;
+      var normalPct = total ? Math.round(normal / total * 100) : 0;
+      var freshPct = Math.max(0, 100 - urgentPct - normalPct);
+      self.setData({
+        expiryAlerts: alerts,
+        expiringCount: Number(data && data.expiring_count) || 0,
+        freshness: { urgentPct: urgentPct, normalPct: normalPct, freshPct: freshPct, urgent: urgent, normal: normal, fresh: fresh, total: total },
+      });
+    }).catch(function () {
+      self.setData({ expiryAlerts: [], expiringCount: 0, freshness: { urgentPct: 0, normalPct: 0, freshPct: 100, urgent: 0, normal: 0, fresh: 0, total: 0 } });
+    });
   },
 
   loadInventory: function (onSuccess, onError) {
@@ -137,5 +294,62 @@ Page({
   onRestockTap: function (e) {
     var name = e.currentTarget.dataset.name || '';
     wx.navigateTo({ url: '/pages/purchase/purchase' + (name ? '?focus=' + encodeURIComponent(name) : '') });
+  },
+
+  /** 打开智能补货清单弹窗 */
+  openRestockModal: function () {
+    var list = this.data.inventoryItems || [];
+    var needed = list.filter(function (it) { return it.status === 'empty' || it.status === 'low'; });
+    // 修复（MOD-65）：无 low/empty 商品时不再回退拿前 3 个 healthy 商品冒充
+    // 「紧缺清单」——空清单如实呈现；估算量（售罄+40/偏低+25）与默认成本
+    // 3.0 元为写死估算，副标题明示口径防误导下单
+    if (!needed.length) {
+      this.setData({ showRestockModal: true, restockItems: [], totalEstRestockCost: '0.00', restockSubtitle: '当前没有库存紧缺或售罄的商品' });
+      return;
+    }
+    var totalCost = 0;
+    var enriched = needed.map(function (it) {
+      var diff = it.status === 'empty' ? 40 : 25;
+      var unitCost = Number(it.avg_cost) || 3.0;
+      var estCost = diff * unitCost;
+      totalCost += estCost;
+      return Object.assign({}, it, {
+        suggestedRestockQty: diff,
+        estRestockCost: estCost.toFixed(2),
+      });
+    });
+    this.setData({
+      showRestockModal: true,
+      restockItems: enriched,
+      restockSubtitle: '已筛查 ' + needed.length + ' 种库存紧缺与售罄商品 · 建议量与成本为估算值',
+      totalEstRestockCost: totalCost.toFixed(2)
+    });
+  },
+
+  closeRestockModal: function () {
+    this.setData({ showRestockModal: false });
+  },
+
+  copyRestockList: function () {
+    var items = this.data.restockItems || [];
+    if (!items.length) return;
+    var lines = ['【千摊智脑 · 今日生鲜智能补货清单】'];
+    items.forEach(function (it, idx) {
+      lines.push((idx + 1) + '. ' + it.display_name + ' +' + it.suggestedRestockQty + (it.unit || '斤') + ' (估¥' + it.estRestockCost + ')');
+    });
+    lines.push('预计总进货支出：¥' + this.data.totalEstRestockCost);
+    lines.push('请配送中心于明晨 05:30 前准时送达。');
+    var text = lines.join('\n');
+    wx.setClipboardData({
+      data: text,
+      success: function () {
+        wx.showToast({ title: '订货单已复制到剪贴板', icon: 'success' });
+      }
+    });
+  },
+
+  goToPurchaseOrder: function () {
+    this.setData({ showRestockModal: false });
+    wx.navigateTo({ url: '/pages/purchase/purchase' });
   },
 });

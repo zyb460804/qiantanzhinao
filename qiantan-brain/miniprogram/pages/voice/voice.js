@@ -46,15 +46,17 @@ var push = require('../../utils/push');
 // 解析结果归一化纯逻辑（extractEvents / isUnrecognizableEvent / decideParsedState），
 // 抽至 utils/voice-parse.js 以便 Node 单测；行为与页内实现一致。
 var voiceParse = require('../../utils/voice-parse');
+// 语音问经营（2026-11）：答案卡的语音播报（可选能力，插件未配置时优雅降级）
+var tts = require('../../utils/tts');
 var skinBehavior = require('../../utils/skin-behavior');
 
 Page({
   behaviors: [skinBehavior],
 
   data: {
-    state: 'idle', mode: 'voice', skin: 'noon',
+    state: 'idle', mode: 'voice', skin: 'noon', micDenied: false,
     asrText: '', streamingText: '', textInput: '',
-    parsed: null, todayCount: 0, recentLogs: [],
+    parsed: null, todayCount: 0, recentLogs: [], greeting: '',
     waveBars: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17],
     uploadProgress: 0,
     // 方言展示标签（点击切换）
@@ -76,6 +78,26 @@ Page({
     ],
     // ── 页内纠错卡（v3.2；v3.4 credit 类型补 party 客户名）──
     correction: null,          // {voice_log_id, record, product, quantity, unit, amount, event_type, party, candidates, submitting}
+    // ── 竞赛演示高光快捷话术 ──
+    demoPrompts: [
+      { tag: '进货+赊账', label: '白菜进100斤80块，老王赊20块番茄', text: '白菜进了100斤花了80块，老王今天赊了20块番茄' },
+      { tag: '销售+报损', label: '卖黄瓜15斤30块，菠菜碰烂损2斤', text: '卖了黄瓜15斤30块，上午菠菜碰烂报损2斤' },
+      { tag: '还款对账', label: '老王微信还了上周欠的20块钱', text: '老王微信还了上周欠的20块钱' },
+      { tag: '日常杂支', label: '付了今天摊位管理费垃圾费35块', text: '付了今天摊位管理费和垃圾费35块' },
+      { tag: '早市进货', label: '大葱进50斤单价1块5，土豆30斤2块', text: '大葱进了50斤单价1块5，土豆30斤2块' }
+    ],
+    // ── 语音问经营（2026-11）：记账 / 问经营 双态 ──
+    // 问经营模式仍调 /voice/parse-text，由后端意图分流（intent_hint）决定
+    // 渲染军师卡还是记账确认卡——识别出明确记账话术时照常出卡，零行为改变。
+    askMode: false,
+    advisorAnswer: null,       // 问数结果卡 {question, analysis, strategy, benefit, fallback, route, routeLabel, isTab}
+    ttsAvailable: false,       // 「播报」入口显隐（微信同声传译插件可用时才展示）
+    askPrompts: [
+      { tag: '销量', label: '今天卖了多少', text: '今天卖了多少' },
+      { tag: '库存', label: '哪些菜快断货', text: '哪些菜快断货' },
+      { tag: '临期', label: '临期批次怎么处理', text: '临期批次怎么处理' },
+      { tag: '雨天', label: '下雨天叶菜怎么进货', text: '下雨天叶菜怎么进货' }
+    ],
   },
 
   // 方言代码与展示名映射（与后端 asr_iflytek.py DIALECT_MAP 权威键严格一致）
@@ -96,9 +118,18 @@ Page({
 
   onShow: function () {
     this.applySkin(app.resolveSkin());
+    // 修复（MOD-63）：撤销入口（void_record）按权限显隐
+    this.setData({ canVoid: !(app.hasPermission) || app.hasPermission('void_record') });
     this._syncDialectLabel();
     this.loadTodayCount();
     this._refreshSkuCacheIfNeeded();
+    // 语音问经营：播报入口按插件可用性显隐（未配置「微信同声传译」时整体隐藏）
+    this.setData({ ttsAvailable: tts.isAvailable() });
+    // v5 重设计：顶栏时段问候（早市/午市/晚市收摊，摊主语言）
+    var h = new Date().getHours();
+    this.setData({
+      greeting: h < 11 ? '早市开张，顺手记一笔' : h < 17 ? '午市间隙，说句话就记好' : '收摊了，把今天的账记完',
+    });
   },
 
   onHide: function () {
@@ -165,7 +196,7 @@ Page({
     return Object.assign({
       state: 'idle', parsed: null, asrText: '', streamingText: '',
       parsedEvents: null, parseWarning: '', confirmedCount: 0,
-      showRecords: false, correction: null,
+      showRecords: false, correction: null, advisorAnswer: null,
     }, extra || {});
   },
   switchToVoice: function () {
@@ -183,11 +214,62 @@ Page({
   },
   switchToText: function () { this._clearTypingTimer(); this.setData(this._clearRecordState({ mode: 'text' })); },
 
+  // ── 语音问经营：记账 / 问经营 双态切换（2026-11）──
+  // 只切提示与话术，不改变请求链路：两种模式都调 /voice/parse-text，
+  // 由后端 intent_hint 决定渲染军师卡还是记账确认卡（识别出明确记账
+  // 话术时照常出卡，零行为改变）。
+  switchToAskMode: function () {
+    if (this.data.askMode) return;
+    this._clearTypingTimer();
+    this.setData(this._clearRecordState({ askMode: true }));
+  },
+  switchToLedgerMode: function () {
+    if (!this.data.askMode) return;
+    this._clearTypingTimer();
+    this.setData(this._clearRecordState({ askMode: false }));
+  },
+
   onTextInput: function (e) { this.setData({ textInput: e.detail.value }); },
+
+  quickFillDemoText: function (e) {
+    var text = e.currentTarget.dataset.text;
+    if (!text) return;
+    var haptic = require('../../utils/haptic');
+    haptic.medium();
+    this.setData({
+      mode: 'text',
+      textInput: text,
+      correction: null,
+      parsed: null,
+      parsedEvents: null
+    });
+    this.submitText();
+  },
+
+  // 问经营模式快捷问题：点一下即提交问数（军师卡由 intent_hint 分支渲染）
+  quickFillAskText: function (e) {
+    var text = e.currentTarget.dataset.text;
+    if (!text) return;
+    var haptic = require('../../utils/haptic');
+    haptic.medium();
+    this.setData({
+      mode: 'text',
+      textInput: text,
+      correction: null,
+      parsed: null,
+      parsedEvents: null,
+      advisorAnswer: null
+    });
+    this.submitText();
+  },
 
   submitText: function () {
     var text = this.data.textInput.trim();
     if (!text) { wx.showToast({ title: '请输入内容', icon: 'none' }); return; }
+    // 修复（MOD-60）：解析请求飞行期无守卫，连点两次 → 两次 POST /voice/parse-text
+    // 各落一条 VoiceLog（重复待确认记录，confirm 还可能双计入账）——与语音路径
+    // state!=='idle' 守卫对齐
+    if (this.data.state !== 'idle') return;
     this.setData({ state: 'processing', asrText: text });
     // 修复：立即发起 parseText（与语音路径对齐），streamReply 仅做视觉，避免打字停留 2.6s 延迟入账。
     this.parseText(text);
@@ -206,7 +288,8 @@ Page({
   // ── 语音录制 (由 voice-button 组件触发) ─────────
   onStart: function () {
     if (this.data.state !== 'idle' || this.data.mode !== 'voice') return;
-    this.setData({ state: 'listening' });
+    try { require('../../utils/haptic').medium(); } catch (e) {}
+    this.setData({ state: 'listening', micDenied: false });
     var self = this;
     // 修复：每次按下都重置取消标志；录音 API 走 utils/recorder.js（顶层单次注册），
     // 不再在本页累积 wx.getRecorderManager().onStop/onError 监听器。
@@ -218,10 +301,19 @@ Page({
       self.handleRecordingResult(res);
     }).catch(function (err) {
       console.error('Record error:', err);
-      if (!self._cancelledFlag) self.setData({ state: 'error' });
+      if (!self._cancelledFlag) {
+        // 权限拒绝与「没听清」是两种问题：前者重试多少次都没用，需引导去设置页开麦克风
+        var msg = String((err && (err.errMsg || err.message)) || '');
+        self.setData({ state: 'error', micDenied: /auth|permission|authorize/i.test(msg) });
+      }
     });
   },
-  onEnd: function () { if (this.data.state === 'listening') recorder.stopRecording(); },
+  onEnd: function () {
+    if (this.data.state === 'listening') {
+      try { require('../../utils/haptic').light(); } catch (e) {}
+      recorder.stopRecording();
+    }
+  },
   onCancel: function () {
     if (this.data.state !== 'listening') return;
     // 修复：先置取消标志再 stop，确保 onStop 回调见到 _cancelledFlag=true 走丢弃分支。
@@ -260,6 +352,13 @@ Page({
       var hasEvents = Array.isArray(data.events) && data.events.length > 0;
       if (asrText) {
         self.setData({ asrText: asrText, uploadProgress: 100 });
+        // 语音问经营：后端已把这句话分流为问数并直答（不落记账流），
+        // 不再发起 parseText（避免重复问数）。
+        if (data.intent_hint === 'question') {
+          self.streamReply(asrText);
+          self._applyAdvisor(data);
+          return;
+        }
         if ((parsed && parsed.voice_log_id) || hasEvents) {
           // v3.2：统一走 _applyParsed（多意图 events / 单条 parsed 兼容），
           // 单条时状态判定与旧版一致（conf>=0.8 直确认）。
@@ -317,9 +416,84 @@ Page({
     var self = this;
     return app.request({ url: '/voice/parse-text', method: 'POST', data: { text: text } })
       .then(function (res) {
+        // 语音问经营：后端意图分流为问数时渲染军师卡（answer 自带降级话术），
+        // 否则走原记账卡渲染（零行为改变）。
+        if (res && res.intent_hint === 'question') { self._applyAdvisor(res); return; }
         // v3.2：兼容多意图契约（events 数组 + warning），单条时状态与旧版一致（'success'）。
         self._applyParsed(res, 'success');
       }).catch(function () { self.setData({ state: 'error' }); });
+  },
+
+  // ── 语音问经营：军师答案卡（复用参谋页卡片结构，样式随本页 wxss）──
+  _applyAdvisor: function (res) {
+    var a = (res && res.advisor && res.advisor.answer) || {};
+    var question = (res && res.advisor && res.advisor.question) || this.data.asrText || '';
+    var route = this._guessAskRoute(question);
+    this.setData({
+      state: 'success',
+      parsed: null,
+      parsedEvents: null,
+      parseWarning: '',
+      showRecords: false,
+      confirmedCount: 0,
+      advisorAnswer: {
+        question: question,
+        fallback: !!a.fallback,
+        analysis: a.analysis || '这个问题军师一时答不上',
+        strategy: a.strategy || '换个问法试试，或看看上面的快捷问题',
+        benefit: a.benefit || '',
+        route: route ? route.route : '',
+        routeLabel: route ? route.label : '',
+        isTab: route ? !!route.isTab : false,
+      },
+    });
+    this.loadTodayCount();
+    wx.nextTick(function () {
+      wx.pageScrollTo({ selector: '.advisor-inline', duration: 250 });
+    });
+  },
+
+  // 答案关键词 → 「去处理」落地页（库存/赊账对账/采购）。命中才给按钮，
+  // 未命中时摊主可直接回参谋页细看或再问一句。
+  _guessAskRoute: function (question) {
+    var q = String(question || '');
+    var rules = [
+      { keys: ['断货', '缺货', '库存', '临期', '损耗', '报损', '保质', '过期'], route: '/pages/inventory/inventory', label: '去处理库存', isTab: true },
+      { keys: ['对账', '欠款', '赊账', '催', '还钱', '回款', '账龄'], route: '/pages/credit/credit', label: '去处理欠款', isTab: false },
+      { keys: ['进货', '采购', '备货', '补货'], route: '/pages/purchase/purchase', label: '去处理采购', isTab: false },
+    ];
+    for (var i = 0; i < rules.length; i++) {
+      for (var j = 0; j < rules[i].keys.length; j++) {
+        if (q.indexOf(rules[i].keys[j]) >= 0) return rules[i];
+      }
+    }
+    return null;
+  },
+
+  // 答案卡「去处理」：tabBar 页（库存）用 switchTab，其余页面 navigateTo
+  // （同 advisor 页 handlePushTap 的跳转区分）。
+  goAskRoute: function () {
+    var a = this.data.advisorAnswer;
+    if (!a || !a.route) return;
+    try { require('../../utils/haptic').medium(); } catch (e) {}
+    if (a.isTab) {
+      wx.switchTab({ url: a.route });
+    } else {
+      wx.navigateTo({ url: a.route });
+    }
+  },
+
+  // 答案卡「播报」：微信同声传译插件做 TTS（按钮仅插件可用时展示）。
+  // 播报内容取「研判+策略+效益」，插件单次上限 150 字由 tts.speak 截断。
+  speakAnswer: function () {
+    var a = this.data.advisorAnswer;
+    if (!a) return;
+    try { require('../../utils/haptic').light(); } catch (e) {}
+    var speech = '研判：' + (a.analysis || '') + '。策略：' + (a.strategy || '') +
+      '。' + (a.benefit || '');
+    tts.speak(speech).catch(function () {
+      wx.showToast({ title: '播报没成功，稍后再试', icon: 'none' });
+    });
   },
 
   // ── 解析结果落到页面（归一化纯逻辑在 utils/voice-parse.js，可单测）──
@@ -362,7 +536,9 @@ Page({
     // record-card 回传 {record}；多意图时据此定位对应一笔，单条时兜底 this.data.parsed。
     var record = (e && e.detail && e.detail.record) || this.data.parsed;
     if (!record || !record.voice_log_id) return;
-    return this._confirmEvent(record);
+    // 缺字段防呆路径以 reject 收尾（引导/提示已在 _confirmEvent 内展示），
+    // bindtap 直返的 promise 必须自行 catch，否则成「未处理 Promise 拒绝」噪音。
+    return this._confirmEvent(record).catch(function () {});
   },
 
   // ── 未建档商品引导（P2）：confirm / correct 失败 detail 含「未找到商品…」时，
@@ -381,7 +557,12 @@ Page({
         : '去商品目录添加一次（名字+单位即可），以后语音就能直接认出它。现在去添加吗？',
       confirmText: '去添加',
       success: function (r) {
-        if (r.confirm) wx.navigateTo({ url: '/pages/catalog/catalog' });
+        if (!r.confirm) return;
+        if (!app.hasPermission('inventory_adjust')) {
+          wx.showToast({ title: '当前身份无商品管理权限，请让老板建档', icon: 'none' });
+          return;
+        }
+        wx.navigateTo({ url: '/pages/catalog/catalog' });
       },
       // fail/取消：安静返回，卡片与解析结果保持原状，摊主可改后再试
     });
@@ -423,6 +604,40 @@ Page({
     });
   },
 
+  // ── 语音进货与采购清单联动 ──────────────────────────
+  // 修复（MOD-14）：原实现只按名称匹配后弹 toast「已核销采购清单」，实际
+  // PurchaseItem.status 原地不动（真核销只发生在验收确认/confirm-order 链路），
+  // 摊主以为核销了、下次进采购页条目仍是待采购。现改为如实提示 + 引导去采购页确认。
+  _autoReconcilePurchase: function (record) {
+    if (!record || record.event_type !== 'purchase') return;
+    var productName = String(record.product || record.product_word || '').trim();
+    if (!productName) return;
+    var qty = Number(record.quantity || 0);
+    app.request({ url: '/purchase/today' }).then(function (res) {
+      var list = res && (res.data || res);
+      if (!list || !list.items || !list.items.length) return;
+      var match = list.items.find(function (it) {
+        if (it.status === 'purchased' || it.status === 'cancelled') return false;
+        var pName = (it.product_name || '').trim();
+        return pName === productName || pName.indexOf(productName) >= 0 || productName.indexOf(pName) >= 0;
+      });
+      if (match) {
+        setTimeout(function () {
+          wx.showModal({
+            title: '采购清单有待核销项',
+            content: '语音进货已入账。采购清单里还有待采购项「' + match.product_name + '」' +
+              (Number(match.recommended_qty) || '') + '，去采购管理确认验收后才会核销。',
+            confirmText: '去核销',
+            cancelText: '知道了',
+            success: function (r) {
+              if (r.confirm) wx.navigateTo({ url: '/pages/purchase/purchase' });
+            }
+          });
+        }, 1500);
+      }
+    }).catch(function () {});
+  },
+
   _confirmEvent: function (record, opts) {
     opts = opts || {};
     // 修复：缺失必填字段不允许确认，避免后端落一条数量为 0 的脏账。
@@ -456,6 +671,9 @@ Page({
         var done = events.filter(function (ev) { return ev._confirmed; }).length;
         self.setData({ parsedEvents: events, confirmedCount: done });
         self.loadTodayCount();
+        if (record && record.event_type === 'purchase') {
+          self._autoReconcilePurchase(record);
+        }
         if (done >= events.length) {
           wx.showToast({ title: events.length + ' 笔都记好了', icon: 'success' });
           self.resetToIdle();
@@ -468,6 +686,9 @@ Page({
         // 修复：单条确认后同步刷新「今日已记 N」与最近记录列表，
         // 否则摊主看到 toast 但列表仍是旧数据，以为没点上。
         self.loadTodayCount();
+        if (record && record.event_type === 'purchase') {
+          self._autoReconcilePurchase(record);
+        }
         self.resetToIdle();
         self._askPushConsent();
       }
@@ -719,6 +940,11 @@ Page({
     if (c.quantity !== '' && isNaN(qNum)) {
       wx.showToast({ title: '数量请输入数字', icon: 'none' }); return;
     }
+    // 修复（MOD-62）：数量=0 会被 confirm 落一条 quantity=0、金额 0 的流水
+    // 污染日结/报表明细——前端与后端口径对齐拦截
+    if (c.quantity !== '' && qNum === 0) {
+      wx.showToast({ title: '数量需大于 0', icon: 'none' }); return;
+    }
     if (c.event_type !== 'credit' && missing.indexOf('quantity') >= 0 && c.quantity === '') {
       wx.showToast({ title: '请补充数量', icon: 'none' }); return;
     }
@@ -730,6 +956,11 @@ Page({
     // 契约对齐：后端 corrections 金额白名单 0~1000000，前端先拦一次省一次失败往返。
     if (c.amount !== '' && (aNum < 0 || aNum > 1000000)) {
       wx.showToast({ title: '金额需在 0~1000000 元之间', icon: 'none' }); return;
+    }
+    // 修复（MOD-61）：后端 /voice/confirm 复检 total_amount<=0 直接 400——
+    // 金额=0 能保存纠错但确认必败，前端与 confirm 口径对齐拦 0
+    if (c.amount !== '' && aNum === 0) {
+      wx.showToast({ title: '金额需大于 0（确认时后端会拒绝 0 金额）', icon: 'none' }); return;
     }
 
     // 赊账/回款（v3.4）：客户名必填（后端 confirm 同校验，先拦省一次往返）
@@ -807,10 +1038,28 @@ Page({
       state: 'idle', asrText: '', textInput: '', parsed: null, streamingText: '',
       pendingUploadExists: false,
       parsedEvents: null, parseWarning: '', confirmedCount: 0,
-      showRecords: false, correction: null,
+      showRecords: false, correction: null, advisorAnswer: null,
     });
   },
   sayAgain: function () { this.resetToIdle(); },
+
+  /** 麦克风权限被拒时的唯一破局入口：openSetting 必须由用户点按触发 */
+  openMicSetting: function () {
+    var self = this;
+    wx.openSetting({
+      success: function (res) {
+        if (res.authSetting && res.authSetting['scope.record']) {
+          self.setData({ micDenied: false, state: 'idle' });
+          wx.showToast({ title: '麦克风已开启，请再试一次', icon: 'none' });
+        } else {
+          wx.showToast({ title: '仍未开启，可先用文字记账', icon: 'none' });
+        }
+      },
+      fail: function () {
+        wx.showToast({ title: '请到右上角设置里开启麦克风', icon: 'none' });
+      },
+    });
+  },
 
   // done（可选）：完成回调——今日计数与最近记录两请求都 settle（成功或失败兜底）后
   // 触发一次，下拉刷新用它把 stopPullDownRefresh 从固定延时改为数据回来即停。

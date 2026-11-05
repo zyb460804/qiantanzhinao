@@ -52,8 +52,18 @@ function toTimestamp(val) {
   return parseUtc(val);
 }
 
+/** UTC → CST 业务日期 YYYY-MM-DD（跨零点不再显示成前一天） */
+function cstDate(val) {
+  var ts = parseUtc(val);
+  if (isNaN(ts)) return val === undefined || val === null ? '' : String(val).slice(0, 10);
+  var d = new Date(ts + TZ_OFFSET_MS);
+  var pad = function (n) { return n < 10 ? '0' + n : String(n); };
+  return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate());
+}
+
 module.exports = {
   parseUtc: parseUtc,
   cstTime: cstTime,
+  cstDate: cstDate,
   toTimestamp: toTimestamp,
 };

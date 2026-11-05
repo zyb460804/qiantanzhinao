@@ -10,8 +10,8 @@
 .snapshot-hero { padding-bottom: 34rpx; }
 .snapshot-main { position: relative; z-index: 2; margin-top: 16rpx; }
 /* 涨跌色（profile.js 的 dayChangeDir 是 up/down，映射到 hero 深底配色） */
-.hero-stat-num.up { color: #8fe8ac; }
-.hero-stat-num.down { color: #ffc79e; }
+.hero-stat-num.up { color: var(--up-bright); }
+.hero-stat-num.down { color: var(--down-bright); }
 .snapshot-week {
   position: relative; z-index: 2; display: block; margin-top: 22rpx;
   padding: 14rpx 22rpx; background: rgba(255,255,255,.10);
@@ -83,3 +83,7 @@
   transition: background var(--dur-fast) var(--ease-out);
 }
 .help-item:active { background: var(--paper-3); }
+
+/* 进阶工具分区标题（v3.4 调研重组）：弱化层级，与主区拉开视觉差 */
+.profile-adv-head { margin-top: var(--s-2); }
+.section-title--sub { font-size: var(--fs-base); color: var(--muted); font-weight: 600; }

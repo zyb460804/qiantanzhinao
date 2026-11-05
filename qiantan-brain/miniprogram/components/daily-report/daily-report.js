@@ -19,7 +19,14 @@
 var app = getApp();
 var push = require('../../utils/push');
 
-var CACHE_KEY = 'qt_daily_report_cache';
+// 修复（MOD-24）：缓存键按商户隔离——原全局固定键在换账号/切员工后 60 秒内
+// 会渲染上一位摊主的商品建议与建议把握度（跨账号数据串显），与首页主缓存
+// homeCacheKey(merchantId) 的隔离原则对齐。
+function cacheKey() {
+  var merchantId = '';
+  try { merchantId = getApp().getMerchantId() || 'anon'; } catch (e) {}
+  return 'qt_daily_report_cache_' + merchantId;
+}
 var CACHE_TTL = 60000; // 60 秒
 
 /** 本地当日日期键（YYYY-MM-DD）：缓存写入时一并落键，读取时比对——00 点后昨日缓存即失效 */
@@ -48,7 +55,7 @@ Component({
     /** 缓存优先：60s 内且同一天的缓存直接用（该接口有落库副作用，省一次是一次） */
     _bootstrap: function () {
       var cached = null;
-      try { cached = wx.getStorageSync(CACHE_KEY); } catch (e) {}
+      try { cached = wx.getStorageSync(cacheKey()); } catch (e) {}
       // P2：TTL 之外加当日日期键比对——00 点后不再拿昨日缓存渲染「今日」日报
       if (cached && cached.ts && (Date.now() - cached.ts < CACHE_TTL) && cached.day === todayKey()) {
         this._render(cached);
@@ -59,10 +66,10 @@ Component({
 
     _fetch: function () {
       var self = this;
-      app.request({ url: '/advice/daily' }).then(function (d) {
+      app.request({ url: '/advice/daily', silentError: true }).then(function (d) {
         var payload = self._aggregate(d);
         try {
-          wx.setStorageSync(CACHE_KEY, { ts: Date.now(), day: todayKey(), envText: payload.envText, items: payload.items });
+          wx.setStorageSync(cacheKey(), { ts: Date.now(), day: todayKey(), envText: payload.envText, items: payload.items });
         } catch (e) {}
         self._render(payload);
       }).catch(function () {

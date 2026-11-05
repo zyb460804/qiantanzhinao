@@ -4,10 +4,16 @@ var Theme = require('../../utils/theme');
 var invStatus = require('../../utils/inventory-status');
 var PushRules = require('../../utils/push-rules');
 var fmt = require('../../utils/format'); // P1 优化：hero 金额千分位展示字段（*Text），原数值字段保持不动
-var CACHE_KEY = 'homeCache';
+var TimeFormat = require('../../utils/time-format'); // 后端 naive-UTC ISO 串统一按 UTC 解析（QA2-15 同类）
+var skinBehavior = require('../../utils/skin-behavior');
+var storage = require('../../utils/storage');
+var TargetProgress = require('../../utils/target-progress');
+// 首页缓存按商户隔离：换账号/员工登录时不能看到上一位摊主的经营数据
+function homeCacheKey() { return storage.homeCacheKey(app.getMerchantId()); }
 var CACHE_TTL = 300000; // 缓存有效期 5 分钟
 
 Page({
+  behaviors: [skinBehavior],
   data: {
     merchantName: '', skin: 'noon', greeting: '你好',
     showSkeleton: false, loadError: false, staleData: false,
@@ -16,17 +22,64 @@ Page({
     todayRevenueText: '0.00', todayCostText: '0.00', todayProfitText: '0.00', todayPurchaseCostText: '0.00',
     riskLevel: '低风险', riskColor: '#1b7a44',
     expiringCount: 0, inventoryCategoryCount: 0, inStockCount: 0, lowStockCount: 0,
+    tomorrowProcureDesc: '进货重点：结合今日动销，提前向供货商下达明日采购单',
     weather: null, recentRecords: [],
+    // 实时经营线索时间轴与过滤
+    liveLogFilter: 'all', hideZeroLogNoise: true,
+    filteredRecentRecords: [], rawRecentCount: 0, recentNoiseCount: 0,
+    networkOnline: true, showBackToTop: false,
+    // 员工身份且无 view_profit：经营数据（毛利/营收/趋势）整块隐藏，避免 ¥0.00 误导
+    noProfitPermission: false,
+    // 每日营收目标（存后端 preferences，本地按商户缓存一份用于离线展示）
+    dailyTarget: 0, dailyTargetText: '0', dailyTargetPct: 0, dailyTargetBarPct: 0,
+    dailyTargetRemainText: '0.00', dailyTargetAchieved: false,
     weekBars: [], weekSum: '', weekAvg: '',
     todayTasks: [{ id: 'steady', tone: 'good', glyph: '稳',
       title: '当前没有紧急待办', desc: '经营状态平稳，可以查看今日建议安排下一轮进货。',
       action: '看建议', route: 'advisor' }],
+
+    // 晨间快报：文案由 _buildMorningBriefing 按真实 expiringCount 动态生成
+    // （修复 MOD-21：原「已排查2个临期批次」为写死虚构数字，且从不随数据更新）
+    morningBriefingText: '正在加载今日经营快报…',
+  },
+
+  // 修复（MOD-53）：原「点击朗读」为纯视觉伪装（全工程无 InnerAudioContext/TTS
+  // 调用，仅翻转布尔+setTimeout 复位）。改为真实可用的复制晨报。
+  copyMorningBriefing: function () {
+    try { require('../../utils/haptic').selection(); } catch (e) {}
+    wx.setClipboardData({
+      data: this.data.morningBriefingText,
+      success: function () {
+        wx.showToast({ title: '晨报已复制', icon: 'success' });
+      }
+    });
+  },
+
+  // 按真实数据构建晨报文案（不含虚构数字）；无数据时用中性文案
+  _buildMorningBriefing: function (db) {
+    var hour = new Date().getHours();
+    var expiring = db ? (Number(db.expiring_count) || 0) : null;
+    if (expiring == null) return '今日经营快报生成中，数据加载完成后自动更新。';
+    if (expiring > 0) {
+      return '今日有 ' + expiring + ' 个临期批次，建议早市优先安排折价清货，减少腐损。';
+    }
+    return '当前无临期预警批次，库存鲜度状况平稳，按计划出摊即可。';
   },
 
   _loadTimer: null,
 
   onLoad: function () {
-    // 首次加载,数据获取在 onShow 中处理
+    // 网络状态指示灯：globalData 只记录状态，首屏 pill 需要页面级 setData 才会变色
+    var self = this;
+    this._netListener = function (res) {
+      self.setData({ networkOnline: res.isConnected });
+    };
+    wx.onNetworkStatusChange(this._netListener);
+    wx.getNetworkType({
+      success: function (res) {
+        self.setData({ networkOnline: res.networkType && res.networkType !== 'none' });
+      }
+    });
   },
 
   onShow: function () {
@@ -42,10 +95,21 @@ Page({
       app.logError('index/onShow', e, { silent: true });
     }
 
+    // 员工身份且无 view_profit：先按权限隐藏经营数字，再读缓存/远程
+    var noPerm = !!(app.isStaffMode && app.isStaffMode() && !app.hasPermission('view_profit'));
+    if (noPerm !== this.data.noProfitPermission) this.setData({ noProfitPermission: noPerm });
+
+    // BUG-024：30s 节流，反复切换底部 tab 时不再每次全量重发约 7 个并发请求。
+    // 下拉刷新走独立入口（onPullDownRefresh），不受此节流影响。
+    var now = Date.now();
+    if (this._lastRemoteRefresh && now - this._lastRemoteRefresh < 30000) return;
+    this._lastRemoteRefresh = now;
+
     // 策略1: 有新鲜缓存? 直接渲染, 后台静默刷新
-    var cached = wx.getStorageSync(CACHE_KEY);
+    // 无 view_profit 的员工不读老板缓存，避免任务卡/流水金额泄露经营数据
+    var cached = noPerm ? null : wx.getStorageSync(homeCacheKey());
     if (cached && cached.ts && (Date.now() - cached.ts < CACHE_TTL)) {
-      this._applyCache(cached);
+      this._applyCache(cached, false); // 新鲜缓存 ≠ 过期，不闪「可能过期」横幅（MOD-59）
       this._fetchRemote(false);
     } else {
       // 策略2: 无缓存或过期 → 先用默认内容渲染, 后台静默拉取
@@ -55,12 +119,16 @@ Page({
     this.loadWeather();
     this._loadYdayTrend();
     this._loadWeekTrend();
+    this._loadDailyTarget();
   },
 
   onReady: function () {
     // 绝对保险: 最多 4 秒后强制隐藏骨架屏, 保证内容一定出现
     var self = this;
-    setTimeout(function () {
+    // BUG-024：保存句柄并在 onHide/onUnload 清理，避免页面销毁后仍 setData
+    if (this._skeletonTimer) { clearTimeout(this._skeletonTimer); this._skeletonTimer = null; }
+    this._skeletonTimer = setTimeout(function () {
+      self._skeletonTimer = null;
       if (self.data.showSkeleton) {
         self.setData({ showSkeleton: false });
       }
@@ -70,10 +138,14 @@ Page({
   onHide: function () {
     // 页面隐藏时清除定时器, 防止内存泄漏
     if (this._loadTimer) { clearTimeout(this._loadTimer); this._loadTimer = null; }
+    if (this._skeletonTimer) { clearTimeout(this._skeletonTimer); this._skeletonTimer = null; }
   },
 
   onUnload: function () {
     if (this._loadTimer) { clearTimeout(this._loadTimer); this._loadTimer = null; }
+    if (this._skeletonTimer) { clearTimeout(this._skeletonTimer); this._skeletonTimer = null; }
+    if (this._netListener) wx.offNetworkStatusChange(this._netListener);
+    this._netListener = null;
   },
 
   onPullDownRefresh: function () {
@@ -83,13 +155,17 @@ Page({
     this.loadWeather();
     this._loadYdayTrend();
     this._loadWeekTrend();
+    // 修复（MOD-58）：日报组件 refresh() 此前从未被接线（组件也无 id 不可
+    // selectComponent），下拉刷新后其余数据更新而日报卡停留在 60s 缓存内容
+    var report = this.selectComponent('#dailyReport');
+    if (report && report.refresh) report.refresh();
   },
 
   /* ── 较昨日趋势（昨日营收来自 /reports/daily，与"我的"页同源）── */
 
   _loadYdayTrend: function () {
     var self = this;
-    app.request({ url: '/reports/daily' }).then(function (d) {
+    app.request({ url: '/reports/daily', silentError: true }).then(function (d) {
       self._ydayRevenue = Number(d && d.yesterday_revenue) || 0;
       self._renderYdayTrend();
     }).catch(function () { /* 趋势缺失不影响首屏其余内容 */ });
@@ -118,7 +194,7 @@ Page({
 
   _loadWeekTrend: function () {
     var self = this;
-    app.request({ url: '/reports/trends', data: { days: 7 } }).then(function (list) {
+    app.request({ url: '/reports/trends', data: { days: 7 }, silentError: true }).then(function (list) {
       var rows = Array.isArray(list) ? list : [];
       var revs = rows.map(function (r) { return Math.max(0, Number(r.revenue) || 0); });
       if (!revs.length) { self.setData({ weekBars: [] }); return; }
@@ -137,7 +213,26 @@ Page({
     return v.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   },
 
-  navigateToReport: function () { wx.navigateTo({ url: '/pkg-insight/report/report' }); },
+  navigateToReport: function () {
+    if (this.data.noProfitPermission) {
+      wx.showToast({ title: '当前身份无查看权限', icon: 'none' });
+      return;
+    }
+    wx.navigateTo({ url: '/pkg-insight/report/report' });
+  },
+
+  // ── 长列表悬浮回顶 ──
+  onPageScroll: function (e) {
+    var show = e.scrollTop > 350;
+    if (show !== this.data.showBackToTop) {
+      this.setData({ showBackToTop: show });
+    }
+  },
+
+  scrollToTop: function () {
+    wx.pageScrollTo({ scrollTop: 0, duration: 250 });
+    try { var haptic = require('../../utils/haptic'); haptic.selection(); } catch (e) {}
+  },
 
   applySkin: function (skin) {
     if (skin !== 'morning' && skin !== 'evening') skin = 'noon';
@@ -147,7 +242,8 @@ Page({
 
   onSkinChange: function (e) {
     var skin = e.currentTarget.dataset.skin;
-    app.globalData.skinManual = skin;
+    // 走 app.setSkinManual：校验 + 写 globalData + 持久化（只写 globalData 重启即丢）
+    app.setSkinManual(skin);
     this.applySkin(skin);
   },
 
@@ -161,6 +257,8 @@ Page({
     var self = this;
     var results = { dashboard: null, inventory: null, logs: null };
     var pending = 3;
+    // 修复（MOD-55）：超时兜底渲染后，迟到的响应不再重复触发渲染/写缓存
+    this._renderDone = false;
 
     // 清除之前的定时器
     if (this._loadTimer) { clearTimeout(this._loadTimer); }
@@ -171,6 +269,7 @@ Page({
         self._loadTimer = null;
         if (pending > 0) {
           pending = 0;
+          self._renderDone = true;
           self._renderHomeData(results, true);
         }
         if (onDone) onDone();
@@ -180,6 +279,9 @@ Page({
     function checkDone() {
       pending--;
       if (pending > 0) return;
+      // 超时兜底已渲染过：迟到响应使 pending 变负也不再重复渲染
+      if (self._renderDone) return;
+      self._renderDone = true;
       if (self._loadTimer) { clearTimeout(self._loadTimer); self._loadTimer = null; }
       self._renderHomeData(results, false);
       if (onDone) onDone();
@@ -192,17 +294,79 @@ Page({
     }
 
     // 3 个 API 并行请求
-    app.request({ url: '/twin/dashboard' }).then(function (d) {
-      results.dashboard = d; checkDone();
-    }).catch(function (e) { onFail('dashboard', e); });
+    app.request({ url: '/twin/dashboard', silentError: true }).then(function (d) {
+      results.dashboard = d;
+      if (self.data.noProfitPermission) self.setData({ noProfitPermission: false });
+      checkDone();
+    }).catch(function (e) {
+      // 403 = 员工无 view_profit：这不是故障，是权限设计。整块隐藏经营数字，不弹错误。
+      if (e && e.statusCode === 403 && app.isStaffMode && app.isStaffMode()) {
+        self.setData({ noProfitPermission: true });
+      }
+      onFail('dashboard', e);
+    });
 
     app.request({ url: '/inventory/current' }).then(function (items) {
       results.inventory = Array.isArray(items) ? items : []; checkDone();
     }).catch(function (e) { onFail('inventory', e); });
 
-    app.request({ url: '/voice/logs', data: { page: 1, limit: 3 } }).then(function (data) {
+    app.request({ url: '/voice/logs', data: { page: 1, limit: 10 } }).then(function (data) {
       results.logs = data; checkDone();
     }).catch(function (e) { onFail('logs', e); });
+  },
+
+  _formatHomeLogTime: function (ts) {
+    if (!ts) return '刚刚';
+    // 后端 naive-UTC ISO 串：统一走 time-format 按 UTC 解析（斜杠+T 混合格式为 Invalid Date，兜底恒显「刚刚」）
+    var epoch = TimeFormat.toTimestamp(ts);
+    if (isNaN(epoch)) return '刚刚';
+    var d = new Date(epoch);
+    var diffMs = Date.now() - d.getTime();
+    if (diffMs < 0) diffMs = 0;
+    var mins = Math.floor(diffMs / 60000);
+    if (mins < 3) return '刚刚';
+    if (mins < 60) return mins + '分钟前';
+    var today = new Date();
+    var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+    var timeStr = pad(d.getHours()) + ':' + pad(d.getMinutes());
+    if (d.toDateString() === today.toDateString()) return timeStr;
+    var yday = new Date(today.getTime() - 86400000);
+    if (d.toDateString() === yday.toDateString()) return '昨日 ' + timeStr;
+    return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + timeStr;
+  },
+
+  _filterRecentRecords: function () {
+    var raw = this._rawRecentLogs || [];
+    var filter = this.data.liveLogFilter;
+    var hideZero = this.data.hideZeroLogNoise;
+
+    var filtered = raw.filter(function (r) {
+      if (filter !== 'all' && r.category !== filter) return false;
+      if (hideZero && !r.amountText && r.display_text === '一笔经营事件') return false;
+      return true;
+    });
+
+    this.setData({
+      filteredRecentRecords: filtered,
+      rawRecentCount: raw.length,
+      recentNoiseCount: raw.length - filtered.length,
+    });
+  },
+
+  changeLiveLogFilter: function (e) {
+    var f = e.currentTarget.dataset.filter;
+    this.setData({ liveLogFilter: f });
+    this._filterRecentRecords();
+  },
+
+  toggleLogNoise: function () {
+    this.setData({ hideZeroLogNoise: !this.data.hideZeroLogNoise });
+    this._filterRecentRecords();
+  },
+
+  resetLogFilters: function () {
+    this.setData({ liveLogFilter: 'all', hideZeroLogNoise: true });
+    this._filterRecentRecords();
   },
 
   /* ── 渲染逻辑 ── */
@@ -216,13 +380,12 @@ Page({
     // 全部失败 → 尝试缓存降级, 或显示错误状态
     var allFailed = !db && !items.length && !logs;
     if (allFailed || timedOut) {
-      var cached = wx.getStorageSync(CACHE_KEY);
+      var cached = this.data.noProfitPermission ? null : wx.getStorageSync(homeCacheKey());
       if (cached && cached.ts) {
-        this._applyCache(cached); // 用缓存填充, 标记可能过期
+        this._applyCache(cached, true); // 用缓存填充, 标记可能过期
         return;
       }
       // 彻底没数据 → 显式标记加载失败，不再用零值伪装"一切正常"
-      // (菜市场弱网环境下三接口全挂并不罕见，零值伪装会让摊主误判经营状态)
       this.setData({
         showSkeleton: false, loadError: true, staleData: false,
       });
@@ -243,85 +406,262 @@ Page({
     });
 
     var recent = [];
+    var allRecent = [];
     if (logs) {
       var list = Array.isArray(logs) ? logs : ((logs && logs.items) || []);
-      recent = list.slice(0, 3).map(function (item) {
-        var parsed = item.parsed_event || {};
-        var fallback = [parsed.event_type, parsed.product, parsed.quantity && (parsed.quantity + (parsed.unit || ''))].filter(Boolean).join(' · ');
-        var copy = {};
-        Object.keys(item).forEach(function (key) { copy[key] = item[key]; });
-        copy.display_text = item.asr_text || fallback || '一笔经营记录';
-        return copy;
+      // 倒序排列：最新的记录排在最前
+      list.sort(function (a, b) {
+        var tA = a.created_at || a.time || '';
+        var tB = b.created_at || b.time || '';
+        var diff = tB.localeCompare(tA);
+        if (diff !== 0) return diff;
+        return (Number(b.id) || 0) - (Number(a.id) || 0);
       });
+
+      allRecent = list.map(function (item, idx) {
+        var parsed = item.parsed_event || {};
+        var evtType = (parsed.event_type || '').toLowerCase();
+        var text = item.asr_text || '';
+
+        var category = 'other';
+        var tag = '记录';
+        var tone = 'muted';
+        var glyph = '📝';
+        var amountText = '';
+
+        if (evtType.indexOf('sale') >= 0 || text.indexOf('卖') >= 0 || text.indexOf('收银') >= 0) {
+          category = 'sale';
+          tag = '收银';
+          tone = 'green';
+          glyph = '💰';
+          if (parsed.amount) amountText = '+¥' + Number(parsed.amount).toFixed(2);
+        } else if (evtType.indexOf('purchase') >= 0 || text.indexOf('进') >= 0 || text.indexOf('采') >= 0) {
+          category = 'purchase';
+          tag = '进货';
+          tone = 'blue';
+          glyph = '🚛';
+          if (parsed.amount) amountText = '-¥' + Number(parsed.amount).toFixed(2);
+        } else if (evtType.indexOf('waste') >= 0 || text.indexOf('损') >= 0 || text.indexOf('烂') >= 0) {
+          category = 'waste';
+          tag = '报损';
+          tone = 'tomato';
+          glyph = '🍂';
+          if (parsed.quantity) amountText = '-' + parsed.quantity + (parsed.unit || '斤');
+        } else if (evtType.indexOf('credit') >= 0 || text.indexOf('欠') >= 0 || text.indexOf('赊') >= 0) {
+          category = 'debt';
+          tag = '记欠';
+          tone = 'amber';
+          glyph = '📋';
+          if (parsed.amount) amountText = '欠¥' + Number(parsed.amount).toFixed(2);
+        }
+
+        var fallback = [parsed.event_type, parsed.product, parsed.quantity && (parsed.quantity + (parsed.unit || ''))].filter(Boolean).join(' · ');
+
+        return {
+          id: item.id || ('rec_' + idx),
+          category: category,
+          tag: tag,
+          tone: tone,
+          glyph: glyph,
+          amountText: amountText,
+          display_text: text || fallback || '一笔经营事件',
+          timeClue: self._formatHomeLogTime(item.created_at || item.time),
+          isLiveLatest: idx === 0,
+        };
+      });
+
+      recent = allRecent.slice(0, 3);
     }
+
+    this._rawRecentLogs = allRecent;
 
     // 保存最近一次成功渲染的原始数据，供天气异步返回后重建待办（降雨规则需要 weather）
     this._lastData = { db: db, items: items, recent: recent };
 
     var tasks = this._rebuildTasks(db, items, recent);
 
+    // 修复（MOD-22/23）：/twin/dashboard 单独失败时不算 allFailed，但也不能用
+    // ¥0.00 冒充真实数据——置 dashboardFailed，hero/打烊卡隐藏金额（wxml 门控），
+    // 金额字段保留上次值，且缓存跳过金额字段（避免零值污染 5 分钟首页缓存）。
+    var dbFailed = !db;
     var patch = {
       showSkeleton: false, loadError: false, staleData: false,
-      // 经营台口径：收入=净销售额（扣退款）、成本=已售成本（COGS）、毛利=收入-成本；
-      // 采购支出（进货全额）单列展示，不与成本混用。
-      todayRevenue: db ? (Number(db.today_revenue) || 0) : 0,
-      todayCost: db ? (Number(db.today_cost) || 0) : 0,
-      todayProfit: db ? (Number(db.today_profit) || 0) : 0,
-      todayPurchaseCost: db ? (Number(db.today_purchase_cost) || 0) : 0,
-      riskScore: db ? (Number(db.risk_score) || 0) : 0,
-      expiringCount: db ? (Number(db.expiring_count) || 0) : 0,
+      dashboardFailed: dbFailed,
       inventoryCategoryCount: items.length,
       inStockCount: inStock, lowStockCount: low,
       recentRecords: recent, todayTasks: tasks,
     };
+    if (!dbFailed) {
+      // 经营台口径：收入=净销售额（扣退款）、成本=已售成本（COGS）、毛利=收入-成本；
+      // 采购支出（进货全额）单列展示，不与成本混用。
+      patch.todayRevenue = Number(db.today_revenue) || 0;
+      patch.todayCost = Number(db.today_cost) || 0;
+      patch.todayProfit = Number(db.today_profit) || 0;
+      patch.todayPurchaseCost = Number(db.today_purchase_cost) || 0;
+      patch.riskScore = Number(db.risk_score) || 0;
+      patch.expiringCount = Number(db.expiring_count) || 0;
+      patch.morningBriefingText = this._buildMorningBriefing(db);
+    } else {
+      patch.morningBriefingText = '今日经营数据暂时没有取到，下拉刷新或稍后再试。';
+    }
 
     // P1 优化：hero 金额千分位展示字段（WXML 不能直接调函数，JS 层算好再 setData）
-    patch.todayRevenueText = fmt.money(patch.todayRevenue);
-    patch.todayCostText = fmt.money(patch.todayCost);
-    patch.todayProfitText = fmt.money(patch.todayProfit);
-    patch.todayPurchaseCostText = fmt.money(patch.todayPurchaseCost);
+    if (!dbFailed) {
+      patch.todayRevenueText = fmt.money(patch.todayRevenue);
+      patch.todayCostText = fmt.money(patch.todayCost);
+      patch.todayProfitText = fmt.money(patch.todayProfit);
+      patch.todayPurchaseCostText = fmt.money(patch.todayPurchaseCost);
+      Object.assign(patch, this._targetPatch(patch.todayRevenue));
+    }
+    patch.tomorrowProcureDesc = low > 0
+      ? ('检测到 ' + low + ' 种商品库存见底，建议尽快确认明日补货清单并发送供货商')
+      : '进货重点：结合今日动销，提前向供货商下达明日采购单';
 
-    // 写缓存
-    wx.setStorageSync(CACHE_KEY, { ts: Date.now(),
-      todayRevenue: patch.todayRevenue, todayCost: patch.todayCost,
-      todayProfit: patch.todayProfit, todayPurchaseCost: patch.todayPurchaseCost,
-      riskScore: patch.riskScore,
-      expiringCount: patch.expiringCount,
+    // 写缓存（修复 MOD-23：dashboard 失败时跳过金额/风险/临期字段，防止零值
+    // 污染缓存——下次 onShow 命中缓存会秒显 0.00 并标 staleData）
+    var cachePayload = { ts: Date.now(),
+      dashboardFailed: dbFailed,
       inventoryCategoryCount: patch.inventoryCategoryCount,
       inStockCount: patch.inStockCount, lowStockCount: patch.lowStockCount,
       recentRecords: recent, todayTasks: tasks,
-    });
+    };
+    if (!dbFailed) {
+      cachePayload.todayRevenue = patch.todayRevenue;
+      cachePayload.todayCost = patch.todayCost;
+      cachePayload.todayProfit = patch.todayProfit;
+      cachePayload.todayPurchaseCost = patch.todayPurchaseCost;
+      cachePayload.riskScore = patch.riskScore;
+      cachePayload.expiringCount = patch.expiringCount;
+      cachePayload.morningBriefingText = patch.morningBriefingText;
+    }
+    wx.setStorageSync(homeCacheKey(), cachePayload);
 
+    var wasAchieved = this.data.dailyTargetAchieved;
+    this.setData(patch, function () {
+      self._updateRiskLevel();
+      self._renderYdayTrend();
+      self._filterRecentRecords();
+      // 今日首次达标：一次轻提示，不打断操作（每天最多一次）
+      if (!wasAchieved && self.data.dailyTargetAchieved && self.data.dailyTarget > 0) {
+        self._celebrateTarget();
+      }
+    });
+  },
+
+  _celebrateTarget: function () {
+    var d = new Date();
+    var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+    var day = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    var key = storage.KEYS.TARGET_CELEBRATED + '_' + (app.getMerchantId() || 'anon') + '_' + day;
+    try {
+      if (wx.getStorageSync(key)) return;
+      wx.setStorageSync(key, true);
+    } catch (e) { return; }
+    try { require('../../utils/haptic').medium(); } catch (e) {}
+    wx.showToast({ title: '今日目标达成，辛苦了！', icon: 'none', duration: 2600 });
+  },
+
+  /** 从缓存快速恢复页面内容；stale 标记数据可能过期
+   * （修复 MOD-59：onShow 命中新鲜缓存时传 stale=false，不再常驻「可能过期」横幅） */
+  _applyCache: function (cached, stale) {
+    var self = this;
+    var dbFailed = !!cached.dashboardFailed;
+    var patch = {
+      showSkeleton: false, loadError: false, staleData: !!stale,
+      dashboardFailed: dbFailed,
+      inventoryCategoryCount: cached.inventoryCategoryCount || 0,
+      inStockCount: cached.inStockCount || 0,
+      lowStockCount: cached.lowStockCount || 0,
+      recentRecords: cached.recentRecords || [],
+      todayTasks: cached.todayTasks || [],
+      morningBriefingText: cached.morningBriefingText || this.data.morningBriefingText,
+    };
+    if (!dbFailed) {
+      patch.todayRevenue = cached.todayRevenue || 0;
+      patch.todayCost = cached.todayCost || 0;
+      patch.todayProfit = cached.todayProfit || 0;
+      patch.todayPurchaseCost = cached.todayPurchaseCost || 0;
+      patch.riskScore = cached.riskScore || 0;
+      patch.expiringCount = cached.expiringCount || 0;
+      // P1 优化：缓存只存原始数值，展示字段在此按同一口径重算（旧缓存无新字段也兼容）
+      patch.todayRevenueText = fmt.money(cached.todayRevenue || 0);
+      patch.todayCostText = fmt.money(cached.todayCost || 0);
+      patch.todayProfitText = fmt.money(cached.todayProfit || 0);
+      patch.todayPurchaseCostText = fmt.money(cached.todayPurchaseCost || 0);
+      Object.assign(patch, this._targetPatch(cached.todayRevenue || 0));
+    }
     this.setData(patch, function () {
       self._updateRiskLevel();
       self._renderYdayTrend();
     });
   },
 
-  /** 从缓存快速恢复页面内容 */
-  _applyCache: function (cached) {
+  // ── 每日营收目标 ──────────────────────────────
+  _targetCacheKey: function () {
+    return storage.KEYS.DAILY_TARGET_CACHE + '_' + (app.getMerchantId() || 'anon');
+  },
+
+  /** 目标进度展示字段（纯计算在 utils/target-progress，页面只负责取目标值） */
+  _targetPatch: function (revenue) {
+    return TargetProgress.build(this.data.dailyTarget, revenue);
+  },
+
+  _refreshTargetFields: function () {
+    this.setData(this._targetPatch(this.data.todayRevenue));
+  },
+
+  /** 先读本地缓存秒显，再拉后端偏好校正（60 秒内不重复拉） */
+  _loadDailyTarget: function () {
     var self = this;
-    this.setData({
-      showSkeleton: false, loadError: false, staleData: true,
-      todayRevenue: cached.todayRevenue || 0,
-      todayCost: cached.todayCost || 0,
-      todayProfit: cached.todayProfit || 0,
-      todayPurchaseCost: cached.todayPurchaseCost || 0,
-      riskScore: cached.riskScore || 0,
-      expiringCount: cached.expiringCount || 0,
-      inventoryCategoryCount: cached.inventoryCategoryCount || 0,
-      inStockCount: cached.inStockCount || 0,
-      lowStockCount: cached.lowStockCount || 0,
-      recentRecords: cached.recentRecords || [],
-      todayTasks: cached.todayTasks || [],
-      // P1 优化：缓存只存原始数值，展示字段在此按同一口径重算（旧缓存无新字段也兼容）
-      todayRevenueText: fmt.money(cached.todayRevenue || 0),
-      todayCostText: fmt.money(cached.todayCost || 0),
-      todayProfitText: fmt.money(cached.todayProfit || 0),
-      todayPurchaseCostText: fmt.money(cached.todayPurchaseCost || 0),
-    }, function () {
-      self._updateRiskLevel();
-      self._renderYdayTrend();
+    var cached = Number(wx.getStorageSync(this._targetCacheKey())) || 0;
+    if (cached > 0) {
+      this.setData({ dailyTarget: cached }, function () { self._refreshTargetFields(); });
+    }
+    var now = Date.now();
+    if (now - (this._targetLoadedAt || 0) < 60000) return;
+    app.request({ url: '/auth/me/preferences', antiDuplicate: true }).then(function (prefs) {
+      self._targetLoadedAt = Date.now();
+      var t = Number(prefs && prefs.daily_revenue_target) || 0;
+      wx.setStorageSync(self._targetCacheKey(), t);
+      self.setData({ dailyTarget: t }, function () { self._refreshTargetFields(); });
+    }).catch(function () {});
+  },
+
+  editDailyTarget: function () {
+    if (app.isStaffMode()) {
+      wx.showToast({ title: '员工身份不能修改经营目标', icon: 'none' });
+      return;
+    }
+    var self = this;
+    var current = Number(this.data.dailyTarget) || 0;
+    wx.showModal({
+      title: '今日营收目标',
+      editable: true,
+      placeholderText: '如 800；留空或 0 = 不设目标',
+      content: current > 0 ? String(current) : '',
+      success: function (r) {
+        if (!r.confirm) return;
+        var raw = String(r.content || '').trim();
+        var val = raw === '' ? 0 : Number(raw);
+        if (!isFinite(val) || val < 0 || val > 1e7) {
+          wx.showToast({ title: '请输入 0~1000 万之间的金额', icon: 'none' });
+          return;
+        }
+        app.request({
+          url: '/auth/me/preferences', method: 'PUT', data: { daily_revenue_target: val },
+        }).then(function (saved) {
+          // 旧后端不识别该字段时会原样返回旧偏好：不能假装保存成功
+          if (!saved || saved.daily_revenue_target === undefined) {
+            wx.showToast({ title: '后端版本较旧，请重启服务后再试', icon: 'none', duration: 2600 });
+            return;
+          }
+          wx.setStorageSync(self._targetCacheKey(), val);
+          self.setData({ dailyTarget: val }, function () { self._refreshTargetFields(); });
+          wx.showToast({ title: val > 0 ? '目标已设为 ¥' + fmt.money(val) : '已取消每日目标', icon: 'none' });
+        }).catch(function () {
+          wx.showToast({ title: '保存失败，请重试', icon: 'none' });
+        });
+      },
     });
   },
 
@@ -337,6 +677,29 @@ Page({
   /** 待办卡片：消费统一规则引擎 utils/push-rules（与参谋页同源），仅做 index 版样式映射 */
   _rebuildTasks: function (db, items, recent, weather) {
     if (!db) {
+      // 员工无 view_profit 时 dashboard 必然 403——这是权限设计，不是加载失败。
+      // 用库存事实给一张可行动的卡，而不是制造「部分数据加载失败」的焦虑。
+      if (this.data.noProfitPermission) {
+        var lowCount = 0;
+        (items || []).forEach(function (item) {
+          var qty = invStatus.resolveQty(item);
+          if (invStatus.isLowStock(qty, invStatus.resolveThreshold(item))) lowCount += 1;
+        });
+        if (lowCount > 0) {
+          return [{
+            id: 'staff_low_stock', tone: 'warn', glyph: '购',
+            title: lowCount + ' 种商品库存见底',
+            desc: '可以提醒老板补货，或先去库存页看看还剩多少。',
+            action: '看库存', route: 'inventory',
+          }];
+        }
+        return [{
+          id: 'staff_ok', tone: 'good', glyph: '稳',
+          title: '今天正常出摊就好',
+          desc: '当前身份可记账、收银、查库存；经营数据由老板查看。',
+          action: '看库存', route: 'inventory',
+        }];
+      }
       if (!recent) return [];
       return [{ id: 'partial', tone: 'normal', glyph: '记', title: '部分数据加载失败', desc: '请下拉刷新获取最新经营数据。', action: '下拉刷新', route: '' }];
     }
@@ -373,7 +736,8 @@ Page({
   loadWeather: function () {
     var self = this;
     var city = app.getCity();
-    app.request({ url: '/env/today', data: { city: city } }).then(function (d) {
+    // MOD-57：可选卡失败静默，不弹全局 toast
+    app.request({ url: '/env/today', data: { city: city }, silentError: true }).then(function (d) {
       self.setData({ weather: d });
       // 天气晚于经营数据返回时，用最新天气重建待办（降雨预警规则依赖 weather）
       var last = self._lastData;
@@ -383,9 +747,25 @@ Page({
     }).catch(function () {});
   },
 
-  // ── 页面导航（v3.3 收敛：删除 8+ 项工具跳转，只保留两大高频动作与页面内既有入口）──
-  navigateToVoice: function () { wx.switchTab({ url: '/pages/voice/voice' }); },
-  navigateToWaste: function () { wx.navigateTo({ url: '/pages/ops/ops?tab=waste' }); },
+  // ── 页面导航（高频经营工作台入口）──
+  navigateToVoice: function () {
+    try { require('../../utils/haptic').light(); } catch (e) {}
+    wx.switchTab({ url: '/pages/voice/voice' });
+  },
+  navigateToPos: function () {
+    try { require('../../utils/haptic').light(); } catch (e) {}
+    // pos 不在 tabBar（app.json tabBar 仅 index/voice/inventory/advisor/profile），switchTab 对非 tab 页必然 fail，改用 navigateTo
+    wx.navigateTo({ url: '/pages/pos/pos' });
+  },
+  navigateToWaste: function () {
+    try { require('../../utils/haptic').light(); } catch (e) {}
+    wx.navigateTo({ url: '/pages/ops/ops?tab=waste' });
+  },
   navigateToInventory: function () { wx.switchTab({ url: '/pages/inventory/inventory' }); },
   navigateToAdvisor: function () { wx.switchTab({ url: '/pages/advisor/advisor' }); },
+  navigateToPurchase: function () {
+    try { require('../../utils/haptic').light(); } catch (e) {}
+    wx.navigateTo({ url: '/pages/purchase/purchase' });
+  },
+  navigateToOps: function () { wx.navigateTo({ url: '/pages/ops/ops?tab=customers' }); },
 });

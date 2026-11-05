@@ -19,11 +19,16 @@ const STORAGE_KEYS = {
   SKIN_MANUAL: 'skinManual',
   THEME: 'theme',
   REDUCE_MOTION: 'reduceMotion',
+  ELDER_MODE: 'qiantan_elder_mode', // 历史键名带前缀，保持向后兼容不迁移
   // 员工身份切换（权限体系）—— owner 登录后可切换到员工身份
   STAFF_TOKEN: 'staffToken',
   CURRENT_STAFF: 'currentStaff',
   // 商户商品名缓存（voice 页纠错 chips 用）—— catalog 列表拉取后写入
   SKU_NAMES: 'skuNamesCache',
+  // 每日营收目标本地缓存（真实值存后端 preferences，此键仅离线秒显）
+  DAILY_TARGET_CACHE: 'dailyRevenueTarget',
+  // 每日目标达成庆祝标记（按商户+日期，保证一天只提示一次）
+  TARGET_CELEBRATED: 'targetCelebrated',
 };
 
 /** SKU 名缓存有效期：过期后仍可兜底展示，但触发后台刷新。 */
@@ -93,8 +98,14 @@ function setSkuNames(names) {
   wx.setStorageSync(STORAGE_KEYS.SKU_NAMES, { t: Date.now(), items: items.slice(0, SKU_CACHE_MAX) });
 }
 
+/** 首页缓存键：按商户隔离，防换账号后看到上一位摊主的数据 */
+function homeCacheKey(merchantId) {
+  return 'homeCache_' + (merchantId || 'anon');
+}
+
 module.exports = {
   KEYS: STORAGE_KEYS,
+  homeCacheKey,
   getMerchantId,
   getVoiceDialect, setVoiceDialect,
   getSkuNames, setSkuNames, isSkuCacheStale,

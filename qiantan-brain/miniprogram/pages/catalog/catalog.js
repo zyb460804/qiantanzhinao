@@ -28,7 +28,7 @@ Page({
   stopMaskTap: function () {},
 
   data: {
-    skin: '', loading: false, submitting: false, loadError: false,
+    skin: '', loading: false, submitting: false, loadError: false, noPermission: false,
 
     // ── SKU 列表 ──
     skus: [], searchKeyword: '', filteredSkus: [], pricedCount: 0, unpricedCount: 0,
@@ -41,7 +41,7 @@ Page({
 
     // ── SKU 表单 ──
     showSkuForm: false, editSkuId: '',
-    skuForm: { name: '', category_group: '', canonical_unit: '斤', shelf_life_value: '', shelf_life_unit: '天', default_sale_price: '' },
+    skuForm: { name: '', category_group: '', canonical_unit: '斤', shelf_life_value: '', shelf_life_unit: '天', default_sale_price: '', barcode: '' },
 
     // ── 别名表单 ──
     showAliasForm: false, aliasForm: { alias: '' },
@@ -51,12 +51,6 @@ Page({
 
     // ── 供应商关联表单 ──
     showSupProdForm: false, supProdForm: { supplier_id: '', last_price: '', min_order_qty: '' },
-
-    // ── 全局：单位换算 ──
-    showUnitPanel: false,
-    units: [], conversions: [],
-    showUnitForm: false, unitForm: { code: '', name: '', kind: 'weight' },
-    showConvForm: false, convForm: { from_unit: '', to_unit: '斤', factor: '', sku_id: '', _skuName: '' },
 
     // ── 全局：供应商管理 ──
     allSuppliers: [], allSuppliersLoading: false,
@@ -71,10 +65,18 @@ Page({
   },
 
   onShow: function () {
+    // 员工无 inventory_adjust：直接展示权限说明，不发请求、不弹 403 toast
+    if (app.isStaffMode() && !app.hasPermission('inventory_adjust')) {
+      this.setData({ loading: false, loadError: false, noPermission: true, skus: [], filteredSkus: [] });
+      return;
+    }
     // 重置详情快照：用户可能在他页（如供应商管理）修改过关联/报价，
     // 旧 detailSupProds/detailSpecs 不再可信，避免回页面后显示过时数据。
     this.setData({
+      noPermission: false,
       skin: 'skin-' + app.resolveSkin(),
+      uiDark: app.globalData.theme === 'dark',
+      elderMode: !!app.globalData.elderMode,
       detailSku: null,
       detailAliases: [],
       detailSpecs: [],
@@ -91,11 +93,15 @@ Page({
     this._loadSkus();
   },
 
+  onPullDownRefresh: function () {
+    this._loadSkus().then(function () { wx.stopPullDownRefresh(); }, function () { wx.stopPullDownRefresh(); });
+  },
+
   _loadSkus: function () {
     var self = this;
     this.setData({ loading: true });
     // N8 适配：列表接口分页生效，用 fetchAllSkus 按页拉全量，保持本页全量管理体验
-    app.fetchAllSkus().then(function (data) {
+    return app.fetchAllSkus().then(function (data) {
       var decorated = (data || []).map(function (s) {
         s._shelfLabel = shelfLifeLabel(s.shelf_life_hours);
         s._initial = (s.name || '商').slice(0, 1);
@@ -110,7 +116,11 @@ Page({
         loadError: false
       });
       self._filterSkus();
-    }).catch(function (err) { self.setData({ loading: false, loadError: true, skus: [], filteredSkus: [] }); wx.showToast({ title: (err.body && err.body.detail) || '商品列表加载失败', icon: 'none' }); });
+    }).catch(function (err) {
+      var noPerm = !!(err && err.statusCode === 403);
+      self.setData({ loading: false, loadError: !noPerm, noPermission: noPerm, skus: [], filteredSkus: [] });
+      if (!noPerm) wx.showToast({ title: (err.body && err.body.detail) || '商品列表加载失败', icon: 'none' });
+    });
   },
 
   _filterSkus: function () {
@@ -174,13 +184,18 @@ Page({
       self.setData({ showAliasForm: false, submitting: false });
       wx.showToast({ title: '已添加', icon: 'success' });
       self._loadDetailAliases(skuId);
-    }).catch(function () { self.setData({ submitting: false }); wx.showToast({ title: '别名添加失败', icon: 'none' }); });
+    }).catch(function (err) { self.setData({ submitting: false }); if (err && err.type === 'business_error') return; wx.showToast({ title: '别名添加失败', icon: 'none' }); }); // MOD-69：业务失败由请求层 toast 后端 detail，不重复弹
   },
   removeAlias: function (e) {
     var id = e.currentTarget.dataset.id, self = this, skuId = this.data.detailSku.sku_id;
-    app.request({ url: '/catalog/aliases/' + id, method: 'DELETE' }).then(function () {
-      self._loadDetailAliases(skuId);
-    }).catch(function () { wx.showToast({ title: '删除失败', icon: 'none' }); });
+    // 破坏性操作补二次确认：语音记账靠别名识别（如「洋芋」→土豆），误删后这个叫法就认不出了
+    wx.showModal({ title: '删除别名', content: '删除后语音将不再认识这个叫法，确定删除吗？', success: function (r) {
+      if (!r.confirm) return;
+      app.request({ url: '/catalog/aliases/' + id, method: 'DELETE' }).then(function () {
+        wx.showToast({ title: '已删除', icon: 'success' });
+        self._loadDetailAliases(skuId);
+      }).catch(function (err) { if (err && err.type === 'business_error') return; wx.showToast({ title: '删除失败', icon: 'none' }); });
+    }});
   },
 
   // ── 详情：规格 ──
@@ -212,13 +227,18 @@ Page({
       self.setData({ showSpecForm: false, submitting: false });
       wx.showToast({ title: '已添加', icon: 'success' });
       self._loadDetailSpecs(skuId);
-    }).catch(function () { self.setData({ submitting: false }); wx.showToast({ title: '规格添加失败', icon: 'none' }); });
+    }).catch(function (err) { self.setData({ submitting: false }); if (err && err.type === 'business_error') return; wx.showToast({ title: '规格添加失败', icon: 'none' }); });
   },
   removeSpec: function (e) {
     var id = e.currentTarget.dataset.id, self = this, skuId = this.data.detailSku.sku_id;
-    app.request({ url: '/catalog/specs/' + id, method: 'DELETE' }).then(function () {
-      self._loadDetailSpecs(skuId);
-    }).catch(function () { wx.showToast({ title: '删除失败', icon: 'none' }); });
+    // 破坏性操作补二次确认：规格带价格增量，误删会让收银台少一个加价规格
+    wx.showModal({ title: '删除规格', content: '删除后收银台将不再提供这个规格，确定删除吗？', success: function (r) {
+      if (!r.confirm) return;
+      app.request({ url: '/catalog/specs/' + id, method: 'DELETE' }).then(function () {
+        wx.showToast({ title: '已删除', icon: 'success' });
+        self._loadDetailSpecs(skuId);
+      }).catch(function () { wx.showToast({ title: '删除失败', icon: 'none' }); });
+    }});
   },
 
   // ── 详情：供应商关联 ──
@@ -239,8 +259,13 @@ Page({
       allSuppliers: [],
       supProdForm: { supplier_id: '', last_price: '', min_order_qty: '' }
     });
-    app.request({ url: '/catalog/suppliers', data: { limit: 200 } }).then(function (data) {
-      self.setData({ allSuppliers: (data && data.items) || [], allSuppliersLoading: false });
+    // BUG-034：后端 safe_limit 上限为 100，传 200 会被静默截断；改为 100 并读 total 提示。
+    app.request({ url: '/catalog/suppliers', data: { limit: 100 } }).then(function (data) {
+      var items = (data && data.items) || [];
+      self.setData({ allSuppliers: items, allSuppliersLoading: false });
+      if (data && data.total > items.length) {
+        wx.showToast({ title: '供应商较多，仅显示前 ' + items.length + ' 家', icon: 'none' });
+      }
     }).catch(function () {
       self.setData({ allSuppliersLoading: false });
       wx.showToast({ title: '供应商列表加载失败', icon: 'none' });
@@ -278,7 +303,7 @@ Page({
       self.setData({ showSupProdForm: false, submitting: false });
       wx.showToast({ title: '已关联', icon: 'success' });
       self._loadDetailSuppliers(skuId);
-    }).catch(function () { self.setData({ submitting: false }); wx.showToast({ title: '关联失败', icon: 'none' }); });
+    }).catch(function (err) { self.setData({ submitting: false }); if (err && err.type === 'business_error') return; wx.showToast({ title: '关联失败', icon: 'none' }); });
   },
   removeSupProd: function (e) {
     var id = e.currentTarget.dataset.id, self = this, skuId = this.data.detailSku.sku_id;
@@ -286,7 +311,7 @@ Page({
       if (!r.confirm) return;
       app.request({ url: '/catalog/supplier-products/' + id, method: 'DELETE' }).then(function () {
         self._loadDetailSuppliers(skuId);
-      }).catch(function () { wx.showToast({ title: '解除失败', icon: 'none' }); });
+      }).catch(function (err) { if (err && err.type === 'business_error') return; wx.showToast({ title: '解除失败', icon: 'none' }); });
     }});
   },
 
@@ -306,9 +331,11 @@ Page({
         shelf_life_value: lifeDisplay.value,
         shelf_life_unit: lifeDisplay.unit,
         default_sale_price: s.default_sale_price ? String(s.default_sale_price) : '',
+        barcode: s.barcode || '',
       } : {
         name: '', category_group: '', canonical_unit: '斤',
         shelf_life_value: '3', shelf_life_unit: '天', default_sale_price: '',
+        barcode: '',
       }
     });
   },
@@ -331,11 +358,18 @@ Page({
     if (salePrice !== null && (!isFinite(salePrice) || salePrice < 0)) { wx.showToast({ title: '售价不能为负数', icon: 'none' }); return; }
     if (this.data.submitting) return;
     this.setData({ submitting: true });
+    var barcode = (f.barcode || '').trim();
+    // 修复（MOD-30）：条码落库——与后端 _parse_barcode 同口径前置校验
+    if (barcode && (barcode.length > 32 || !/^[0-9A-Za-z_-]+$/.test(barcode))) {
+      wx.showToast({ title: '条码仅支持字母/数字/-/_，最长 32 位', icon: 'none' });
+      return;
+    }
     var payload = {
       name: f.name.trim(), category_group: f.category_group,
       canonical_unit: f.canonical_unit,
       shelf_life_hours: shelfValue === null ? 0 : displayToHours(shelfValue, f.shelf_life_unit),
       default_sale_price: salePrice,
+      barcode: barcode || null,
     };
     var req = this.data.editSkuId
       ? app.request({ url: '/catalog/skus/' + this.data.editSkuId, method: 'PUT', data: payload })
@@ -365,118 +399,6 @@ Page({
         self._loadSkus();
       }).catch(function () { wx.showToast({ title: '停用失败', icon: 'none' }); });
     }});
-  },
-
-  // ═══════════════════════════════════════════════════════════
-  // 全局：单位管理
-  // ═══════════════════════════════════════════════════════════
-
-  openUnitPanel: function () {
-    this.setData({ showUnitPanel: true });
-    this._loadUnits();
-    this._loadConversions();
-  },
-  closeUnitPanel: function () { this.setData({ showUnitPanel: false }); },
-
-  _loadUnits: function () {
-    var self = this;
-    app.request({ url: '/catalog/units' }).then(function (data) {
-      self.setData({ units: data || [] });
-    }).catch(function () { wx.showToast({ title: '单位列表加载失败', icon: 'none' }); });
-  },
-  _loadConversions: function () {
-    var self = this;
-    app.request({ url: '/catalog/unit-conversions' }).then(function (data) {
-      // Decorate conversions with SKU names
-      var convs = (data || []).map(function (c) {
-        if (c.sku_id) {
-          var sku = (self.data.skus || []).find(function (s) { return s.sku_id === c.sku_id; });
-          c._skuName = sku ? sku.name : c.sku_id;
-        }
-        return c;
-      });
-      self.setData({ conversions: convs });
-    }).catch(function () { wx.showToast({ title: '单位换算加载失败', icon: 'none' }); });
-  },
-
-  openUnitForm: function () {
-    this.setData({ showUnitForm: true, unitForm: { code: '', name: '', kind: 'weight' } });
-  },
-  closeUnitForm: function () { this.setData({ showUnitForm: false }); },
-  onUnitField: function (e) {
-    var f = e.currentTarget.dataset.field;
-    var form = this.data.unitForm; form[f] = e.detail.value; this.setData({ unitForm: form });
-  },
-  pickUnitKind: function (e) {
-    var form = this.data.unitForm;
-    form.kind = e.currentTarget.dataset.kind;
-    this.setData({ unitForm: form });
-  },
-  saveUnit: function () {
-    var self = this, f = this.data.unitForm;
-    if (!f.code.trim()) { wx.showToast({ title: '代码不能为空', icon: 'none' }); return; }
-    if (this.data.submitting) return;
-    this.setData({ submitting: true });
-    app.request({ url: '/catalog/units', method: 'POST', data: f }).then(function () {
-      self.setData({ showUnitForm: false, submitting: false });
-      wx.showToast({ title: '已添加', icon: 'success' });
-      self._loadUnits();
-    }).catch(function () { self.setData({ submitting: false }); wx.showToast({ title: '单位添加失败', icon: 'none' }); });
-  },
-
-  openConvForm: function () {
-    this.setData({
-      showConvForm: true,
-      convForm: { from_unit: '', to_unit: '斤', factor: '', sku_id: '', _skuName: '' }
-    });
-  },
-  closeConvForm: function () { this.setData({ showConvForm: false }); },
-  onConvField: function (e) {
-    var f = e.currentTarget.dataset.field;
-    var form = this.data.convForm; form[f] = e.detail.value; this.setData({ convForm: form });
-  },
-  pickConvSku: function (e) {
-    var form = this.data.convForm;
-    form.sku_id = e.currentTarget.dataset.id;
-    // 同时存储名称用于显示，避免在表单中显示UUID
-    var sku = (this.data.skus || []).find(function (s) { return s.sku_id === form.sku_id; });
-    form._skuName = sku ? sku.name : form.sku_id;
-    this.setData({ convForm: form });
-  },
-  clearConvSku: function () {
-    var form = this.data.convForm;
-    form.sku_id = '';
-    form._skuName = '';
-    this.setData({ convForm: form });
-  },
-  saveConv: function () {
-    var self = this, f = this.data.convForm;
-    // 后端会 strip 后判定相同/重复/冲突，前端先 trim 并预检，把错误信息留在用户视野内。
-    var fromUnit = (f.from_unit || '').trim();
-    var toUnit = (f.to_unit || '').trim();
-    var factor = Number(f.factor);
-    if (!fromUnit || !toUnit) { wx.showToast({ title: '请填写来源和目标单位', icon: 'none' }); return; }
-    if (fromUnit === toUnit) { wx.showToast({ title: '来源单位与目标单位不能相同', icon: 'none' }); return; }
-    if (!isFinite(factor) || factor <= 0) { wx.showToast({ title: '换算系数必须大于0', icon: 'none' }); return; }
-    if (this.data.submitting) return;
-    this.setData({ submitting: true });
-    var payload = { from_unit: fromUnit, to_unit: toUnit, factor: factor };
-    if (f.sku_id) payload.sku_id = f.sku_id;
-    app.request({ url: '/catalog/unit-conversions', method: 'POST', data: payload }).then(function () {
-      self.setData({ showConvForm: false, submitting: false });
-      wx.showToast({ title: '已添加', icon: 'success' });
-      self._loadConversions();
-    }).catch(function (err) {
-      // 透传后端具体原因：409 冲突 / 400 相同单位 / 409 BFS 一致性冲突。
-      self.setData({ submitting: false });
-      wx.showToast({ title: (err.body && err.body.detail) || '换算添加失败', icon: 'none' });
-    });
-  },
-  deleteConv: function (e) {
-    var id = e.currentTarget.dataset.id, self = this;
-    app.request({ url: '/catalog/unit-conversions/' + id, method: 'DELETE' }).then(function () {
-      self._loadConversions();
-    }).catch(function () { wx.showToast({ title: '删除失败', icon: 'none' }); });
   },
 
   // ═══════════════════════════════════════════════════════════
@@ -533,9 +455,116 @@ Page({
 
   // ═══════════════════════════════════════════════════════════
   // 全局：供应商管理（已迁移至 pages/supplier/ 专用页面）
+  // 单位字典 / 换算关系（已迁移至 pages/catalog-units/ 专用页面）
   // ═══════════════════════════════════════════════════════════
+
+  goUnits: function () {
+    wx.navigateTo({ url: '/pages/catalog-units/catalog-units' });
+  },
 
   goSupplier: function () {
     wx.navigateTo({ url: '/pages/supplier/supplier' });
   },
+
+  scanBarcode: function () {
+    var self = this;
+    var haptic = require('../../utils/haptic');
+    haptic.light();
+    wx.scanCode({
+      scanType: ['barCode', 'qrCode'],
+      success: function (res) {
+        var code = (res.result || '').trim();
+        if (!code) {
+          wx.showToast({ title: '未识别到有效条码', icon: 'none' });
+          return;
+        }
+        // 查找是否已有匹配该条码的 SKU
+        var matched = (self.data.skus || []).find(function (s) {
+          return s.barcode === code || (s.name && s.name.indexOf(code) >= 0);
+        });
+        if (matched) {
+          haptic.medium();
+          wx.showToast({ title: '已匹配商品：' + matched.name, icon: 'success' });
+          self.openDetail({ currentTarget: { dataset: { id: matched.sku_id } } });
+        } else {
+          // 未录入过，快速打开新建表单并预填条码
+          haptic.medium();
+          self.setData({
+            showSkuForm: true,
+            editSkuId: '',
+            skuForm: {
+              name: '预包装生鲜 ' + code.slice(-4),
+              category_group: '包装食品',
+              canonical_unit: '盒',
+              shelf_life_value: '7',
+              shelf_life_unit: '天',
+              default_sale_price: '9.90',
+              // 修复（MOD-30）：扫码预填的条码随表单落库，同一码下次再扫可识别
+              barcode: /^[0-9A-Za-z_-]{1,32}$/.test(code) ? code : '',
+            }
+          });
+          wx.showToast({ title: '条码 ' + code + ' 已识别，请补充商品名', icon: 'none' });
+        }
+      },
+      fail: function () {
+        // 用户取消或相机无权限
+      }
+    });
+  },
+
+  importStandardLibrary: function () {
+    var self = this;
+    var haptic = require('../../utils/haptic');
+    haptic.medium();
+    wx.showModal({
+      title: '一键导入生鲜标准库',
+      content: '将自动导入 6 大生鲜常用大类（叶菜类、茄果类、根茎菌菇、葱姜蒜调味、优质水果、禽蛋副食）共 12 种标准商品档案与保质期规范。确认导入吗？',
+      confirmText: '立即导入',
+      success: function (r) {
+        if (!r.confirm) return;
+        wx.showLoading({ title: '正在建立标准库…' });
+        var standardSkus = [
+          { name: '上海青', category_group: '叶菜类', canonical_unit: '斤', shelf_life_hours: 48, default_sale_price: 2.5 },
+          { name: '本地菠菜', category_group: '叶菜类', canonical_unit: '斤', shelf_life_hours: 36, default_sale_price: 3.5 },
+          { name: '沙瓤番茄', category_group: '茄果类', canonical_unit: '斤', shelf_life_hours: 96, default_sale_price: 3.8 },
+          { name: '螺丝椒', category_group: '茄果类', canonical_unit: '斤', shelf_life_hours: 72, default_sale_price: 4.5 },
+          { name: '高山黄心土豆', category_group: '根茎类', canonical_unit: '斤', shelf_life_hours: 240, default_sale_price: 2.0 },
+          { name: '水果胡萝卜', category_group: '根茎类', canonical_unit: '斤', shelf_life_hours: 168, default_sale_price: 2.8 },
+          { name: '大蒜头', category_group: '葱姜蒜', canonical_unit: '斤', shelf_life_hours: 720, default_sale_price: 6.5 },
+          { name: '老生姜', category_group: '葱姜蒜', canonical_unit: '斤', shelf_life_hours: 720, default_sale_price: 7.0 },
+          { name: '红富士苹果', category_group: '时令水果', canonical_unit: '斤', shelf_life_hours: 360, default_sale_price: 5.5 },
+          { name: '巨峰葡萄', category_group: '时令水果', canonical_unit: '斤', shelf_life_hours: 72, default_sale_price: 8.8 },
+          { name: '鲜鸡蛋 (盒装)', category_group: '肉禽蛋品', canonical_unit: '盒', shelf_life_hours: 480, default_sale_price: 15.0 },
+          { name: '嫩豆腐', category_group: '豆制品', canonical_unit: '块', shelf_life_hours: 24, default_sale_price: 2.0 }
+        ];
+
+        // 修复（MOD-64）：逐条结果计数，失败不再被静默吞掉后谎报「导入成功」——
+        // 重复导入（同名 409）/ 无权限（cashier 无 change_price → 403）时如实提示
+        var okCount = 0, failCount = 0, failReason = '';
+        var chain = Promise.resolve();
+        standardSkus.forEach(function (item) {
+          chain = chain.then(function () {
+            return app.request({ url: '/catalog/skus', method: 'POST', data: item })
+              .then(function () { okCount += 1; })
+              .catch(function (err) {
+                failCount += 1;
+                if (!failReason && err && err.body && err.body.detail) failReason = String(err.body.detail);
+              });
+          });
+        });
+
+        chain.then(function () {
+          wx.hideLoading();
+          self._loadSkus();
+          if (failCount === 0) {
+            wx.showToast({ title: '标准库已导入成功', icon: 'success' });
+          } else if (okCount === 0) {
+            wx.showToast({ title: '导入失败：' + (failReason || ('全部 ' + failCount + ' 条均未成功')), icon: 'none', duration: 3000 });
+          } else {
+            wx.showToast({ title: '导入 ' + okCount + ' 条，' + failCount + ' 条失败' + (failReason ? '（' + failReason + '）' : ''), icon: 'none', duration: 3000 });
+          }
+        });
+      }
+    });
+  }
 });

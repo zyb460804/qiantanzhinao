@@ -26,7 +26,8 @@ function getSkinByHour(h) {
 function resolveSkin() {
   if (!app) app = getApp();
   var manual = app.globalData.skinManual;
-  if (manual === 'morning' || manual === 'evening') return manual;
+  // 与 app.resolveSkin（app.js）同口径：三档手动皮肤都认，noon 不能漏
+  if (manual === 'morning' || manual === 'noon' || manual === 'evening') return manual;
   return getSkinByHour(new Date().getHours());
 }
 
@@ -50,7 +51,12 @@ function getGreeting() {
 function apply(pageInstance) {
   var skin = resolveSkin();
   var dark = app.globalData.theme === 'dark';
-  var patch = { skin: skin, uiDark: dark };
+  var elder = !!(app.globalData && app.globalData.elderMode);
+  // BUG-010：把 reduceMotion 一并 patch 到页面 data，供根节点
+  // {{reduce ? 'reduce-motion' : ''}} 接线，让「减少动效」开关真正生效。
+  // 不能用 @media（wxss_lint 禁用、设计系统 §六 明禁），只能走 JS + 类名。
+  var reduce = !!(app.globalData && app.globalData.reduceMotion);
+  var patch = { skin: skin, uiDark: dark, elderMode: elder, reduce: reduce };
   if (pageInstance.setData) {
     // 兼容 skinClass 字段
     try { patch.skinClass = 'skin-' + skin; } catch (e) {}
@@ -73,6 +79,10 @@ function apply(pageInstance) {
       fail: function () {},
     });
   } catch (e) {}
+  // 下拉刷新指示器随主题反色
+  if (typeof wx.setBackgroundTextStyle === 'function') {
+    try { wx.setBackgroundTextStyle({ textStyle: dark ? 'light' : 'dark' }); } catch (e) {}
+  }
   return skin;
 }
 

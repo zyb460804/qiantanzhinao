@@ -1,0 +1,47 @@
+/* 登录页 — 鲜·晨光菜市 设计语言（绿主色 / 纸面卡片） */
+page { background: var(--canvas); min-height: 100%; }
+.login-page { display: flex; flex-direction: column; align-items: center; padding: 100rpx 48rpx 0; min-height: 100%; background: var(--canvas); }
+.login-hero { display: flex; flex-direction: column; align-items: center; margin-bottom: 64rpx; }
+.login-eyebrow { color: var(--green-700); font-size: 30rpx; font-weight: 800; letter-spacing: 6rpx; }
+.login-title { margin-top: 18rpx; color: var(--ink); font-size: 52rpx; font-weight: 850; letter-spacing: 2rpx; }
+.login-desc { margin-top: 14rpx; color: var(--muted); font-size: 24rpx; }
+
+.login-card {
+  width: 100%;
+  display: flex; flex-direction: column; gap: 26rpx;
+  padding: 44rpx 40rpx 40rpx;
+  background: var(--paper);
+  border: 1rpx solid var(--ring);
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow);
+}
+.login-field { display: flex; flex-direction: column; gap: 10rpx; }
+.login-label { color: var(--ink-2); font-size: 24rpx; font-weight: 700; }
+.login-input {
+  height: 88rpx; padding: 0 24rpx;
+  color: var(--ink); font-size: 28rpx;
+  background: var(--paper-2);
+  border: 1rpx solid var(--line); border-radius: var(--r-md);
+}
+.login-placeholder { color: var(--muted); }
+.login-error {
+  padding: 14rpx 20rpx;
+  color: var(--tomato-ink); font-size: 24rpx;
+  background: var(--tomato-soft);
+  border-radius: var(--r-sm);
+}
+.login-btn {
+  height: 92rpx; margin-top: 6rpx;
+  color: #fff; font-size: 30rpx; font-weight: 800; line-height: 92rpx;
+  background: var(--green-700); border-radius: var(--r-pill);
+  box-shadow: var(--glow-primary);
+}
+.login-btn::after { border: 0; }
+.login-btn:active { transform: scale(0.98); opacity: 0.9; }
+.login-tip { display: flex; justify-content: center; padding: 4rpx 0 0; }
+.login-tip text { color: var(--green-800); font-size: 24rpx; font-weight: 700; }
+.login-trust { display: flex; justify-content: center; align-items: center; gap: 12rpx; margin-top: 18rpx; }
+.login-trust-item { color: var(--muted); font-size: 22rpx; }
+.login-trust-sep { color: var(--line); font-size: 22rpx; }
+.login-alt { display: flex; justify-content: center; padding: 8rpx 0 0; }
+.login-alt text { color: var(--muted); font-size: 24rpx; text-decoration: underline; }

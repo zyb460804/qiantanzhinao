@@ -1,0 +1,131 @@
+/* 顾客点单结果页 — 状态卡复用小票撕边卡签名元素 */
+.ost-page {
+  padding-top: 40rpx;
+}
+
+.ost-center {
+  margin-top: 160rpx;
+  text-align: center;
+  color: var(--muted);
+  font-size: 26rpx;
+}
+
+.ost-err {
+  display: block;
+  padding: 0 60rpx;
+  line-height: 1.6;
+}
+
+.ost-retry {
+  margin: 28rpx auto 0;
+  width: 220rpx;
+  text-align: center;
+  padding: 16rpx 0;
+  background: var(--green-700);
+  color: #fff;
+  border-radius: 999rpx;
+  font-size: 26rpx;
+}
+
+.ost-card {
+  padding: 56rpx 40rpx 40rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.ost-icon {
+  width: 120rpx;
+  height: 120rpx;
+  border-radius: 50%;
+  font-size: 56rpx;
+  line-height: 120rpx;
+  margin-bottom: 24rpx;
+}
+
+.ost-icon-pending {
+  background: var(--corn-soft);
+  color: var(--corn-ink);
+}
+
+.ost-icon-accepted {
+  background: var(--info-soft);
+  color: var(--info-ink);
+}
+
+.ost-icon-done {
+  background: var(--green-100);
+  color: var(--green-800);
+}
+
+.ost-icon-rejected {
+  background: var(--tomato-soft);
+  color: var(--tomato-ink);
+}
+
+.ost-status {
+  font-size: 36rpx;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.ost-amount {
+  margin-top: 16rpx;
+  font-size: 56rpx;
+  font-weight: 700;
+  color: var(--tomato);
+}
+
+.ost-no {
+  margin-top: 14rpx;
+  font-size: 24rpx;
+  color: var(--muted);
+}
+
+.ost-note {
+  margin-top: 10rpx;
+  font-size: 24rpx;
+  color: var(--ink-2);
+}
+
+.ost-tip {
+  margin-top: 36rpx;
+  padding-top: 28rpx;
+  border-top: 1rpx dashed var(--line);
+  width: 100%;
+  font-size: 26rpx;
+  color: var(--ink-2);
+  line-height: 1.7;
+}
+
+.ost-refresh {
+  display: inline-block;
+  margin-top: 20rpx;
+  padding: 10rpx 30rpx;
+  border-radius: 999rpx;
+  background: var(--green-50);
+  color: var(--green-700);
+  font-size: 24rpx;
+}
+
+.ost-actions {
+  margin-top: 36rpx;
+  display: flex;
+  gap: 20rpx;
+}
+
+.ost-btn {
+  flex: 1;
+  height: 88rpx;
+  line-height: 88rpx;
+  border-radius: 999rpx;
+  font-size: 30rpx;
+  margin: 0;
+}
+
+.ost-btn.ghost {
+  background: var(--paper);
+  color: var(--green-700);
+  border: 1rpx solid var(--green-700);
+}

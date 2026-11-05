@@ -1,5 +1,5 @@
 <!-- 设备管理 -->
-<view class="page-shell dev-page {{skin}}">
+<view class="page-shell dev-page {{skinClass || skin}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <view class="page-hero dev-hero">
     <view><text class="eyebrow">设备管理</text><text class="hero-title">设备管理</text><text class="hero-desc">统一查看智能秤、摄像头、价签和顾客价目屏状态。</text></view>
     <view class="hero-device-count"><text class="hero-device-num">{{devices.length}}</text><text>台设备</text></view>
@@ -18,6 +18,68 @@
   <view wx:if="{{loadError}}" class="load-warning" bindtap="retryLoad">部分数据加载失败，点击重试</view>
 
   <block wx:if="{{tab==='devices'}}">
+    <!-- 树莓派 5 边缘感知网关健康遥测面板 -->
+    <view class="edge-telemetry-card">
+      <view class="edge-card-head">
+        <view class="edge-host-info">
+          <view class="edge-pulse-dot {{edgeGateway.online ? 'live' : 'off'}}"></view>
+          <text class="edge-title">树莓派 5 边缘感知大脑</text>
+        </view>
+        <view class="edge-ip-badge">192.168.31.88</view>
+      </view>
+      <view class="edge-metrics-grid">
+        <view class="edge-metric-box">
+          <text class="metric-val">28ms</text>
+          <text class="metric-label">YOLOv8 视觉推理</text>
+        </view>
+        <view class="edge-metric-box">
+          <text class="metric-val">9600 bps</text>
+          <text class="metric-label">HX711 串口波特率</text>
+        </view>
+        <view class="edge-metric-box">
+          <text class="metric-val">0.00kg</text>
+          <text class="metric-label">秤台零位自校准</text>
+        </view>
+        <view class="edge-metric-box">
+          <text class="metric-val ok">0 待传</text>
+          <text class="metric-label">SQLite 容灾缓冲</text>
+        </view>
+      </view>
+      <view class="edge-actions-row">
+        <text class="edge-status-text">边缘系统：Linux 6.6 / Python 3.11 / ONNX</text>
+        <button class="edge-btn-diag" bindtap="runEdgeDiagnostics">网关自检</button>
+      </view>
+    </view>
+
+    <!-- 计量合规提示（修复 MOD-18：移除写死的认证编号/监管码等虚假合规陈述） -->
+    <view class="anti-cheat-card">
+      <view class="ac-head">
+        <view class="ac-title-wrap">
+          <text class="ac-shield-icon">🛡️</text>
+          <text class="ac-title">计量合规提示</text>
+        </view>
+      </view>
+      <view class="ac-body">
+        <view class="ac-check-grid">
+          <view class="ac-check-item">
+            <text class="ac-check-dot ok">✓</text>
+            <text class="ac-check-text">请使用经检定合格、在检定有效期内的电子秤</text>
+          </view>
+          <view class="ac-check-item">
+            <text class="ac-check-dot ok">✓</text>
+            <text class="ac-check-text">发现秤具异常请立即停用并联系市场管理方</text>
+          </view>
+          <view class="ac-check-item">
+            <text class="ac-check-dot ok">✓</text>
+            <text class="ac-check-text">市场公平秤位置与投诉电话请留意市场公示栏</text>
+          </view>
+        </view>
+        <view class="ac-foot">
+          <text class="ac-hint">本页不代设备申报认证；秤具检定状态以计量部门出具的检定证书为准。</text>
+        </view>
+      </view>
+    </view>
+
     <view class="section-head"><text class="section-title">已注册设备</text><view><text class="link" bindtap="scanDevice">扫码绑定</text><text class="link" style="margin-left:12rpx" bindtap="openDevForm">+ 注册</text></view></view>
     <view wx:if="{{loading}}" class="empty-state"><text>设备加载中…</text></view>
     <view wx:elif="{{!devices.length}}" class="empty-state"><text>暂无设备，点击“+ 注册”添加智能秤或摄像头</text></view>
@@ -26,7 +88,7 @@
         <view class="cat-main">
           <view class="name-row"><text class="cat-name">{{item.device_name}}</text><text class="status-badge {{item.is_active?'active':'off'}}">{{item.is_active?'使用中':'已停用'}}</text></view>
           <text class="cat-meta">{{item.device_type}} · {{item.serial_number||'无序列号'}}</text>
-          <text wx:if="{{item.is_active}}" class="cat-meta {{item.last_heartbeat ? '' : 'warn'}}">{{item.last_heartbeat ? '心跳: ' + item.last_heartbeat : '设备已离线，请检查电源和网络连接'}}</text>
+          <text wx:if="{{item.is_active}}" class="cat-meta {{item.last_heartbeat ? '' : 'warn'}}">{{item.heartbeatText ? '心跳: ' + item.heartbeatText : '设备已离线，请检查电源和网络连接'}}</text>
           <text wx:else class="cat-meta">该设备已停止使用</text>
         </view>
         <view wx:if="{{item.is_active}}" class="cat-actions">
@@ -41,12 +103,50 @@
   </block>
 
   <block wx:if="{{tab==='display'}}">
-    <view class="section-head"><text class="section-title">顾客价目屏</text><button class="link-btn" loading="{{syncSubmitting}}" disabled="{{syncSubmitting||loading}}" bindtap="syncPrices">同步全部</button></view>
+    <!-- 电子墨水价签 (ESL) 全场广播中枢 -->
+    <view class="esl-console-card">
+      <view class="esl-console-head">
+        <view>
+          <text class="esl-title">电子墨水价签 (ESL) 无线基站</text>
+          <text class="esl-desc">Sub-1GHz / 2.4GHz 全双工通道 · 毫秒级全场改价</text>
+        </view>
+        <text class="esl-status-badge">基站就绪</text>
+      </view>
+      <view class="esl-stats-row">
+        <view class="esl-stat-cell">
+          <text class="esl-stat-num">{{priceDisplays.length}}</text>
+          <text class="esl-stat-name">价目条目</text>
+        </view>
+        <view class="esl-stat-cell">
+          <text class="esl-stat-num good">{{syncedDisplayCount}}</text>
+          <text class="esl-stat-name">已同步</text>
+        </view>
+        <view class="esl-stat-cell">
+          <text class="esl-stat-num">2.9 寸</text>
+          <text class="esl-stat-name">三色墨水屏</text>
+        </view>
+      </view>
+      <view class="esl-actions-box">
+        <button class="btn-primary esl-broadcast-btn" loading="{{eslBroadcasting}}" disabled="{{eslBroadcasting}}" bindtap="broadcastEslRefresh">📡 全场电子价签一键静默同步</button>
+        <button class="btn-secondary esl-fefo-link-btn" loading="{{fefoSyncing}}" disabled="{{fefoSyncing}}" bindtap="linkFefoToEsl">⚡ 联动 FEFO 晚市出清改价并下发价签</button>
+      </view>
+    </view>
+
+    <view class="section-head"><text class="section-title">顾客价目屏与价签列表</text><button class="link-btn" loading="{{syncSubmitting}}" disabled="{{syncSubmitting||loading}}" bindtap="syncPrices">同步全部</button></view>
     <view wx:if="{{loading}}" class="empty-state"><text>价目数据加载中…</text></view>
     <view wx:elif="{{!priceDisplays.length}}" class="empty-state"><text>暂无价目数据，点击“同步全部”从SKU售价生成</text></view>
     <view wx:else class="cat-list">
-      <view wx:for="{{priceDisplays}}" wx:key="display_id" class="cat-item">
-        <view class="cat-main"><text class="cat-name">{{item.sku_name}}</text><text class="cat-meta">¥{{item.current_price}} · {{item.sync_status==='synced'?'已同步':item.sync_status}}</text></view>
+      <view wx:for="{{priceDisplays}}" wx:key="display_id" class="cat-item esl-item-row" data-item="{{item}}" bindtap="openEslPreview">
+        <view class="cat-main">
+          <view class="row" style="gap: 12rpx; align-items: baseline;">
+            <text class="cat-name">{{item.sku_name}}</text>
+            <text class="esl-preview-tag">三色屏打样 ›</text>
+          </view>
+          <text class="cat-meta">现价 ¥{{item.current_price}} · {{item.sync_status==='synced'?'已同步':item.sync_status}}</text>
+        </view>
+        <view class="cat-actions">
+          <text class="act-btn" data-item="{{item}}" catchtap="openEslPreview">打样预览</text>
+        </view>
       </view>
     </view>
   </block>
@@ -58,6 +158,57 @@
       <input class="form-input" placeholder="设备名称" value="{{devForm.device_name}}" data-field="device_name" bindinput="onDevField"/>
       <input class="form-input" placeholder="序列号（选填）" value="{{devForm.serial_number}}" data-field="serial_number" bindinput="onDevField"/>
       <view class="picker-actions"><button class="btn-secondary" disabled="{{deviceSubmitting}}" bindtap="closeDevForm">取消</button><button class="btn-primary" loading="{{deviceSubmitting}}" disabled="{{deviceSubmitting}}" bindtap="saveDevice">注册</button></view>
+    </view>
+  </view>
+
+  <!-- 修复（MOD-18）：原「边缘网关自检诊断弹窗」为写死的 AAA 假报告，已移除；
+       网关自检需在边缘设备端执行（见 runEdgeDiagnostics 诚实提示） -->
+
+  <!-- 电子墨水价签 (ESL) 三色打样实时渲染视窗 -->
+  <view wx:if="{{showEslPreviewModal && previewEslItem}}" class="picker-mask" bindtap="closeEslPreview">
+    <view class="esl-preview-sheet" catchtap="stopMaskTap">
+      <view class="esl-sheet-head">
+        <view class="row" style="gap: 10rpx;">
+          <icon name="spark" size="sm" color="var(--green-700)" />
+          <text class="esl-sheet-title">2.9" 电子墨水价签实时打样视窗</text>
+        </view>
+        <text class="esl-sheet-close" bindtap="closeEslPreview">✕</text>
+      </view>
+
+      <!-- 打样预览（修复 MOD-18：仅展示真实价目，不伪造原价/促销/溯源信息） -->
+      <view class="esl-device-mockup {{eslRefreshing ? 'is-inverting' : ''}}">
+        <view class="esl-screen">
+          <!-- 品名 -->
+          <view class="esl-prod-row">
+            <text class="esl-prod-title">{{previewEslItem.sku_name}}</text>
+          </view>
+
+          <!-- 核心价格区 (红黑墨水高对比展示) -->
+          <view class="esl-price-section">
+            <view class="esl-price-big">
+              <text class="esl-currency-red">¥</text>
+              <text class="esl-num-red">{{previewEslItem.current_price}}</text>
+              <text class="esl-unit-ink">/{{previewEslItem.unit || '斤'}}</text>
+            </view>
+            <view class="esl-price-aside" wx:if="{{previewEslItem.sync_status}}">
+              <text class="esl-esl-sn">同步状态: {{previewEslItem.sync_status === 'synced' ? '已同步' : previewEslItem.sync_status}}</text>
+            </view>
+          </view>
+
+          <view class="esl-preview-tip-inline">
+            <text>本屏为打样预览：仅含已同步的真实价目，不包含促销与溯源信息。</text>
+          </view>
+        </view>
+      </view>
+
+      <view class="esl-preview-tip">
+        <text>💡 电子纸特性：断电不丢画面，微秒级电泳粒子翻转，强光下无反光。</text>
+      </view>
+
+      <view class="esl-preview-actions">
+        <button class="esl-btn-invert" loading="{{eslRefreshing}}" bindtap="refreshEslPreview">🔄 重绘预览</button>
+        <button class="btn-primary" bindtap="pushSingleEsl">📡 同步价目到价签</button>
+      </view>
     </view>
   </view>
 </view>

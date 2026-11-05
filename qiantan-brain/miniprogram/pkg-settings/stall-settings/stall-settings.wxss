@@ -20,5 +20,33 @@
 .skin-group { display: block; }
 
 /* ── 保存按钮 ── */
-.save-btn { margin-top: 24rpx; min-height: 96rpx; color: #fff; background: var(--green-800); border-radius: 22rpx; font-size: 29rpx; font-weight: 750; box-shadow: 0 12rpx 26rpx rgba(0, 160, 106,.22); }
+.save-btn { margin-top: 24rpx; min-height: 96rpx; color: #fff; background: var(--green-800); border-radius: 22rpx; font-size: 29rpx; font-weight: 750; box-shadow: 0 12rpx 26rpx rgba(27, 122, 68,.22); }
 .save-btn:active { transform: scale(.99); }
+
+/* ── 顾客扫码点单码 ── */
+.stall-code-group { padding: 8rpx 0; }
+.stall-code-row { display: flex; align-items: center; gap: 16rpx; padding: 24rpx; }
+.stall-code-info { flex: 1; min-width: 0; }
+.stall-code-label { display: block; color: var(--muted); font-size: 22rpx; }
+.stall-code-val { display: block; margin-top: 6rpx; color: var(--ink); font-family: var(--font-num); font-size: 30rpx; font-weight: 800; letter-spacing: 2rpx; }
+.stall-code-tip { display: block; margin-top: 8rpx; color: var(--muted); font-size: 20rpx; line-height: 1.5; }
+.stall-code-actions { flex-shrink: 0; display: flex; flex-direction: column; gap: 12rpx; }
+.stall-code-btn { text-align: center; padding: 12rpx 26rpx; border-radius: 999rpx; border: 1rpx solid var(--line); color: var(--ink-2); font-size: 24rpx; }
+.stall-code-btn.primary { background: var(--green-700); border-color: var(--green-700); color: #fff; font-weight: 600; }
+.stall-code-btn:active { transform: scale(.97); }
+
+/* ── 点单码弹窗 ── */
+.qr-mask { position: fixed; inset: 0; background: rgba(10, 35, 23, .55); display: flex; align-items: center; justify-content: center; z-index: 90; }
+.qr-sheet { width: 600rpx; background: var(--paper); border-radius: 28rpx; padding: 36rpx 32rpx; display: flex; flex-direction: column; align-items: center; }
+.qr-title { font-size: 30rpx; font-weight: 700; color: var(--ink); }
+.qr-code-text { margin-top: 10rpx; color: var(--muted); font-size: 22rpx; }
+.qr-image { margin-top: 24rpx; width: 380rpx; height: 380rpx; background: #fff; border-radius: 12rpx; border: 1rpx solid var(--line); }
+.qr-error { margin-top: 16rpx; color: var(--tomato); font-size: 22rpx; text-align: center; line-height: 1.5; }
+.qr-tip { margin-top: 20rpx; color: var(--muted); font-size: 22rpx; line-height: 1.6; text-align: center; }
+.qr-actions { margin-top: 28rpx; display: flex; gap: 18rpx; width: 100%; }
+.qr-btn { flex: 1; height: 84rpx; line-height: 84rpx; border-radius: 999rpx; font-size: 26rpx; margin: 0; padding: 0; }
+.qr-btn.primary { background: var(--green-700); color: #fff; font-weight: 600; }
+.qr-btn.ghost { background: var(--paper-2); color: var(--ink-2); }
+
+.qr-image-wrap { margin-top: 24rpx; width: 380rpx; height: 380rpx; display: flex; align-items: center; justify-content: center; background: #fff; border-radius: 12rpx; border: 1rpx solid var(--line); }
+.qr-loading { color: var(--muted); font-size: 24rpx; }

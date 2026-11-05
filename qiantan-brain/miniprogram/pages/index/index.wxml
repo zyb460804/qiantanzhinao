@@ -1,5 +1,5 @@
 <!-- 经营台：真实指标、今日待办、高频工作入口 -->
-<view class="page-shell index-page skin-{{skin}} {{uiDark ? 'ui-dark' : ''}}">
+<view class="page-shell index-page skin-{{skin}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <view class="skeleton-wrap" wx:if="{{showSkeleton}}">
     <view class="sk-hero"><view class="sk-line w60"></view><view class="sk-line w40"></view><view class="sk-ring"></view></view>
     <view class="sk-grid"><view class="sk-card"></view><view class="sk-card"></view></view>
@@ -24,30 +24,148 @@
     <block wx:if="{{!loadError}}">
     <view class="page-hero home-hero rise">
       <view class="hero-topline">
-        <text class="eyebrow home-eyebrow">{{greeting}}，{{merchantName}} · 今日经营</text>
-        <view class="skin-seg">
-          <view class="skin-opt {{skin==='morning'?'on':''}}" data-skin="morning" bindtap="onSkinChange">早市</view>
-          <view class="skin-opt {{skin==='noon'?'on':''}}" data-skin="noon" bindtap="onSkinChange">午市</view>
-          <view class="skin-opt {{skin==='evening'?'on':''}}" data-skin="evening" bindtap="onSkinChange">晚市</view>
+        <view class="hero-greeting-box">
+          <text class="eyebrow home-eyebrow">{{greeting}}，{{merchantName}} · 今日经营</text>
+          <view class="net-pulse-pill {{networkOnline ? 'online' : 'offline'}}">
+            <view class="npp-dot"></view>
+            <text class="npp-text">{{networkOnline ? '云端在线' : '离线缓冲'}}</text>
+          </view>
+        </view>
+        <view class="hero-ctrls-row">
+          <view class="elder-toggle-chip {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">{{elderMode ? '✓ 大字关怀' : 'Aa 大字'}}</view>
+          <view class="skin-seg">
+            <view class="skin-opt {{skin==='morning'?'on':''}}" data-skin="morning" bindtap="onSkinChange">早市</view>
+            <view class="skin-opt {{skin==='noon'?'on':''}}" data-skin="noon" bindtap="onSkinChange">午市</view>
+            <view class="skin-opt {{skin==='evening'?'on':''}}" data-skin="evening" bindtap="onSkinChange">晚市</view>
+          </view>
         </view>
       </view>
-      <view class="home-amount-row">
-        <view class="home-amount-col">
-          <text class="home-amount">¥{{todayProfitText}}</text>
-          <view class="home-trend {{ydayDir}}" wx:if="{{ydayText}}">较昨日 {{ydayText}}</view>
+      <block wx:if="{{!noProfitPermission}}">
+        <view class="home-amount-row">
+          <view class="home-amount-col">
+            <text class="home-amount">¥{{todayProfitText}}</text>
+            <view class="home-trend {{ydayDir}}" wx:if="{{ydayText}}">较昨日 {{ydayText}}</view>
+          </view>
+          <view class="weather-pill home-weather" wx:if="{{weather}}">
+            <icon name="leaf" size="sm" color="var(--corn)" />
+            <text class="weather-temp">{{weather.temp_high}}°</text><text>{{weather.weather_type}}</text>
+          </view>
         </view>
-        <view class="weather-pill home-weather" wx:if="{{weather}}">
-          <icon name="leaf" size="sm" color="var(--corn)" />
-          <text class="weather-temp">{{weather.temp_high}}°</text><text>{{weather.weather_type}}</text>
+        <text class="home-amount-label">今日毛利 · 收入 ¥{{todayRevenueText}} · 已售成本 ¥{{todayCostText}}</text>
+        <text class="home-amount-note">已扣除退款 · 今日采购支出 ¥{{todayPurchaseCostText}}</text>
+
+        <!-- 每日营收目标：轻量自我管理，本地缓存 + 后端 preferences 持久化 -->
+        <view class="home-target {{dailyTarget > 0 ? '' : 'home-target--empty'}}" bindtap="editDailyTarget">
+          <block wx:if="{{dailyTarget > 0}}">
+            <view class="ht-row">
+              <text class="ht-label">今日目标 ¥{{dailyTargetText}}</text>
+              <text class="ht-pct {{dailyTargetAchieved ? 'done' : ''}}">{{dailyTargetPct}}%</text>
+            </view>
+            <view class="ht-bar"><view class="ht-fill {{dailyTargetAchieved ? 'done' : ''}}" style="width:{{dailyTargetBarPct}}%;"></view></view>
+            <text class="ht-note">{{dailyTargetAchieved ? '已达成，今天辛苦了' : '还差 ¥' + dailyTargetRemainText + ' 达标'}} · 点此修改</text>
+          </block>
+          <text class="ht-empty" wx:else>设一个今日营收目标，给自己一个准星 →</text>
+        </view>
+      </block>
+
+      <!-- 员工无 view_profit：与其显示 ¥0.00，不如明确说明 -->
+      <view class="home-profit-locked" wx:else>
+        <text class="hpl-title">经营数据仅老板可见</text>
+        <text class="hpl-desc">当前为员工身份，可继续记账、收银、盘库存</text>
+      </view>
+    </view>
+
+    <!-- 晨间早市 10 秒语音快报条 -->
+    <view class="morning-briefing-card" bindtap="copyMorningBriefing">
+      <view class="mb-left">
+        <view class="mb-icon-box">
+          <text class="mb-icon">📻</text>
+        </view>
+        <view class="mb-content">
+          <view class="mb-header">
+            <text class="mb-badge">晨间快报</text>
+            <text class="mb-status">点击复制</text>
+          </view>
+          <text class="mb-text">{{morningBriefingText}}</text>
         </view>
       </view>
-      <text class="home-amount-label">今日毛利 · 收入 ¥{{todayRevenueText}} · 已售成本 ¥{{todayCostText}}</text>
-      <text class="home-amount-note">收入已扣退款，毛利=收入−已售成本；今日采购支出 ¥{{todayPurchaseCostText}} 不计入毛利</text>
+    </view>
+
+    <!-- 时段自适应智能推荐胶囊 -->
+    <view class="adaptive-capsule-bar">
+      <text class="ac-tag">{{skin === 'morning' ? '早市优先' : skin === 'evening' ? '晚市重点' : '午市推荐'}}</text>
+      <text class="ac-text" wx:if="{{skin === 'morning'}}">⚡ 1. 蓝牙计价秤毫秒收银 · 2. 采购按件验货入库</text>
+      <text class="ac-text" wx:elif="{{skin === 'evening'}}">🌙 1. FEFO 阶梯打折出清 · 2. 晚市钱箱现金盘点对账</text>
+      <text class="ac-text" wx:else>🌿 1. 中盘货架理货补货 · 2. 熟客赊账账单核对</text>
     </view>
 
     <!-- 今日经营日报（PRD R1）：本地聚合 /advice/daily，60s 缓存优先；
          加载失败组件自身整卡静默隐藏，不影响本页其他内容 -->
-    <daily-report />
+    <daily-report id="dailyReport" />
+
+    <!-- 打烊盘点 · 明日三件事（晚市专享大字报）
+         修复（MOD-22）：无 view_profit 员工或 dashboard 加载失败时金额恒为 0.00，
+         整卡隐藏（不再渲染假 ¥0.00 财务板与「库存健康」错误结论） -->
+    <view class="closing-board" wx:if="{{skin === 'evening' && !noProfitPermission && !dashboardFailed}}">
+      <view class="closing-head">
+        <view class="closing-title-wrap">
+          <text class="closing-badge">打烊复盘</text>
+          <text class="closing-title">今日收市 · 明日三件事</text>
+        </view>
+        <text class="closing-subtitle">辛苦了一天，盘清账款与库存，明早出摊更踏实</text>
+      </view>
+
+      <view class="closing-metrics">
+        <view class="closing-metric">
+          <text class="closing-metric-label">今日入账</text>
+          <text class="closing-metric-val ok">¥{{todayRevenueText}}</text>
+        </view>
+        <view class="closing-metric-divider"></view>
+        <view class="closing-metric">
+          <text class="closing-metric-label">今日毛利</text>
+          <text class="closing-metric-val">¥{{todayProfitText}}</text>
+        </view>
+        <view class="closing-metric-divider"></view>
+        <view class="closing-metric">
+          <text class="closing-metric-label">采购支出</text>
+          <text class="closing-metric-val">¥{{todayPurchaseCostText}}</text>
+        </view>
+      </view>
+
+      <view class="closing-tasks">
+        <view class="closing-task-item" bindtap="navigateToPurchase">
+          <view class="closing-num">1</view>
+          <view class="closing-task-body">
+            <text class="closing-task-title">备明日采购订货单</text>
+            <text class="closing-task-desc">{{tomorrowProcureDesc}}</text>
+          </view>
+          <text class="closing-task-arrow">›</text>
+        </view>
+
+        <view class="closing-task-item" bindtap="navigateToInventory">
+          <view class="closing-num">2</view>
+          <view class="closing-task-body">
+            <text class="closing-task-title">临期腐损清库</text>
+            <text class="closing-task-desc">{{expiringCount > 0 ? ('有 ' + expiringCount + ' 个批次临期，明早首轮重点平价清货减损') : '当前暂无临期腐损批次，库存状态健康平稳'}}</text>
+          </view>
+          <text class="closing-task-arrow">›</text>
+        </view>
+
+        <view class="closing-task-item" bindtap="navigateToOps">
+          <view class="closing-num">3</view>
+          <view class="closing-task-body">
+            <text class="closing-task-title">核对欠款与对账</text>
+            <text class="closing-task-desc">前往客户对账查看赊账账款与催款记录</text>
+          </view>
+          <text class="closing-task-arrow">›</text>
+        </view>
+      </view>
+
+      <button class="closing-action-btn" bindtap="navigateToPurchase">
+        <icon name="doc" size="28" color="#fff" style="margin-right:8rpx;"></icon>
+        <text>查看明日采购单并发送供货商</text>
+      </button>
+    </view>
 
     <view class="section-head"><text class="section-title">今日待办</text><text class="section-caption">只展示基于当前数据的提醒</text></view>
     <view class="task-stack">
@@ -58,10 +176,28 @@
       </view>
     </view>
 
-    <view class="section-head"><text class="section-title">常用工作</text><text class="section-caption">两个高频动作 · 其余在「我的」页</text></view>
-    <view class="action-grid work-grid">
-      <button class="action-card action-primary btn--sheen" bindtap="navigateToVoice"><icon name="mic" size="lg" color="#fff"/><text class="action-title">记一笔</text><text class="action-desc">说句话记进货/销售/损耗</text></button>
-      <button class="action-card stagger--on" bindtap="navigateToWaste"><icon name="leaf" size="lg" color="var(--tomato-ink)"/><text class="action-title">报损</text><text class="action-desc">腐烂碰伤，随手记</text></button>
+    <view class="section-head"><text class="section-title">常用工作</text><text class="section-caption">高频作业入口 · 一触即达</text></view>
+    <view class="action-grid work-grid work-grid-4">
+      <button class="action-card action-primary btn--sheen" bindtap="navigateToVoice">
+        <icon name="mic" size="lg" color="#fff"/>
+        <text class="action-title">记一笔</text>
+        <text class="action-desc">说句话记流水</text>
+      </button>
+      <button class="action-card action-pos stagger--on" bindtap="navigateToPos">
+        <icon name="spark" size="lg" color="var(--green-700)"/>
+        <text class="action-title">收银台</text>
+        <text class="action-desc">蓝牙秤毫秒收银</text>
+      </button>
+      <button class="action-card stagger--on" bindtap="navigateToWaste">
+        <icon name="leaf" size="lg" color="var(--tomato-ink)"/>
+        <text class="action-title">快速报损</text>
+        <text class="action-desc">碰伤烂果折旧记</text>
+      </button>
+      <button class="action-card stagger--on" bindtap="navigateToPurchase">
+        <icon name="doc" size="lg" color="var(--corn-ink)"/>
+        <text class="action-title">产地直采</text>
+        <text class="action-desc">合作社低价订货</text>
+      </button>
     </view>
 
     <!-- 今日建议单列：高频动作，从“分析工具”上移避免被淹没 -->
@@ -72,11 +208,11 @@
       <text class="ta-arrow">›</text>
     </view>
 
-    <view class="section-head" wx:if="{{weekBars.length}}"><text class="section-title">近 7 日营业额</text><text class="section-link" bindtap="navigateToReport">完整报告 ›</text></view>
-    <view class="card card--tap week-trend" wx:if="{{weekBars.length}}" bindtap="navigateToReport">
+    <view class="section-head" wx:if="{{weekBars.length && !noProfitPermission}}"><text class="section-title">近 7 日营业额</text><text class="section-link" bindtap="navigateToReport">完整报告 ›</text></view>
+    <view class="card card--tap week-trend" wx:if="{{weekBars.length && !noProfitPermission}}" bindtap="navigateToReport">
       <view class="kpi grow"><text class="kpi-value">¥{{weekSum}}</text><text class="kpi-label">近 7 日合计 · 日均 ¥{{weekAvg}}</text></view>
       <view class="mini-bars week-trend-bars">
-        <view wx:for="{{weekBars}}" wx:key="index" style="height:{{item}}%;" class="{{index === weekBars.length - 1 ? 'is-hi' : ''}}"></view>
+        <view wx:for="{{weekBars}}" wx:key="*this" style="height:{{item}}%;" class="{{index === weekBars.length - 1 ? 'is-hi' : ''}}"></view>
       </view>
     </view>
 
@@ -92,11 +228,67 @@
     </view>
     <text class="data-note">不同商品单位不可直接相加，因此首页按品类和风险展示，不再汇总成“总斤数”。</text>
 
-    <view class="section-head"><text class="section-title">最近记录</text><text class="section-link" bindtap="navigateToVoice">再记一笔 ›</text></view>
-    <view class="record-list" wx:if="{{recentRecords.length > 0}}">
-      <view wx:for="{{recentRecords}}" wx:key="id" class="record-item"><view class="record-bullet"></view><text class="record-text">{{item.display_text}}</text></view>
+    <!-- 升级：实时经营线索 · 倒序时间轴与智能杂音过滤 -->
+    <view class="section-head">
+      <view class="section-copy">
+        <text class="section-title">经营动态线索</text>
+        <text class="section-caption">实时倒序时间流 · 智能杂音过滤</text>
+      </view>
+      <text class="section-link" bindtap="navigateToVoice">再记一笔 ›</text>
     </view>
-    <view class="empty-state surface" wx:else><mascot size="sm" mood="idle"/><text>还没有经营记录。先记一笔，利润、库存和建议才会逐步准确。</text></view>
+
+    <!-- 动态线索过滤栏 -->
+    <view class="home-timeline-filter">
+      <scroll-view scroll-x class="ht-filter-scroll">
+        <view class="ht-filter-row">
+          <text class="chip {{liveLogFilter==='all'?'active':''}}" data-filter="all" bindtap="changeLiveLogFilter">全部动态</text>
+          <text class="chip {{liveLogFilter==='sale'?'active':''}}" data-filter="sale" bindtap="changeLiveLogFilter">💰 收银</text>
+          <text class="chip {{liveLogFilter==='purchase'?'active':''}}" data-filter="purchase" bindtap="changeLiveLogFilter">🚛 进货</text>
+          <text class="chip {{liveLogFilter==='waste'?'active':''}}" data-filter="waste" bindtap="changeLiveLogFilter">🍂 报损</text>
+          <text class="chip {{liveLogFilter==='debt'?'active':''}}" data-filter="debt" bindtap="changeLiveLogFilter">📋 记欠</text>
+        </view>
+      </scroll-view>
+      <view class="ht-noise-toggle {{hideZeroLogNoise ? 'active' : ''}}" bindtap="toggleLogNoise">
+        <text class="nc-icon">{{hideZeroLogNoise ? '✓' : '○'}}</text>
+        <text>过滤0元杂音</text>
+      </view>
+    </view>
+
+    <!-- 倒序线索时间轴 -->
+    <view class="home-timeline" wx:if="{{filteredRecentRecords.length > 0}}">
+      <view wx:for="{{filteredRecentRecords}}" wx:key="id" class="ht-item">
+        <view class="ht-stem"></view>
+        <view class="ht-node {{item.isLiveLatest ? 'ht-node-live' : ''}} tone-{{item.tone}}">
+          <view class="ht-live-ring" wx:if="{{item.isLiveLatest}}"></view>
+          <text class="ht-glyph">{{item.glyph}}</text>
+        </view>
+        <view class="ht-card">
+          <view class="ht-card-top">
+            <view class="ht-meta-left">
+              <text class="ht-tag tone-{{item.tone}}">{{item.tag}}</text>
+              <text class="ht-time-clue">{{item.timeClue}}</text>
+            </view>
+            <text class="ht-amount tone-{{item.tone}}" wx:if="{{item.amountText}}">{{item.amountText}}</text>
+          </view>
+          <text class="ht-desc">{{item.display_text}}</text>
+        </view>
+      </view>
+    </view>
+    <view class="empty-state surface" wx:else>
+      <mascot size="sm" mood="idle"/>
+      <text class="empty-title">{{rawRecentCount > 0 ? '当前筛选下暂无动态线索' : '还没有经营记录'}}</text>
+      <text class="empty-desc">{{rawRecentCount > 0 ? ('已为您过滤 ' + recentNoiseCount + ' 笔微量杂音') : '先记一笔进货或销售，毛利与参谋建议才会准确'}}</text>
+      <view class="two-btns" style="margin-top:16rpx;">
+        <button wx:if="{{rawRecentCount > 0}}" class="btn-secondary btn-sm" bindtap="resetLogFilters">重置筛选</button>
+        <button class="btn-primary btn-sm" bindtap="navigateToVoice">去记一笔</button>
+      </view>
+    </view>
+
+    <!-- 升级小功能：长列表平滑缓动悬浮回顶球 -->
+    <view class="floating-back-top" wx:if="{{showBackToTop}}" bindtap="scrollToTop">
+      <text class="fbt-icon">↑</text>
+      <text class="fbt-text">回顶</text>
+    </view>
   </block>
   </block>
 </view>

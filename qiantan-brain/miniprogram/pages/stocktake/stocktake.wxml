@@ -1,5 +1,5 @@
 <!-- 库存盘点 · 核对实际库存，校准库存账本 -->
-<view class="page-shell stocktake-page {{skinClass}}">
+<view class="page-shell stocktake-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
 
   <view class="page-hero stocktake-hero" wx:if="{{activeTab === 'stocktake' && !completed}}">
     <view><text class="eyebrow">库存校准</text><text class="hero-title">库存盘点</text><text class="hero-desc">核对账面与实物，完成后自动生成库存调整记录。</text></view>
@@ -41,7 +41,13 @@
         <view class="progress-track">
           <view class="progress-fill" style="width: {{progressPercent}}%"></view>
         </view>
-        <text class="progress-hint">已盘点 {{progressCount}} 件，共 {{stocktakeItems.length}} 件商品</text>
+        <view class="progress-foot-row">
+          <text class="progress-hint">已盘点 {{progressCount}} 件，共 {{stocktakeItems.length}} 件商品</text>
+          <view class="blind-toggle-btn {{blindMode ? 'active' : ''}}" bindtap="toggleBlindMode">
+            <text class="blind-icon">{{blindMode ? '🙈' : '👁️'}}</text>
+            <text>{{blindMode ? '盲盘模式已开' : '开启盲盘模式'}}</text>
+          </view>
+        </view>
       </view>
 
       <!-- 商品盘点列表 -->
@@ -75,7 +81,7 @@
             <view class="item-name-wrap">
               <text class="item-name">{{item.product_name}}</text>
               <view class="item-tag-row">
-                <text class="mini-tag tag-ghost">账面 {{item.book_qty}}{{item.unit}}</text>
+                <text class="mini-tag tag-ghost">{{blindMode ? '账面 ***' : '账面 ' + item.book_qty + item.unit}}</text>
                 <text class="tag {{item.submitted ? 'tag-green' : 'tag-amber'}}">{{item.submitted ? '已盘点' : '待盘点'}}</text>
               </view>
             </view>
@@ -167,19 +173,26 @@
         <view class="result-grid">
           <view class="result-item">
             <text class="result-num">{{result.total_book_qty}}</text>
-            <text class="result-label">总账面</text>
+            <text class="result-label">总账面（混合单位合计）</text>
           </view>
           <view class="result-item">
             <text class="result-num">{{result.total_actual_qty}}</text>
-            <text class="result-label">总实际</text>
+            <text class="result-label">总实际（混合单位合计）</text>
           </view>
           <view class="result-item">
             <text class="result-num {{result.total_variance < 0 ? 'loss' : (result.total_variance > 0 ? 'gain' : '')}}">{{result.total_variance > 0 ? '+' : ''}}{{result.total_variance}}</text>
-            <text class="result-label">总差异</text>
+            <text class="result-label">总差异（混合单位）</text>
           </view>
           <view class="result-item">
             <text class="result-num loss">¥{{result.total_loss_amount}}</text>
             <text class="result-label">损耗金额</text>
+          </view>
+        </view>
+        <!-- 修复（MOD-66）：不同单位不可直接相加——按单位分组的小计才有解读依据 -->
+        <view class="result-grid" wx:if="{{result.total_by_unit && result.total_by_unit.length > 1}}">
+          <view wx:for="{{result.total_by_unit}}" wx:key="unit" class="result-item">
+            <text class="result-num {{item.variance < 0 ? 'loss' : (item.variance > 0 ? 'gain' : '')}}">{{item.variance > 0 ? '+' : ''}}{{item.variance}}</text>
+            <text class="result-label">差异({{item.unit}})</text>
           </view>
         </view>
       </view>
@@ -209,6 +222,7 @@
 
       <!-- 操作按钮 -->
       <view class="result-actions">
+        <button class="btn-outline btn-block mb-adjust" bindtap="openAdjustReport">查看损益调平审计凭证与归因分析</button>
         <button class="btn-secondary" bindtap="viewInventory">查看库存</button>
         <button class="btn-primary" bindtap="goHome">返回首页</button>
       </view>
@@ -294,8 +308,67 @@
 
     <view class="empty-state surface" wx:else>
       <mascot size="md" mood="idle" class="mascot-empty"/>
-      <text>暂无盘点记录</text>
+      <text class="empty-desc">暂无盘点记录</text>
     </view>
   </block>
+
+  <!-- ═══ 库存损益审计调平凭证弹窗 ═══ -->
+  <view class="adjust-mask" wx:if="{{showAdjustReport}}" catchtap="closeAdjustReport">
+    <view class="adjust-dialog" catchtap="stopMaskTap">
+      <view class="adjust-head">
+        <text class="adjust-hero-sub">千摊智脑 · 仓储盘点审计</text>
+        <text class="adjust-hero-title">库存损益调平凭证</text>
+        <text class="adjust-hero-no">凭证单号：STK-ADJ-{{result.adjustSessionNo || ''}}</text>
+      </view>
+      <view class="adjust-body">
+        <view class="adjust-metrics-grid">
+          <view class="adjust-metric-cell">
+            <text class="adjust-metric-val">{{result.total_book_qty || 0}}</text>
+            <text class="adjust-metric-lbl">总账面数量</text>
+          </view>
+          <view class="adjust-metric-cell">
+            <text class="adjust-metric-val">{{result.total_actual_qty || 0}}</text>
+            <text class="adjust-metric-lbl">实盘总数量</text>
+          </view>
+          <view class="adjust-metric-cell">
+            <text class="adjust-metric-val {{result.total_variance < 0 ? 'loss' : 'gain'}}">{{result.total_variance > 0 ? '+' : ''}}{{result.total_variance || 0}}</text>
+            <text class="adjust-metric-lbl">净盘差数量</text>
+          </view>
+          <view class="adjust-metric-cell">
+            <text class="adjust-metric-val loss">¥{{result.total_loss_amount || '0.00'}}</text>
+            <text class="adjust-metric-lbl">预估损益金额</text>
+          </view>
+        </view>
+
+        <!-- 修复（MOD-08）：原「损益主因智能归因」为写死的 45%/32%/15%/8% 假分布，
+             与盘点真实数据无关——改为按后端 adjustments 展示真实差异明细 -->
+        <view class="adjust-cause-section">
+          <text class="adjust-cause-title">【差异明细】</text>
+          <block wx:if="{{result.hasAdjustments}}">
+            <view class="cause-bars">
+              <view wx:for="{{result.adjustItems}}" wx:key="key" class="cause-bar-row" style="flex-direction: column; align-items: flex-start; gap: 4rpx;">
+                <text class="cause-name">{{item.product_name}}</text>
+                <text class="cause-pct">账面 {{item.book_qty}}{{item.unit}} / 实盘 {{item.actual_qty}}{{item.unit}} / 差异 {{item.variance}}{{item.unit}}</text>
+              </view>
+            </view>
+          </block>
+          <text wx:else class="adjust-audit-desc">本次盘点无差异，库存账实一致。</text>
+        </view>
+
+        <view class="adjust-stamp-row">
+          <view class="adjust-audit-desc">
+            <text class="adjust-status-text">{{result.hasAdjustments ? '✓ 差异条目已按实盘生成调整流水' : '✓ 本次盘点无差异，账实一致'}}</text>
+            <text class="adjust-time-text">审计生效时间：今日 {{adjustTimeText || '18:00'}}</text>
+          </view>
+          <view class="adjust-seal">调平已结</view>
+        </view>
+      </view>
+
+      <view class="adjust-footer">
+        <button class="adjust-btn-copy" bindtap="copyAdjustReportText">复制调平报告发微信</button>
+        <button class="adjust-btn-close" bindtap="closeAdjustReport">关闭</button>
+      </view>
+    </view>
+  </view>
 
 </view>

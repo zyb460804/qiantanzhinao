@@ -1,27 +1,40 @@
 /** 经营管理 — 报损/临期清货/客户赊账/数据导出 */
 var app = getApp();
 var skinBehavior = require('../../utils/skin-behavior');
+var TimeFormat = require('../../utils/time-format'); // event_time 为 naive-UTC ISO 串（QA2-15 同类）
 
 Page({
   behaviors: [skinBehavior],
 
   data: {
     skin: '', tab: 'waste', loading: false, submitting: false,
-    loadError: false, wasteError: false, clearanceError: false, customersError: false,
-    // 报损
+    loadError: false, wasteError: false, clearanceError: false,
+    // 报损（升级：时间选择器、过滤无用微额、倒序时间轴线索）
     wasteReasons: [], wasteForm: { product_id: '', product_name: '', quantity: '', reason: '腐烂', notes: '' },
     products: [], showWasteForm: false, wasteRecords: [], wasteSubmitting: false,
+    wasteFilterPeriod: 'all', wasteFilterReason: 'all',
+    hideMinorWaste: false, onlyMajorWaste: false,
+    wasteNoiseCount: 0, totalWasteQty: '0.0', rawWasteCount: 0,
     // 临期
     clearanceItems: [], clearanceHours: 24,
+    showPromoModal: false, currentPromoItem: null,
+    // 社区群接龙自提
     // 客户
-    customers: [], filteredCustomers: [], showCustomerLedger: false, customerLedger: null, ledgerName: '',
-    customerSearch: '',
-    showRepayForm: false, repayForm: { customer_name: '', amount: '' }, repaySubmitting: false,
+    customers: [],
+    customerCountLoaded: false, // 修复（MOD-98）：hero 赊账客户计数真实取数
+    showBackToTop: false,
+        // FEFO 运筹折价
+    fefoExecuting: false, showFefoResultModal: false, fefoResult: null,
     // 导出
     exportStart: '', exportEnd: '', exporting: false,
   },
 
   onLoad: function (options) {
+    // 赊账客户深链重定向到独立页（拆分重构 2026-10-24）
+    if (options && options.tab === 'customers') {
+      wx.redirectTo({ url: '/pages/credit/credit' });
+      return;
+    }
     // 允许外部页面带 ?tab=clearance 直接跳到指定模块
     var valid = { waste: 1, clearance: 1, customers: 1, export: 1 };
     if (options && options.tab && valid[options.tab]) {
@@ -43,6 +56,10 @@ Page({
     }
   },
 
+  goCredit: function () {
+    wx.navigateTo({ url: '/pages/credit/credit' });
+  },
+
   switchTab: function (e) {
     var t = e.currentTarget.dataset.tab;
     this.setData({ tab: t });
@@ -53,7 +70,7 @@ Page({
       this._tabLoadAt[t] = now;
       if (t === 'waste') { this.setData({ loadError: false, wasteError: false }); this.loadWasteReasons(); this.loadWasteRecords(); this.loadProducts(); }
       else if (t === 'clearance') { this.setData({ loadError: false, clearanceError: false }); this.loadClearance(); }
-      else if (t === 'customers') { this.setData({ loadError: false, customersError: false }); this.loadCustomers(); }
+      else if (t === 'customers') { /* 赊账已拆独立页（2026-10-24），tab 仅作引导入口 */ }
     }
   },
 
@@ -63,15 +80,28 @@ Page({
     this._tabLoadAt = this._tabLoadAt || {};
     this._tabLoadAt.waste = now;
     this._tabLoadAt.clearance = now;
-    this._tabLoadAt.customers = now;
-    this.setData({ loadError: false, wasteError: false, clearanceError: false, customersError: false });
+    this.setData({ loadError: false, wasteError: false, clearanceError: false });
     return Promise.all([
       this.loadWasteReasons(),
       this.loadWasteRecords(),
       this.loadProducts(),
       this.loadClearance(),
-      this.loadCustomers(),
+      this.loadCustomerCount(), // MOD-98：hero 赊账客户计数真实取数
     ]);
+  },
+
+  /** 修复（MOD-98）：经营管理页 hero「赊账客户」自 2026-10-24 赊账拆分后恒 0——
+   * customers 数据不再加载。计数改从真实 /ops/customers 拉取；无 credit_sale
+   * 权限的员工 403 静默显示 —（silentError 防误弹）。 */
+  loadCustomerCount: function () {
+    var self = this;
+    return app.request({ url: '/ops/customers', silentError: true })
+      .then(function (data) {
+        var list = Array.isArray(data) ? data : [];
+        var withDebt = list.filter(function (c) { return Number(c.balance || 0) > 0; });
+        self.setData({ customers: withDebt, customerCountLoaded: true });
+      })
+      .catch(function () { self.setData({ customerCountLoaded: true }); });
   },
 
   onPullDownRefresh: function () {
@@ -116,18 +146,142 @@ Page({
       wx.showToast({ title: '库存数据加载失败', icon: 'none' });
     });
   },
+  _formatRelativeClue: function (ts) {
+    // 修复（MOD-10）：后端 /ops/waste 返回 event_time（naive-UTC ISO 串），
+    // 原实现读不存在的 created_at/date 字段 → 解析恒失败 → 恒显「今日 · 巡检」。
+    // 统一走 time-format 按 UTC 解析真实时刻（斜杠+T 混合格式为 Invalid Date）。
+    if (!ts) return '—';
+    var epoch = TimeFormat.toTimestamp(ts);
+    if (isNaN(epoch)) return '—';
+    var d = new Date(epoch);
+    var now = Date.now();
+    var diffMs = now - d.getTime();
+    if (diffMs < 0) diffMs = 0;
+    var mins = Math.floor(diffMs / 60000);
+    if (mins < 3) return '刚刚';
+    if (mins < 60) return mins + '分钟前';
+    var today = new Date();
+    var isToday = d.toDateString() === today.toDateString();
+    var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+    var timeStr = pad(d.getHours()) + ':' + pad(d.getMinutes());
+    if (isToday) return timeStr;
+    var yday = new Date(today.getTime() - 86400000);
+    if (d.toDateString() === yday.toDateString()) return '昨日 ' + timeStr;
+    return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + timeStr;
+  },
+
+  // 后端把报损原因以 "{reason}: {notes}" 前缀写入 InventoryRecord.notes
+  // （operations.py record_waste:259），/ops/waste 响应无独立 reason 字段
+  // ——从 notes 前缀还原，与 WASTE_REASONS 字典词表匹配
+  _reasonFromNotes: function (notes) {
+    var s = String(notes || '');
+    var idx = s.indexOf(':');
+    return (idx > 0 ? s.slice(0, idx) : s).trim();
+  },
+
   loadWasteRecords: function () {
     var self = this;
     this.setData({ wasteError: false, loadError: false });
-    return app.request({ url: '/ops/waste?limit=20' }).then(function (data) {
-      // QA2-16：后端 quantity 为负数，模板里已带「-」前缀，直拼会出现「--1斤」双负号。
-      // 统一在渲染前取绝对值，负号只由模板提供一份。
-      var records = (data || []).map(function (r) {
-        r.quantity_display = Math.abs(Number(r.quantity) || 0);
-        return r;
+    return app.request({ url: '/ops/waste?limit=30' }).then(function (data) {
+      var raw = data || [];
+      // 修复（MOD-10）：后端仅返回 record_id/product_*/quantity/unit/unit_cost/
+      // total_amount/notes/event_time——原因从 notes 前缀还原，时间统一用 event_time
+      raw.forEach(function (r) {
+        r.reason = self._reasonFromNotes(r.notes);
+        r._epoch = TimeFormat.toTimestamp(r.event_time);
+        if (isNaN(r._epoch)) r._epoch = 0;
       });
-      self.setData({ wasteRecords: records });
-    }).catch(function () { self.setData({ wasteRecords: [], wasteError: true, loadError: true }); wx.showToast({ title: '报损记录加载失败', icon: 'none' }); });
+
+      // 倒序排列：最新的报损记录排在最前面
+      raw.sort(function (a, b) {
+        var diff = b._epoch - a._epoch;
+        if (diff !== 0) return diff;
+        return (Number(b.record_id || b.id) || 0) - (Number(a.record_id || a.id) || 0);
+      });
+
+      var todayStr = new Date().toDateString();
+      var ydayStr = new Date(Date.now() - 86400000).toDateString();
+      var period = self.data.wasteFilterPeriod;
+      var reasonFilter = self.data.wasteFilterReason;
+      var hideMinor = self.data.hideMinorWaste;
+      var onlyMajor = self.data.onlyMajorWaste;
+
+      var filtered = raw.filter(function (r) {
+        var qty = Math.abs(Number(r.quantity) || 0);
+        // 过滤轻微损耗 (<0.5)
+        if (hideMinor && qty < 0.5) return false;
+        // 仅看超标/重大损耗 (>=3)
+        if (onlyMajor && qty < 3.0) return false;
+        // 报损原因过滤
+        if (reasonFilter !== 'all' && r.reason !== reasonFilter) return false;
+        // 时间预设过滤（基于 event_time 真实时刻）
+        if (period !== 'all' && r._epoch) {
+          var itemDate = new Date(r._epoch);
+          var itemDateStr = itemDate.toDateString();
+          if (period === 'today' && itemDateStr !== todayStr) return false;
+          if (period === 'yesterday' && itemDateStr !== ydayStr) return false;
+          if (period === 'week' && (Date.now() - r._epoch > 7 * 86400000)) return false;
+        }
+        return true;
+      });
+
+      var totalQty = 0;
+      var records = filtered.map(function (r) {
+        var qty = Math.abs(Number(r.quantity) || 0);
+        totalQty += qty;
+        var copy = {};
+        Object.keys(r).forEach(function (k) { if (k !== '_epoch') copy[k] = r[k]; });
+        copy.quantity_display = qty.toFixed(1).replace(/\.0$/, '');
+        copy.timeClue = self._formatRelativeClue(r.event_time);
+        // 原因已提为独立标签，备注展示去掉「原因: 」前缀避免重复
+        var noteStr = String(r.notes || '');
+        var sep = noteStr.indexOf(':');
+        copy.notes = sep > 0 ? noteStr.slice(sep + 1).trim() : '';
+
+        var reasonTone = 'muted';
+        if (r.reason === '腐烂') reasonTone = 'danger';
+        else if (r.reason === '碰伤' || r.reason === '顾客挑拣损坏') reasonTone = 'warn';
+        else if (r.reason === '脱水' || r.reason === '过熟') reasonTone = 'corn';
+        copy.reasonTone = reasonTone;
+        return copy;
+      });
+
+      self.setData({
+        wasteRecords: records,
+        rawWasteCount: raw.length,
+        wasteNoiseCount: raw.length - filtered.length,
+        totalWasteQty: totalQty.toFixed(1).replace(/\.0$/, ''),
+      });
+    }).catch(function () {
+      self.setData({ wasteRecords: [], wasteError: true, loadError: true });
+      wx.showToast({ title: '报损记录加载失败', icon: 'none' });
+    });
+  },
+
+  changeWastePeriod: function (e) {
+    this.setData({ wasteFilterPeriod: e.currentTarget.dataset.period });
+    this.loadWasteRecords();
+  },
+  changeWasteReason: function (e) {
+    this.setData({ wasteFilterReason: e.currentTarget.dataset.reason });
+    this.loadWasteRecords();
+  },
+  toggleHideMinorWaste: function () {
+    this.setData({ hideMinorWaste: !this.data.hideMinorWaste });
+    this.loadWasteRecords();
+  },
+  toggleOnlyMajorWaste: function () {
+    this.setData({ onlyMajorWaste: !this.data.onlyMajorWaste });
+    this.loadWasteRecords();
+  },
+  resetWasteFilters: function () {
+    this.setData({
+      wasteFilterPeriod: 'all',
+      wasteFilterReason: 'all',
+      hideMinorWaste: false,
+      onlyMajorWaste: false,
+    });
+    this.loadWasteRecords();
   },
 
   openWasteForm: function () { this.setData({ showWasteForm: true, wasteForm: { product_id: '', product_name: '', quantity: '', reason: '腐烂', notes: '' } }); },
@@ -185,10 +339,17 @@ Page({
         if (res.confirm && res.content) {
           var newPrice = parseFloat(res.content);
           if (isNaN(newPrice) || newPrice <= 0) { wx.showToast({ title: '请输入有效价格', icon: 'none' }); return; }
+          // 修复（MOD-52）：批次已过期（end_at=过期时间 < 现在）必得后端 400
+          // 「促销结束时间必须晚于开始时间」——前端前置拦截给出可理解的提示
+          if (item.hours_left != null && Number(item.hours_left) <= 0) {
+            wx.showToast({ title: '该批次已过期，无法设置促销，请直接报损处理', icon: 'none', duration: 3000 });
+            return;
+          }
           self.setData({ submitting: true });
           app.request({
             url: '/ops/expiry/clearance/' + item.batch_id + '/promotion',
             method: 'POST',
+            silentError: true,
             data: {
               promotion_price: newPrice,
               start_at: new Date().toISOString(),
@@ -198,88 +359,72 @@ Page({
             self.setData({ submitting: false });
             wx.showToast({ title: '已设置该批次促销 ¥' + newPrice.toFixed(2), icon: 'success' });
             self.loadClearance();
-          }).catch(function () {
+          }).catch(function (err) {
             self.setData({ submitting: false });
-            wx.showToast({ title: '改价失败，请重试', icon: 'none' });
+            // 后端 detail（如「促销结束时间必须晚于开始时间」）透出而非吞掉
+            wx.showToast({ title: (err && err.body && err.body.detail) || '改价失败，请重试', icon: 'none', duration: 3000 });
           });
         }
       },
     });
   },
 
-  // ── 客户 ──
-  loadCustomers: function () {
-    var self = this;
-    this.setData({ customersError: false, loadError: false });
-    return app.request({ url: '/ops/customers' }).then(function (data) {
-      var list = data || [];
-      // T1 欠款催收：逾期（is_overdue）整组置顶，组内保持后端原序（稳定拼接，不依赖 sort 稳定性）
-      var overdue = list.filter(function (c) { return !!c.is_overdue; });
-      var normal = list.filter(function (c) { return !c.is_overdue; });
-      var sorted = overdue.concat(normal);
-      self.setData({ customers: sorted, filteredCustomers: sorted });
-    }).catch(function () { self.setData({ customers: [], filteredCustomers: [], customersError: true, loadError: true }); wx.showToast({ title: '客户账款加载失败', icon: 'none' }); });
+  openClearancePoster: function (e) {
+    var idx = e.currentTarget.dataset.index;
+    var item = this.data.clearanceItems[idx];
+    if (!item) return;
+
+    var cur = Number(item.current_price) || 0;
+    var sug = Number(item.suggested_price) || cur;
+    var discountRate = cur > 0 && sug < cur ? Math.round((1 - sug / cur) * 100) : 35;
+    var slogan = '🔥【' + (item.product_name || '精选生鲜') + '】晚市特惠限时清仓！原价 ¥' + cur.toFixed(2) + '，现仅需 ¥' + (sug || cur).toFixed(2) + '！新鲜到店，口感脆嫩，仅剩 ' + (item.remaining_qty || 0) + ' 份，手慢无，支持摊位自提！';
+
+    this.setData({
+      showPromoModal: true,
+      currentPromoItem: Object.assign({}, item, {
+        discountRate: discountRate,
+        slogan: slogan
+      })
+    });
   },
+
+  closeClearancePoster: function () {
+    this.setData({ showPromoModal: false, currentPromoItem: null });
+  },
+
+  copyPromoText: function () {
+    var item = this.data.currentPromoItem;
+    if (!item || !item.slogan) return;
+    wx.setClipboardData({
+      data: item.slogan,
+      success: function () {
+        wx.showToast({ title: '文案已复制，快发微信群', icon: 'success' });
+      }
+    });
+  },
+
+
 
   // T1 催款转发卡：右上角菜单转发走默认文案；行内「催一催」按钮（open-type=share）
   // 触发时从 res.target.dataset 取该行客户名与欠款额构造人工催款卡。
   // path 落回首页带 remind=1，首页不做事（纯人工催款，不进小程序内闭环）。
-  onShareAppMessage: function (res) {
-    var fallback = { title: '千摊智脑 · 摊主经营好帮手', path: '/pages/index/index' };
-    if (!res || res.from !== 'button') return fallback;
-    var d = (res.target && res.target.dataset) || {};
-    if (!d.name) return fallback;
-    var amount = Number(d.amount) || 0;
-    // 整数直显，带角分保留两位（358 → "358"，358.5 → "358.50"）
-    var yuan = amount % 1 === 0 ? String(amount) : amount.toFixed(2);
-    return {
-      title: d.name + '：您在摊位还有 ' + yuan + ' 元没结哦',
-      path: '/pages/index/index?remind=1',
-    };
-  },
-  onCustomerSearch: function (e) {
-    var kw = (e.detail.value || '').trim().toLowerCase();
-    var filtered = kw ? this.data.customers.filter(function (c) {
-      return (c.customer_name || '').toLowerCase().indexOf(kw) >= 0;
-    }) : this.data.customers;
-    this.setData({ customerSearch: e.detail.value, filteredCustomers: filtered });
+
+
+
+
+
+  onPageScroll: function (e) {
+    var show = e.scrollTop > 350;
+    if (show !== this.data.showBackToTop) {
+      this.setData({ showBackToTop: show });
+    }
   },
 
-  viewCustomerLedger: function (e) {
-    var name = e.currentTarget.dataset.name, self = this;
-    wx.showLoading({ title: '加载中...' });
-    app.request({ url: '/ops/customers/' + encodeURIComponent(name) + '/ledger' }).then(function (data) {
-      wx.hideLoading();
-      self.setData({ showCustomerLedger: true, customerLedger: data, ledgerName: name });
-    }).catch(function (err) {
-      wx.hideLoading();
-      wx.showToast({ title: (err.body && err.body.detail) || '明细加载失败', icon: 'none' });
-    });
+  scrollToTop: function () {
+    wx.pageScrollTo({ scrollTop: 0, duration: 250 });
+    try { var haptic = require('../../utils/haptic'); haptic.selection(); } catch (err) {}
   },
-  closeLedger: function () { this.setData({ showCustomerLedger: false }); },
 
-  openRepay: function (e) {
-    this.setData({ showRepayForm: true, repayForm: { customer_name: e.currentTarget.dataset.name, amount: '' } });
-  },
-  closeRepay: function () { if (!this.data.repaySubmitting) this.setData({ showRepayForm: false }); },
-  onRepayField: function (e) { var f = e.currentTarget.dataset.field; var d = {}; d['repayForm.' + f] = e.detail.value; this.setData(d); },
-  submitRepay: function () {
-    var self = this, rf = this.data.repayForm;
-    if (this.data.repaySubmitting) return;
-    var amount = Number(rf.amount);
-    if (!isFinite(amount) || amount <= 0) { wx.showToast({ title: '请输入有效金额', icon: 'none' }); return; }
-    var customer = (this.data.customers || []).find(function (c) { return c.customer_name === rf.customer_name; });
-    if (customer && amount > Number(customer.balance || 0)) { wx.showToast({ title: '回款金额不能超过当前欠款', icon: 'none' }); return; }
-    this.setData({ repaySubmitting: true });
-    app.request({ url: '/ops/customers/repay', method: 'POST', data: { customer_name: rf.customer_name, amount: amount } })
-      .then(function () {
-        self.setData({ showRepayForm: false, repaySubmitting: false });
-        wx.showToast({ title: '回款已记录', icon: 'success' }); self.loadCustomers();
-      }).catch(function (err) {
-        self.setData({ repaySubmitting: false });
-        wx.showToast({ title: (err.body && err.body.detail) || '回款记录失败', icon: 'none' });
-      });
-  },
 
   // ── 导出 ──
   onExportDate: function (e) { var f = e.currentTarget.dataset.field; var v = e.detail.value; var d = {}; d[f] = v; this.setData(d); },
@@ -325,8 +470,19 @@ Page({
     var now = new Date();
     var pad = function (n) { return n < 10 ? '0' + n : String(n); };
     var today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
-    var start = this.data.exportStart || today;
-    var end = this.data.exportEnd || today;
+    // 修复（MOD-48）：后端 /ops/export/sales、/export/waste 的 start_date/end_date
+    // 为必填且不存在「导出全部」路径——空值默认今天会静默只导当天，与提示
+    // 「都不填则导出全部」相反。改为空值时明确要求填写日期。
+    var start = (this.data.exportStart || '').trim();
+    var end = (this.data.exportEnd || '').trim();
+    if (type === 'sales' || type === 'waste') {
+      if (!start || !end) {
+        wx.showToast({ title: '请填写开始与结束日期（必填，后端不提供导全部）', icon: 'none', duration: 3000 });
+        return;
+      }
+    }
+    if (!start) start = today;
+    if (!end) end = today;
     var datePattern = /^\d{4}-\d{2}-\d{2}$/;
     if (!datePattern.test(start) || !datePattern.test(end)) { wx.showToast({ title: '日期格式应为 YYYY-MM-DD', icon: 'none' }); return; }
     if (start > end) { wx.showToast({ title: '开始日期不能晚于结束日期', icon: 'none' }); return; }
@@ -365,6 +521,121 @@ Page({
       wx.hideLoading();
       self.setData({ exporting: false });
       wx.showToast({ title: (err && err.body && (err.body.detail || err.body.message)) || '导出失败，请稍后重试', icon: 'none' });
+    });
+  },
+
+  /** FEFO 动态折价算法批量执行：逐批次写入真实促销价 + 价签联动 */
+  executeFefoBatchMarkdown: function () {
+    var self = this;
+    if (this.data.fefoExecuting) return;
+    // 只对真实临期批次执行；无批次时直接提示，不再用硬编码演示商品伪造结果。
+    var items = (this.data.clearanceItems || []).filter(function (it) {
+      return it && it.batch_id;
+    });
+    if (!items.length) {
+      wx.showToast({ title: '暂无可折价的临期商品', icon: 'none' });
+      return;
+    }
+    this.setData({ fefoExecuting: true });
+    try { require('../../utils/haptic').medium(); } catch (e) {}
+    wx.showLoading({ title: 'FEFO 运筹求解中…' });
+
+    // 逐条把折扣价写入批次促销（与单条 quickDiscount 同一接口），失败不中断其余条目。
+    var resultList = [];
+    var chain = Promise.resolve();
+    items.forEach(function (it) {
+      chain = chain.then(function () {
+        var orig = Number(it.current_price) || 0;
+        var hrs = Number(it.hours_left) || 6;
+        var discountRate = hrs <= 4 ? 0.45 : (hrs <= 12 ? 0.65 : 0.85);
+        var promoPrice = Math.max(orig * discountRate, orig * 0.4).toFixed(2);
+        var entry = {
+          name: it.product_name || '生鲜品',
+          qty: it.remaining_qty || '—',
+          hoursLeft: hrs,
+          origPrice: orig.toFixed(2),
+          promoPrice: promoPrice,
+          discountRate: Math.round(discountRate * 10) + '折',
+          applied: false,
+        };
+        resultList.push(entry);
+        return app.request({
+          url: '/ops/expiry/clearance/' + it.batch_id + '/promotion',
+          method: 'POST',
+          data: {
+            promotion_price: Number(promoPrice),
+            start_at: new Date().toISOString(),
+            end_at: it.expiry_date,
+          },
+        }).then(function () {
+          entry.applied = true;
+        }).catch(function (err) {
+          // BUG-033：单笔折价失败已由聚合 toast 兜底，这里补诊断日志（不额外弹窗）。
+          console.warn('[批量折价] 单笔写入失败', err);
+        });
+      });
+    });
+
+    chain.then(function () {
+      // 写价完成后触发电子价签同步（与设备页同款调用），失败不阻塞结果展示。
+      return app.request({ url: '/devices/price-display/sync', method: 'POST', data: {} }).catch(function (err) {
+        // BUG-033：价签同步失败不阻塞折价结果展示，仅留诊断日志。
+        console.warn('[电子价签] 同步失败', err);
+      });
+    }).then(function () {
+      wx.hideLoading();
+      var appliedItems = resultList.filter(function (r) { return r.applied; });
+      self.setData({ fefoExecuting: false });
+      if (!appliedItems.length) {
+        wx.showToast({ title: '批量折价失败，请稍后重试', icon: 'none' });
+        return;
+      }
+      var totalSaved = 0;
+      appliedItems.forEach(function (r) {
+        // qty 形如 "18斤"，parseFloat 取数值部分；无数量按 0 计，不虚构残值
+        totalSaved += (Number(r.origPrice) - Number(r.promoPrice)) * (parseFloat(r.qty) || 0);
+      });
+      self.setData({
+        showFefoResultModal: true,
+        fefoResult: {
+          count: resultList.length,
+          appliedCount: appliedItems.length,
+          saved: Math.round(totalSaved).toFixed(2),
+          items: resultList
+        }
+      });
+      try { require('../../utils/haptic').heavy(); } catch (e) {}
+      self.loadClearance();
+    }).catch(function () {
+      wx.hideLoading();
+      self.setData({ fefoExecuting: false });
+      wx.showToast({ title: '批量折价失败，请稍后重试', icon: 'none' });
+    });
+  },
+
+  closeFefoResultModal: function () {
+    this.setData({ showFefoResultModal: false });
+  },
+
+  copyFefoResultText: function () {
+    var res = this.data.fefoResult;
+    if (!res || !res.items) return;
+    var lines = ['【千摊智脑 · FEFO 动态出清执行清单】'];
+    lines.push('执行时间：' + new Date().toLocaleTimeString('zh-CN', { hour12: false }));
+    lines.push('促销价写入：' + res.appliedCount + '/' + res.count + ' 个批次（已触发价签同步）');
+    lines.push('------------------------');
+    res.items.forEach(function (x) {
+      lines.push('• ' + x.name + ' (' + x.discountRate + (x.applied ? '' : ' · 未写入') + ')');
+      lines.push('  现出清价: ¥' + x.promoPrice + ' (原价 ¥' + x.origPrice + ')');
+      lines.push('  剩余库存: ' + x.qty + ' | 保鲜仅剩: ' + x.hoursLeft + 'h');
+    });
+    lines.push('------------------------');
+    lines.push('预计挽回毛利 ¥' + res.saved);
+    wx.setClipboardData({
+      data: lines.join('\n'),
+      success: function () {
+        wx.showToast({ title: '执行清单已复制', icon: 'success' });
+      }
     });
   },
 });

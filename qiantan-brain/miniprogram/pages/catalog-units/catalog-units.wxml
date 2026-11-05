@@ -1,0 +1,116 @@
+<!-- 单位与换算 — 从商品目录页下沉的二级编辑页 -->
+<view class="page-shell cu-page {{skin}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+
+  <!-- 简单页头 -->
+  <view class="page-hero cu-hero">
+    <text class="eyebrow">商品目录</text>
+    <text class="hero-title">单位与换算</text>
+    <text class="hero-desc">维护重量、包装、计件单位字典与换算关系，支持按商品设置特例换算</text>
+  </view>
+
+  <view class="cu-card">
+
+    <view class="panel-section">
+      <view class="panel-section-head">
+        <text class="panel-section-title">单位字典</text>
+        <text class="section-link" bindtap="openUnitForm">+ 添加</text>
+      </view>
+      <view wx:if="{{units.length}}" class="unit-grid">
+        <view wx:for="{{units}}" wx:key="unit_id" class="unit-chip">
+          <text class="unit-chip-code">{{item.code}}</text>
+          <text class="unit-chip-kind">{{item.kind === 'weight' ? '重量' : item.kind === 'package' ? '包装' : '计件'}}</text>
+        </view>
+      </view>
+      <text wx:else class="block-empty">{{unitsLoaded ? '暂无自定义单位' : '加载中…'}}</text>
+    </view>
+
+    <view class="panel-section">
+      <view class="panel-section-head">
+        <text class="panel-section-title">换算关系</text>
+        <text class="section-link" bindtap="openConvForm">+ 添加</text>
+      </view>
+      <view wx:if="{{conversions.length}}" class="conv-list">
+        <view wx:for="{{conversions}}" wx:key="id" class="conv-row">
+          <view class="conv-row-left">
+            <text class="conv-formula">{{item.from_unit}} → {{item.to_unit}}</text>
+            <text class="conv-factor">×{{item.factor}}</text>
+            <text wx:if="{{item._skuName}}" class="conv-sku-ref">{{item._skuName}}</text>
+          </view>
+          <text class="act-chip del" catchtap="deleteConv" data-id="{{item.id}}">删除</text>
+        </view>
+      </view>
+      <text wx:else class="block-empty">{{convsLoaded ? '暂无换算关系' : '加载中…'}}</text>
+    </view>
+
+  </view>
+
+  <!-- ═══════════════════ 弹窗：换算表单（带 SKU 选择器） ═══════════════════ -->
+  <view wx:if="{{showConvForm}}" class="picker-mask" bindtap="closeConvForm">
+    <view class="picker-sheet" catchtap="stopMaskTap">
+      <text class="picker-title">新增换算关系</text>
+      <text class="form-hint">例如：「筐→斤 ×50」表示 1 筐 = 50 斤</text>
+
+      <view class="form-row">
+        <view class="form-col">
+          <text class="form-label">从</text>
+          <input class="form-input sm" placeholder="筐" value="{{convForm.from_unit}}" data-field="from_unit" bindinput="onConvField"/>
+        </view>
+        <view class="form-col">
+          <text class="form-label">到</text>
+          <input class="form-input sm" placeholder="斤" value="{{convForm.to_unit}}" data-field="to_unit" bindinput="onConvField"/>
+        </view>
+        <view class="form-col">
+          <text class="form-label">因子</text>
+          <input class="form-input sm" type="digit" placeholder="50" value="{{convForm.factor}}" data-field="factor" bindinput="onConvField"/>
+        </view>
+      </view>
+
+      <text class="form-label">适用商品（选填）</text>
+      <text class="form-sub">不选则为通用换算，选中后仅对该商品生效</text>
+      <view wx:if="{{convForm.sku_id}}" class="chosen-sku">
+        <text class="chosen-sku-name">{{convForm._skuName}}</text>
+        <text class="chosen-sku-clr" bindtap="clearConvSku">✕ 清除</text>
+      </view>
+      <scroll-view wx:else class="pick-scroll conv-pick" scroll-y>
+        <view wx:for="{{skus}}" wx:key="sku_id" class="pick-row" data-id="{{item.sku_id}}" catchtap="pickConvSku">
+          <text class="pick-row-name">{{item.name}}</text>
+        </view>
+      </scroll-view>
+
+      <view class="picker-actions">
+        <button class="btn-secondary" bindtap="closeConvForm">取消</button>
+        <button class="btn-primary" bindtap="saveConv" loading="{{submitting}}">保存</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- ═══════════════════ 弹窗：单位表单 ═══════════════════ -->
+  <view wx:if="{{showUnitForm}}" class="picker-mask" bindtap="closeUnitForm">
+    <view class="picker-sheet" catchtap="stopMaskTap">
+      <text class="picker-title">新增单位</text>
+
+      <view class="form-row">
+        <view class="form-col grow">
+          <text class="form-label">代码</text>
+          <input class="form-input" placeholder="如：筐" value="{{unitForm.code}}" data-field="code" bindinput="onUnitField"/>
+        </view>
+        <view class="form-col grow">
+          <text class="form-label">名称</text>
+          <input class="form-input" placeholder="如：筐" value="{{unitForm.name}}" data-field="name" bindinput="onUnitField"/>
+        </view>
+      </view>
+
+      <text class="form-label">类型</text>
+      <view class="kind-row">
+        <view wx:for="{{[{k:'weight',l:'重量'},{k:'package',l:'包装'},{k:'count',l:'计件'}]}}" wx:key="k"
+              class="kind-chip {{unitForm.kind === item.k ? 'on' : ''}}" data-kind="{{item.k}}" bindtap="pickUnitKind">{{item.l}}</view>
+      </view>
+
+      <view class="picker-actions">
+        <button class="btn-secondary" bindtap="closeUnitForm">取消</button>
+        <button class="btn-primary" bindtap="saveUnit" loading="{{submitting}}">保存</button>
+      </view>
+    </view>
+  </view>
+
+</view>

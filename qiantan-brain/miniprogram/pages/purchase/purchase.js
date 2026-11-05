@@ -1,8 +1,10 @@
 /** 采购清单 — AI建议→编辑→验收→入库→付款→对账 */
 var app = getApp();
 var skinBehavior = require('../../utils/skin-behavior');
+var PermissionGate = require('../../utils/permission-gate');
 // 金额千分位格式化（WXML 不能直接调函数，JS 层算好 *Text 字段再 setData）
 var fmtMoney = require('../../utils/format').money;
+var TimeFormat = require('../../utils/time-format');
 
 function money(v) { return Math.round(Number(v || 0) * 100) / 100; }
 function hasValue(v) { return v !== undefined && v !== null && v !== ''; }
@@ -34,20 +36,28 @@ Page({
     showReturn: false, returnItemId: '', returnReason: '', returnQty: 0,
     returnSubmitting: false,
     // 采购历史
-    showHistory: false, historyList: [], historyLoaded: false,
+    showHistory: false, historyList: [], historyLoaded: false, historyDays: 30,
     // 手动录入
     showManual: false, manualItems: [], manualName: '', manualQty: '', manualUnit: '斤', manualCost: '',
     manualSubmitting: false,
     // 中国菜市场常用单位选项（覆盖少量配菜、青菜、鱼类等场景）
     manualUnits: ['斤','公斤','两','个','袋','把','条','份'],
     manualUnitIdx: 0,
+    // 修复（MOD-16）：硬编码的「批发行情罗盘」「产地直供」假数据卡已移除
+    // （无行情数据源，展示固定数字会误导采购决策）
   },
 
   onLoad: function (options) {
     this._pendingStatementSupplierId = options && options.statement ? options.statement : '';
+    // 修复（MOD-31）：库存页「补货/立即补货」传的 ?focus=商品名 此前被完全忽略，
+    // 快捷补货退化为普通页面跳转。现记录焦点商品，onShow 打开手动录入弹窗预填。
+    if (options && options.focus) {
+      this._pendingFocusName = decodeURIComponent(options.focus);
+    }
   },
 
   onShow: function () {
+    if (!PermissionGate.guard('purchase_confirm')) return;
     var self = this;
     this.applySkinClass(app.resolveSkin());
     this.loadSuppliers();
@@ -60,6 +70,13 @@ Page({
         self._loadStatement(supplierId);
       }
     });
+    // 修复（MOD-31）：消费 ?focus=商品名——打开手动录入弹窗并预填商品名，
+    // 让库存页「补货」按钮与跳转语义（针对该商品补货）一致
+    if (this._pendingFocusName) {
+      var focusName = this._pendingFocusName;
+      this._pendingFocusName = '';
+      this.setData({ showManual: true, manualItems: [], manualName: focusName, manualQty: '', manualUnit: '斤', manualUnitIdx: 0, manualCost: '' });
+    }
   },
 
   onPullDownRefresh: function () {
@@ -105,14 +122,29 @@ Page({
     }).catch(function (err) {
       self._draftImporting = false;
       self.setData({ submitting: false });
-      wx.showToast({ title: (err.body && err.body.detail) || '采购草稿导入失败', icon: 'none' });
+      // 修复（MOD-85）：失败改为可操作提示——用户可选择清除毒草稿（商品名
+      // 不在目录且当日无建议时每次重试必失败）或保留下次再试
+      var detail = (err && err.body && err.body.detail) || '采购草稿导入失败';
+      wx.showModal({
+        title: '草稿导入失败',
+        content: detail + '\n「清除草稿」将丢弃这批待导商品，不再自动重试。',
+        confirmText: '清除草稿',
+        cancelText: '保留重试',
+        success: function (r) {
+          if (r.confirm) {
+            wx.removeStorageSync('purchaseDraft');
+            wx.showToast({ title: '草稿已清除', icon: 'none' });
+          }
+        }
+      });
       return false;
     });
   },
 
   loadSuppliers: function () {
     var self = this;
-    app.request({ url: '/catalog/suppliers', data: { limit: 200 } }).then(function (data) {
+    // 修复（MOD-104②）：limit 对齐后端 sanitize_limit 上限 100（传 200 被静默截断）
+    app.request({ url: '/catalog/suppliers', data: { limit: 100 } }).then(function (data) {
       var items = (data && data.items) || [];
       self.setData({ suppliers: items.map(function (s) {
         return { supplier_id: s.supplier_id, supplier_name: s.name, balance: s.current_balance || 0 };
@@ -205,6 +237,7 @@ Page({
       list_id: data.list_id, status: rawStatus,
       order_no: data.order_no || '',
       expected_arrival: data.expected_arrival_date || null,
+      expected_arrival_text: data.expected_arrival_date ? TimeFormat.cstDate(data.expected_arrival_date) : '',
       list_status_text: statusTexts[rawStatus] || rawStatus,
       list_status_tag: statusTags[rawStatus] || 'tag-amber',
       payment_status: data.payment_status || 'unpaid',
@@ -283,6 +316,7 @@ Page({
 
   submitManualList: function () {
     var self = this;
+    if (this.data.manualSubmitting) return;
     var items = this.data.manualItems;
     if (items.length === 0) { wx.showToast({ title: '请至少添加一个商品', icon: 'none' }); return; }
     this.setData({ manualSubmitting: true });
@@ -347,8 +381,14 @@ Page({
   loadHistory: function () {
     var self = this;
     this.setData({ historyError: false });
-    app.request({ url: '/purchase/history', data: { days: 30, limit: 10 } }).then(function (data) {
-      var items = (data || []).map(function (h) {
+    // 周期切换（近7/30/90天）后端 /purchase/history 原生支持 days 参数
+    // 修复（MOD-104①）：读后端 pagination.total——近 90 天超 20 条时静默丢失
+    // 改为显式提示「共 N 条，仅显示最近 20 条」
+    app.request({ url: '/purchase/history', data: { days: this.data.historyDays, limit: 20 } }).then(function (data) {
+      var envelope = data || {};
+      var rows = Array.isArray(data) ? data : (envelope.items || []);
+      var paginationTotal = envelope.pagination ? envelope.pagination.total : null;
+      var items = rows.map(function (h) {
         var statusMap = { stored: '已入库', completed: '已完成', cancelled: '已取消', returned: '已退货' };
         return {
           list_id: h.list_id,
@@ -360,7 +400,10 @@ Page({
           created_at: h.created_at,
         };
       });
-      self.setData({ historyList: items, historyLoaded: true, historyError: false });
+      var histNote = paginationTotal != null && paginationTotal > items.length
+        ? '近 ' + this.data.historyDays + ' 天共 ' + paginationTotal + ' 单，仅显示最近 ' + items.length + ' 单'
+        : '';
+      self.setData({ historyList: items, historyLoaded: true, historyError: false, historyNote: histNote });
     }).catch(function () {
       self.setData({ historyError: true });
       wx.showToast({ title: '历史加载失败，可点击重试', icon: 'none' });
@@ -371,6 +414,13 @@ Page({
     var show = !this.data.showHistory;
     this.setData({ showHistory: show });
     if (show && !this.data.historyLoaded) this.loadHistory();
+  },
+
+  changeHistoryPeriod: function (e) {
+    var days = Number(e.currentTarget.dataset.days);
+    if (!days || days === this.data.historyDays) return;
+    this.setData({ historyDays: days, historyLoaded: false });
+    this.loadHistory();
   },
 
   // ── 编辑数量与成本 ────────────────────────────────────
@@ -651,7 +701,11 @@ Page({
       var ids = openRows.map(function (row) { return row.id; });
       var remaining = openRows.reduce(function (sum, row) { return sum + Number(row.remaining_amount || 0); }, 0);
       self.setData({ paymentPayableIds: ids, paymentAmount: money(remaining) });
-    }).catch(function () {});
+    }).catch(function () {
+      // 修复（MOD-36①）：对账单拉取失败曾静默吞掉——payable_ids 保持 []，
+      // 用户按建议金额提交必 422。失败时提示改手动输入。
+      wx.showToast({ title: '应付账款明细获取失败，请手动输入金额', icon: 'none', duration: 2500 });
+    });
   },
 
   editPaymentAmount: function (e) { this.setData({ paymentAmount: parseFloat(e.detail.value) || 0 }); },
@@ -660,10 +714,18 @@ Page({
 
   submitPayment: function () {
     var self = this;
+    if (this.data.paymentSubmitting) return;
     if (!this.data.paymentSupplierId) { wx.showToast({ title: '请选择供应商', icon: 'none' }); return; }
     if (!this.data.paymentAmount || this.data.paymentAmount <= 0) { wx.showToast({ title: '请输入金额', icon: 'none' }); return; }
+    // 修复（MOD-36②）：schema 对 payable_ids 有 min_length=1，空数组提交必 422
+    // 且 accounts 层更友好的 400 兜底不可达——前置拦截给可操作提示
+    if (!this.data.paymentPayableIds || !this.data.paymentPayableIds.length) {
+      wx.showToast({ title: '该供应商暂无未清应付账款，无需付款', icon: 'none' });
+      return;
+    }
     this.setData({ paymentSubmitting: true });
-    app.request({ url: '/accounts/supplier-payment', method: 'POST', data: {
+    // silentError：422/400 由本页 catch 呈现，避免 app 层双重提示
+    app.request({ url: '/accounts/supplier-payment', method: 'POST', silentError: true, data: {
       supplier_id: this.data.paymentSupplierId, payable_ids: this.data.paymentPayableIds, amount: this.data.paymentAmount,
       method: this.data.paymentMethod, note: this.data.paymentNote,
       // 幂等键：弱网下用户主动二次点击不会产生重复付款流水
@@ -674,7 +736,16 @@ Page({
       self.loadSuppliers();
     }).catch(function (err) {
       self.setData({ paymentSubmitting: false });
-      wx.showToast({ title: (err.body && err.body.detail) || '付款失败', icon: 'none' });
+      // 修复（MOD-36③）：422 的 detail 是数组，直接塞 title 呈现乱码——
+      // 取首条或拼接成可读字符串
+      var detail = err && err.body && err.body.detail;
+      var msg;
+      if (Array.isArray(detail)) {
+        msg = detail.map(function (d) { return (d && d.msg) || String(d); }).join('；');
+      } else {
+        msg = detail || err && err.message || '';
+      }
+      wx.showToast({ title: msg || '付款失败', icon: 'none', duration: 3000 });
     });
   },
 
@@ -708,7 +779,13 @@ Page({
     var list = this.data.listData; if (!list) return;
     var idx = this._findItemIndex(list.items, itemId); if (idx < 0) return;
     var item = list.items[idx];
-    this.setData({ showReturn: true, returnItemId: itemId, returnReason: '', returnQty: item.accepted_qty || item.actual_qty });
+    // 修复（MOD-27）：默认可退量 = 已验收量 - 已退量（后端允许多次部分退货，
+    // 可退量=accepted_qty-returned_qty）——原默认 accepted_qty 对部分退过货的
+    // 项必超可退量，提交必得 400「退货量X超过可退量Y」
+    var accepted = Number(item.accepted_qty) || 0;
+    var returned = Number(item.returned_qty) || 0;
+    var returnable = Math.max(0, accepted - returned);
+    this.setData({ showReturn: true, returnItemId: itemId, returnReason: '', returnQty: returnable });
   },
 
   closeReturn: function () { this.setData({ showReturn: false }); },
@@ -717,6 +794,7 @@ Page({
 
   submitReturn: function () {
     var self = this;
+    if (this.data.returnSubmitting) return;
     if (!this.data.returnReason.trim()) { wx.showToast({ title: '请填写退货原因', icon: 'none' }); return; }
     if (!this.data.returnQty || this.data.returnQty <= 0) { wx.showToast({ title: '请输入退货数量', icon: 'none' }); return; }
     this.setData({ returnSubmitting: true });
@@ -733,6 +811,96 @@ Page({
   },
 
   // ── 导航 ──────────────────────────────────────────────
+
+  // 流程分段导航（①要进什么/②货到验收/③钱货两清）：点击平滑滚动到对应段锚点
+  scrollToStage: function (e) {
+    var stage = e.currentTarget.dataset.stage;
+    if (!stage) return;
+    var q = wx.createSelectorQuery();
+    q.select('#stage-' + stage).boundingClientRect();
+    q.selectViewport().scrollOffset();
+    q.exec(function (res) {
+      var rect = res && res[0], vp = res && res[1];
+      if (!rect || !vp) {
+        // 无清单时 B/C 段尚不存在，引导回阶段A
+        if (stage !== 'a') wx.showToast({ title: '先在「要进什么」生成今日采购单', icon: 'none' });
+        return;
+      }
+      wx.pageScrollTo({ scrollTop: Math.max(0, vp.scrollTop + rect.top - 96), duration: 300 });
+    });
+  },
+
+  // ── 供货商微信订单导出与分享 ──────────────────────────
+  copySupplierOrder: function () {
+    var list = this.data.listData;
+    if (!list || !list.items || !list.items.length) {
+      wx.showToast({ title: '采购清单为空', icon: 'none' });
+      return;
+    }
+    var haptic = require('../../utils/haptic');
+    haptic.light();
+    var stallName = (app.globalData.merchant && app.globalData.merchant.name) || app.globalData.merchantName || '千摊智脑商户';
+    var d = new Date();
+    var dateStr = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    var lines = [];
+    lines.push('【采购订货单】 ' + dateStr);
+    lines.push('摊位：' + stallName);
+    lines.push('------------------------');
+
+    var validItems = list.items.filter(function (it) { return it.status !== 'cancelled'; });
+    if (!validItems.length) {
+      wx.showToast({ title: '清单内无有效采购项', icon: 'none' });
+      return;
+    }
+
+    var grouped = {};
+    validItems.forEach(function (it) {
+      var sName = it.supplier_name || '统一供货商';
+      if (!grouped[sName]) grouped[sName] = [];
+      grouped[sName].push(it);
+    });
+
+    var count = 0;
+    var keys = Object.keys(grouped);
+    keys.forEach(function (sup) {
+      if (keys.length > 1) {
+        lines.push('【供货商: ' + sup + '】');
+      }
+      grouped[sup].forEach(function (it) {
+        count++;
+        var qty = it.actual_qty !== undefined && it.actual_qty !== null ? it.actual_qty : it.recommended_qty;
+        var unit = it.unit || '斤';
+        var priceStr = it.actual_unit_cost ? (' (预估 ¥' + it.actual_unit_cost + '/' + unit + ')') : '';
+        lines.push(count + '. ' + it.product_name + ' ' + qty + unit + priceStr);
+      });
+    });
+
+    lines.push('------------------------');
+    lines.push('共计 ' + count + ' 项 · 预估总额: ¥' + (list.total_actual_cost_text || '0.00'));
+    lines.push('（由千摊智脑自动生成，请供应商核对备货发货）');
+
+    var text = lines.join('\n');
+    wx.setClipboardData({
+      data: text,
+      success: function () {
+        wx.showModal({
+          title: '订货单已复制到剪贴板',
+          content: '已为您整理好格式，可直接切换到微信粘贴发给供货商。\n\n预览：\n' + text.substring(0, 120) + (text.length > 120 ? '...' : ''),
+          showCancel: false,
+          confirmText: '好，去微信发'
+        });
+      }
+    });
+  },
+
+  onShareAppMessage: function () {
+    var stallName = (app.globalData.merchant && app.globalData.merchant.name) || app.globalData.merchantName || '千摊智脑';
+    var count = (this.data.listData && this.data.listData.items) ? this.data.listData.items.length : 0;
+    return {
+      title: '【采购订货单】' + stallName + ' 共 ' + count + ' 项待备货',
+      path: '/pages/purchase/purchase'
+    };
+  },
 
   viewInventory: function () { wx.switchTab({ url: '/pages/inventory/inventory' }); },
   goHome: function () { wx.switchTab({ url: '/pages/index/index' }); },

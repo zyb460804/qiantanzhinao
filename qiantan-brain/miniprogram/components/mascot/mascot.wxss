@@ -17,3 +17,8 @@
   0%, 100% { transform: translateY(0) rotate(0); }
   40% { transform: translateY(-14rpx) rotate(-4deg); }
 }
+/* 组件样式默认 isolated，解析不到 app.wxss 的全局 keyframes，须在本文件内定义 */
+@keyframes float-y {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-8rpx); }
+}

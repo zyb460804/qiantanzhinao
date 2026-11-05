@@ -1,7 +1,7 @@
 <wxs src="/utils/format.wxs" module="fmt" />
 <!-- 我的 v5.2 — 快照 / 身份 / 常用功能 / 设备 / 工具 / 设置与帮助 / 关于
      排版收敛：全页只用「hero + 分组卡」两种表面，文字走 t-* 词汇表 -->
-<view class="page-shell profile-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}}">
+<view class="page-shell profile-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
 
   <!-- ① 经营快照 -->
   <view class="page-hero snapshot-hero rise">
@@ -9,13 +9,17 @@
     <block wx:if="{{snapshotLoading}}">
       <view class="sk-bar"><view class="sk-line w60"></view><view class="sk-line w40"></view></view>
     </block>
+    <block wx:elif="{{snapshotLocked}}">
+      <text class="hero-desc">经营数据仅老板可见</text>
+      <text class="hero-desc" style="opacity:.72;margin-top:6rpx;">当前为员工身份，可继续记账、收银、查库存</text>
+    </block>
     <block wx:elif="{{snapshotError}}">
       <text class="hero-desc">数据加载失败，下拉刷新重试</text>
     </block>
     <block wx:else>
       <view class="snapshot-main">
         <text class="hero-amount" style="margin-top:0;">¥{{todayRevenueDisplay}}</text>
-        <text class="hero-amount-label" wx:if="{{todayOrders > 0}}">↑ {{dayChangePct === null ? '—' : (dayChangePct > 0 ? '+' : '') + fmt.fixed(dayChangePct, 1) + '%'}} 较昨日</text>
+        <text class="hero-amount-label" wx:if="{{todayOrders > 0}}">{{dayChangeDir === 'down' ? '↓' : dayChangeDir === 'flat' ? '→' : '↑'}} {{dayChangePct === null ? '—' : (dayChangePct > 0 ? '+' : '') + fmt.fixed(dayChangePct, 1) + '%'}} 较昨日</text>
         <text class="hero-amount-label" wx:else>今天还没有记录，去记一笔吧 →</text>
       </view>
       <view class="hero-stats" wx:if="{{todayOrders > 0}}">
@@ -31,7 +35,8 @@
   <view class="identity-bar {{staffMode ? 'is-staff' : ''}}" wx:if="{{staffMode || hasStaff}}" bindtap="onIdentityTap">
     <view class="identity-info">
       <text class="t-card-title">{{staffMode ? (currentStaff.name + ' · ' + currentStaff.roleLabel) : ((merchantName || '老板') + ' · 全部权限')}}</text>
-      <text class="t-caption">{{staffMode ? '当前为员工身份，点击退出恢复老板' : '点击切换为员工身份（按角色限权）'}}</text>
+      <text class="t-caption">{{staffMode ? '当前为员工身份，点击退出恢复老板' : (loginAccount ? '登录账号 ' + loginAccount + ' · 点击切换为员工身份' : '点击切换为员工身份（按角色限权）')}}</text>
+      <text class="t-caption" wx:if="{{staffMode && staffPermissionSummary}}" style="margin-top:4rpx;opacity:.8;">可操作：{{staffPermissionSummary}}</text>
     </view>
     <text class="identity-action">{{staffMode ? '退出' : '切换 ›'}}</text>
   </view>
@@ -82,39 +87,64 @@
     </view>
   </view>
 
-  <!-- ④ 经营工具：常用直达 + 更多折叠（同一个网格，少一个区块） -->
-  <view class="section-head"><text class="section-title">经营工具</text><text class="section-link" wx:if="{{moreTools.length}}" bindtap="toggleMoreTools">{{moreOpen ? '收起 ‹' : '更多 ' + moreTools.length + ' 项 ›'}}</text></view>
-  <view class="ui-quick-grid" wx:if="{{quickTools.length || (moreOpen && moreTools.length)}}">
+  <!-- ④ 经营工具：常用直达（默认全展示）+ 进阶工具折叠（调研重组 v3.4） -->
+  <view class="section-head"><text class="section-title">经营工具</text><text class="section-link" wx:if="{{advTools.length}}" bindtap="toggleMoreTools">{{moreOpen ? '收起进阶 ‹' : '进阶 ' + advTools.length + ' 项 ›'}}</text></view>
+  <view class="ui-quick-grid" wx:if="{{quickTools.length || moreTools.length}}">
     <view wx:for="{{quickTools}}" wx:key="name" wx:for-item="tool" class="ui-quick-cell" data-page="{{tool.page}}" data-url="{{tool.url}}" bindtap="goDeep">
       <view class="tool-glyph {{tool.tone}}">{{tool.glyph}}</view>
       <text>{{tool.name}}</text>
     </view>
-    <block wx:if="{{moreOpen}}">
-      <view wx:for="{{moreTools}}" wx:key="name" wx:for-item="tool" class="ui-quick-cell" data-page="{{tool.page}}" data-url="{{tool.url}}" bindtap="goDeep">
+    <view wx:for="{{moreTools}}" wx:key="name" wx:for-item="tool" class="ui-quick-cell" data-page="{{tool.page}}" data-url="{{tool.url}}" bindtap="goDeep">
+      <view class="tool-glyph {{tool.tone}}">{{tool.glyph}}</view>
+      <text>{{tool.name}}</text>
+    </view>
+  </view>
+  <block wx:if="{{moreOpen && advTools.length}}">
+    <view class="section-head profile-adv-head"><text class="section-title section-title--sub">进阶工具</text></view>
+    <view class="ui-quick-grid">
+      <view wx:for="{{advTools}}" wx:key="name" wx:for-item="tool" class="ui-quick-cell" data-page="{{tool.page}}" data-url="{{tool.url}}" bindtap="goDeep">
         <view class="tool-glyph {{tool.tone}}">{{tool.glyph}}</view>
         <text>{{tool.name}}</text>
       </view>
-    </block>
-  </view>
+    </view>
+  </block>
 
   <!-- ⑤ 设置与帮助（合并为一张分组卡：经营提醒开关 + 摊位设置行 + 四个帮助动作） -->
   <view class="section-head"><text class="section-title">设置与帮助</text></view>
   <view class="card card--flush">
     <!-- 经营提醒开关（PRD R5）：关闭后不再申请订阅授权、不再推送；首页日报卡片不受影响。
          switch 的 color 属性在原生组件上不解析 CSS 变量，用 --green-700 的字面值 #1b7a44 -->
-    <view class="list-item">
+    <view class="list-item" wx:if="{{canManageSettings}}">
       <view class="grow">
         <text class="t-card-title">经营提醒</text>
         <text class="t-caption" style="display:block;margin-top:4rpx;font-size:22rpx;line-height:1.5;">微信限制：我们只能在您授权后，就重要事项提醒您一次</text>
       </view>
       <switch checked="{{pushEnabled}}" color="#1b7a44" bindchange="onPushToggle" />
     </view>
-    <view class="list-item list-item--tap" bindtap="goStallSettings">
+    <view class="list-item" wx:if="{{!canManageSettings}}">
+      <text class="t-caption">摊位设置与经营提醒由老板/店长管理</text>
+    </view>
+    <view class="list-item list-item--tap" wx:if="{{canManageSettings}}" bindtap="goStallSettings">
       <view class="grow">
         <text class="t-card-title">{{merchantName || '未设置摊位名称'}}</text>
         <text class="t-caption" style="margin-top:4rpx;">{{stallSummary || '设置名称 · 城市 · 方言 · 营业时段'}}</text>
       </view>
       <text class="list-arrow">›</text>
+    </view>
+    <!-- BUG-022：组件总览页（含减少动效开关）入口，设计文档 §七 要求注册可达 -->
+    <view class="list-item list-item--tap" bindtap="goStyleguide">
+      <view class="grow">
+        <text class="t-card-title">界面与动效</text>
+        <text class="t-caption" style="margin-top:4rpx;">深浅主题 · 时段皮肤 · 减少动效</text>
+      </view>
+      <text class="list-arrow">›</text>
+    </view>
+    <view class="list-item" wx:if="{{planName}}">
+      <view class="grow">
+        <text class="t-card-title">订阅方案：{{planName}}</text>
+        <text class="t-caption" style="margin-top:4rpx;">{{planIsAi ? 'AI 问数 · 深度分析已开通' : '基础工具永久免费 · 军师问数升级 AI 版享更多'}}</text>
+      </view>
+      <text class="tag {{planIsAi ? 'tag-green' : 'tag-amber'}}">{{planIsAi ? '已开通' : '免费版'}}</text>
     </view>
     <view class="help-wrap">
       <view class="help-grid">
@@ -130,6 +160,7 @@
   <view class="section-head"><text class="section-title">关于</text></view>
   <view class="list">
     <view class="list-item"><text class="grow">千摊智脑</text><text class="t-caption">v{{appVersion}}</text></view>
+    <view class="list-item list-item--tap" wx:if="{{!staffMode}}" bindtap="openCompetitionDemo"><text class="grow" style="color:var(--corn-ink);font-weight:700;">★ 大赛答辩与路演演示模式</text><text class="list-arrow">›</text></view>
     <view class="list-item list-item--tap" bindtap="showPrivacy"><text class="grow">隐私政策</text><text class="list-arrow">›</text></view>
     <view class="list-item list-item--tap" bindtap="showTerms"><text class="grow">用户协议</text><text class="list-arrow">›</text></view>
     <view class="list-item"><text class="grow">开源许可</text><text class="t-caption">MIT</text></view>

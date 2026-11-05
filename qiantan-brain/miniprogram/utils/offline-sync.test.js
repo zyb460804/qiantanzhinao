@@ -55,12 +55,13 @@ describe('OfflineQueueCore', () => {
 describe('SyncEngine', () => {
   it('transmits pending items and marks synced', async () => {
     const queue = new OfflineQueueCore({ storage: makeStorage() });
-    queue.enqueue({ idempotency_key: 'k1', event_type: 'sale' });
-    queue.enqueue({ idempotency_key: 'k2', event_type: 'sale' });
+    queue.enqueue({ idempotency_key: 'k1', merchant_id: 'm1', event_type: 'sale' });
+    queue.enqueue({ idempotency_key: 'k2', merchant_id: 'm1', event_type: 'sale' });
 
     const transmitted = [];
     const engine = new SyncEngine({
       queue,
+      getCurrentMerchantId: () => 'm1',
       transmitter: async (item) => { transmitted.push(item.idempotency_key); },
     });
     await engine.start();
@@ -71,9 +72,10 @@ describe('SyncEngine', () => {
 
   it('keeps business failures in the queue instead of deleting them', async () => {
     const queue = new OfflineQueueCore({ storage: makeStorage() });
-    queue.enqueue({ idempotency_key: 'biz-fail', event_type: 'sale' });
+    queue.enqueue({ idempotency_key: 'biz-fail', merchant_id: 'm1', event_type: 'sale' });
     const engine = new SyncEngine({
       queue,
+      getCurrentMerchantId: () => 'm1',
       transmitter: async () => { throw { type: 'business_error' }; },
       baseDelayMs: 1,
     });
@@ -86,11 +88,11 @@ describe('SyncEngine', () => {
 
   it('moves exhausted records to failed and allows manual retry', async () => {
     const queue = new OfflineQueueCore({ storage: makeStorage() });
-    queue.enqueue({ idempotency_key: 'dead', event_type: 'sale' });
+    queue.enqueue({ idempotency_key: 'dead', merchant_id: 'm1', event_type: 'sale' });
     const items = queue.storage.get(queue.key);
     items[0].retry_count = 2;
     queue.storage.set(queue.key, items);
-    const engine = new SyncEngine({ queue, transmitter: async () => {}, maxRetries: 2 });
+    const engine = new SyncEngine({ queue, getCurrentMerchantId: () => 'm1', transmitter: async () => {}, maxRetries: 2 });
     await engine.start();
     assert.equal(queue.counts().failed, 1);
     assert.equal(queue.retryFailed('dead'), true);
@@ -99,11 +101,12 @@ describe('SyncEngine', () => {
 
   it('marks failed on network_error and retries with backoff', async () => {
     const queue = new OfflineQueueCore({ storage: makeStorage() });
-    queue.enqueue({ idempotency_key: 'k1', event_type: 'sale' });
+    queue.enqueue({ idempotency_key: 'k1', merchant_id: 'm1', event_type: 'sale' });
 
     let attempts = 0;
     const engine = new SyncEngine({
       queue,
+      getCurrentMerchantId: () => 'm1',
       transmitter: async () => { attempts++; throw { type: 'network_error' }; },
       baseDelayMs: 10,
     });
@@ -114,6 +117,38 @@ describe('SyncEngine', () => {
     assert.equal(items[0].status, 'pending');
     assert.equal(items[0].retry_count, 1);
     assert.equal(items[0].last_error, 'network_error');
+  });
+});
+
+describe('recoverSyncing (BUG-49)', () => {
+  it('resets orphan syncing entries to pending for replay', () => {
+    const queue = new OfflineQueueCore({ storage: makeStorage() });
+    queue.enqueue({ idempotency_key: 'k1', merchant_id: 'm1', event_type: 'sale' });
+    const items = queue.storage.get(queue.key);
+    items[0].status = 'syncing'; // 进程在请求在途时被杀的残留
+    queue.storage.set(queue.key, items);
+    assert.equal(queue.recoverSyncing(), true);
+    assert.equal(queue.counts().pending, 1);
+    assert.equal(queue.counts().syncing, 0);
+  });
+
+  it('engine replays recovered syncing entry', async () => {
+    const queue = new OfflineQueueCore({ storage: makeStorage() });
+    queue.enqueue({ idempotency_key: 'k1', merchant_id: 'm1', event_type: 'sale' });
+    const items = queue.storage.get(queue.key);
+    items[0].status = 'syncing';
+    queue.storage.set(queue.key, items);
+    let sent = 0;
+    const engine = new SyncEngine({ queue, getCurrentMerchantId: () => 'm1', transmitter: async () => { sent++; } });
+    await engine.start();
+    assert.equal(sent, 1);
+    assert.equal(queue.counts().total, 0); // synced 即移除
+  });
+
+  it('returns false when nothing stuck', () => {
+    const queue = new OfflineQueueCore({ storage: makeStorage() });
+    queue.enqueue({ idempotency_key: 'k1', merchant_id: 'm1', event_type: 'sale' });
+    assert.equal(queue.recoverSyncing(), false);
   });
 });
 

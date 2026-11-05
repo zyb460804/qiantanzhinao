@@ -1,6 +1,7 @@
 /** 库存盘点页面 — 核对实际库存，校准库存账本 */
 var app = getApp();
 var skinBehavior = require('../../utils/skin-behavior');
+var PermissionGate = require('../../utils/permission-gate');
 
 /** 离线盘点提交队列的本地存储键。 */
 var OFFLINE_QUEUE_KEY = 'qt_stocktake_queue';
@@ -9,6 +10,7 @@ var HISTORY_PAGE_SIZE = 10;
 
 Page({
   behaviors: [skinBehavior],
+  stopMaskTap: function () {},
 
   data: {
     activeTab: 'stocktake',
@@ -42,6 +44,9 @@ Page({
     submitting: false,
     completing: false,
     progressPercent: 0,
+    blindMode: false,
+    showAdjustReport: false,
+    adjustTimeText: '',
   },
 
   onLoad: function () {
@@ -49,6 +54,7 @@ Page({
   },
 
   onShow: function () {
+    if (!PermissionGate.guard('inventory_adjust')) return;
     var self = this;
     this.applySkinClass(app.resolveSkin());
     if (this.data.activeTab === 'history') {
@@ -281,6 +287,12 @@ Page({
       wx.showToast({ title: '实盘数量必须是非负数', icon: 'none' });
       return;
     }
+    // 修复（MOD-38）：上限 ≤10 万，与后端 schema / 采购数量上限同口径
+    //（防 1e9 级误输入按全额落库存校准流水）
+    if (actualNum > 100000) {
+      wx.showToast({ title: '实盘数量超出上限（≤10万）', icon: 'none' });
+      return;
+    }
     var reason = (item.variance === 0 || item.variance === null) ? 'unknown' : (item.reason || 'unknown');
     this.setData({ submitting: true });
     // 乐观更新：立即标记 UI 为提交中
@@ -317,13 +329,19 @@ Page({
       var failedItems = self.data.stocktakeItems.slice();
       if (failedItems[index]) failedItems[index]._submitting = false;
       self.setData({ stocktakeItems: failedItems, submitting: false });
-      // P1 修复：网络失败时缓存到本地，下次有网自动重试，避免弱网下数据丢失。
-      self._savePendingSubmit(self.data.sessionId, {
-        product_id: item.product_id,
-        actual_qty: actualNum,
-        variance_reason: reason,
-      });
-      wx.showToast({ title: '已离线保存，联网后自动同步', icon: 'none' });
+      // 只有网络/服务端暂时性失败才入离线队列；业务校验失败（400/409/422）
+      // 再重试也只会一直失败，必须当场把后端原因告诉摊主。
+      var transient = !err || err.type === 'network_error' || err.type === 'server_error';
+      if (transient) {
+        self._savePendingSubmit(self.data.sessionId, {
+          product_id: item.product_id,
+          actual_qty: actualNum,
+          variance_reason: reason,
+        });
+        wx.showToast({ title: '已离线保存，联网后自动同步', icon: 'none' });
+      } else {
+        wx.showToast({ title: self._errorText(err, '提交失败，请重试'), icon: 'none' });
+      }
     });
   },
 
@@ -503,8 +521,12 @@ Page({
           };
           self.setData({ stocktakeItems: items, submittedMap: submittedMap });
           self._recalcSummary();
-        }).catch(function () {
-          // 仍失败，保留在队列里下次再试
+        }).catch(function (err) {
+          // 业务失败（商品被删/会话结束等）重试无意义，出队避免永久卡在队列
+          if (err && err.type === 'business_error') {
+            self._removePendingSubmit(item.session_id, item.product_id);
+          }
+          // 网络/服务端失败保留在队列里下次再试
         });
       });
     }, Promise.resolve());
@@ -559,6 +581,25 @@ Page({
       method: 'POST',
       data: { notes: this.data.notes || '' }
     }).then(function (data) {
+      // 修复（MOD-08）：损益归因不再硬编码（自然失水45%等为写死演示数据）——
+      // 按后端真实 adjustments 生成逐品差异明细；无差异如实提示
+      var adjustItems = ((data && data.adjustments) || [])
+        .filter(function (a) { return a && Number(a.variance) !== 0; })
+        .map(function (a, i) {
+          var v = Number(a.variance) || 0;
+          return {
+            key: 'adj-' + i,
+            product_name: a.product_name || '未知商品',
+            book_qty: a.book_qty,
+            actual_qty: a.actual_qty,
+            variance: (v > 0 ? '+' : '') + v,
+            unit: a.unit || '',
+          };
+        });
+      var sid = (data && data.session_id) || '';
+      data.adjustItems = adjustItems;
+      data.adjustSessionNo = sid ? sid.slice(0, 8).toUpperCase() : '';
+      data.hasAdjustments = adjustItems.length > 0;
       self.setData({
         completed: true,
         result: data,
@@ -699,4 +740,63 @@ Page({
       progressPercent: 0,
     });
   },
+
+  toggleBlindMode: function () {
+    var next = !this.data.blindMode;
+    this.setData({ blindMode: next });
+    var haptic = require('../../utils/haptic');
+    haptic.light();
+    wx.showToast({
+      title: next ? '盲盘模式已开启（账面已隐藏）' : '已关闭盲盘模式',
+      icon: 'none'
+    });
+  },
+
+  openAdjustReport: function () {
+    var now = new Date();
+    var timeStr = now.toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit' });
+    this.setData({
+      showAdjustReport: true,
+      adjustTimeText: timeStr
+    });
+    var haptic = require('../../utils/haptic');
+    haptic.medium();
+  },
+
+  closeAdjustReport: function () {
+    this.setData({ showAdjustReport: false });
+  },
+
+  copyAdjustReportText: function () {
+    var res = this.data.result || {};
+    var stall = (app.globalData && app.globalData.merchantName) || '千摊智脑 · 智慧生鲜摊位';
+    var lines = [
+      '【' + stall + ' · 库存盘点损益报告】',
+      '会话单号：STK-ADJ-' + (res.adjustSessionNo || (res.session_id ? res.session_id.slice(0, 8).toUpperCase() : '')),
+      '审计时间：' + (new Date().toLocaleString('zh-CN')),
+      '--------------------------------',
+      '• 账面商品总量：' + (res.total_book_qty || 0),
+      '• 现场实盘总量：' + (res.total_actual_qty || 0),
+      '• 净盘差数量：' + ((res.total_variance > 0 ? '+' : '') + (res.total_variance || 0)),
+      '• 预估损益金额：¥' + (res.total_loss_amount || '0.00'),
+      '--------------------------------'
+    ];
+    // 修复（MOD-08）：移除硬编码归因百分比，改为列真实差异条目
+    if (res.hasAdjustments && res.adjustItems && res.adjustItems.length) {
+      lines.push('【差异明细】');
+      res.adjustItems.forEach(function (a) {
+        lines.push('• ' + a.product_name + '：账面 ' + a.book_qty + (a.unit || '') + ' / 实盘 ' + a.actual_qty + (a.unit || '') + ' / 差异 ' + a.variance + (a.unit || ''));
+      });
+      lines.push('--------------------------------');
+      lines.push('【结论】差异条目已按实盘数量生成库存调整流水。');
+    } else {
+      lines.push('【结论】本次盘点无差异，库存账实一致。');
+    }
+    wx.setClipboardData({
+      data: lines.join('\n'),
+      success: function () {
+        wx.showToast({ title: '调平凭证已复制', icon: 'success' });
+      }
+    });
+  }
 });

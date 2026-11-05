@@ -3,6 +3,7 @@
  *  标签映射逻辑在 WXML 的 WXS 模块中，此处仅处理数据与交互。
  */
 var app = getApp();
+var PermissionGate = require('../../utils/permission-gate');
 
 /** 角色中文标签映射（与后端 ROLE_PERMISSIONS key 对应）。
  * 后端 /staff/roles 返回角色清单后，roleOptions 会动态生成；
@@ -25,8 +26,11 @@ Page({
   data: {
     skinClass: '', loading: true, loadError: false,
     staffList: [], roles: [],
+    // 交接班对账快照（调研新增）
+    shiftDate: '', shiftChannels: [], shiftReceived: 0, shiftRefund: 0,
+    shiftNet: 0, shiftOrders: {}, shiftEmpty: true,
     // 停用员工列表（后端 ?include_inactive=true 返回 is_active=false 的员工）
-    inactiveList: [], showInactive: false, loadingInactive: false,
+    inactiveList: [], showInactive: false, loadingInactive: false, inactiveCount: 0,
     // 表单可选角色：动态从后端 /staff/roles 派生，剔除 market_admin
     roleOptions: [], roleOptionsReady: false,
     formVisible: false, formMode: 'create', formStaffId: '',
@@ -34,7 +38,61 @@ Page({
     // 编辑模式下显式标记"清空已有 PIN"（区别于"不修改 PIN"）
     formPinCleared: false,
     formSubmitting: false,
-    expandedId: ''
+    expandedId: '',
+
+    showHandoverModal: false,
+    handoverSummaryText: '',
+  },
+
+  // 修复（MOD-17）：交割单改用 /ops/shift-summary 真实收款数据生成。
+  // 原实现输出写死的「48 笔 / ¥1,248.50 / 现金实点 ¥785.50 / 老王阿芳」虚构
+  // 交割单，同页上方已加载的真实 shift-summary 完全不用——摊主据此对账必错。
+  openHandoverModal: function () {
+    try { var haptic = require('../../utils/haptic'); haptic.selection(); } catch (e) {}
+    var d = this.data;
+    if (!d.shiftChannels || !d.shiftChannels.length) {
+      wx.showToast({ title: '今日暂无收款记录，无法生成交割单', icon: 'none' });
+      return;
+    }
+    var timeStr = new Date().toLocaleString('zh-CN', { hour12: false });
+    var merchant = (app.globalData && app.globalData.merchantName) || '千摊智脑生鲜摊';
+
+    var text = '📋【' + merchant + ' · 交接班对账交割单】\n' +
+      '交接时间：' + timeStr + '\n' +
+      '业务日期：' + d.shiftDate + '\n' +
+      '--------------------------------\n';
+    d.shiftChannels.forEach(function (c) {
+      text += '• ' + c.label + '：¥' + (Math.round(c.amount * 100) / 100) + '（' + c.count + ' 笔）' +
+        (c.refunded > 0 ? '，退款 ¥' + c.refunded : '') + '\n';
+    });
+    text += '--------------------------------\n' +
+      '• 收款合计：¥' + d.shiftReceived + '\n' +
+      (d.shiftRefund > 0 ? '• 退款合计：¥' + d.shiftRefund + '\n' : '') +
+      '• 实收净额：¥' + d.shiftNet + '\n' +
+      '• 挂单 ' + (d.shiftOrders.held || 0) + ' 笔 · 赊账 ' + (d.shiftOrders.credit || 0) + ' 笔 · 退款单 ' + (d.shiftOrders.refunded || 0) + ' 笔\n' +
+      '--------------------------------\n' +
+      '现金实点请当面清点核对后填写，系统数字为收款流水口径。';
+
+    this.setData({
+      showHandoverModal: true,
+      handoverSummaryText: text
+    });
+  },
+
+  closeHandoverModal: function () {
+    this.setData({ showHandoverModal: false });
+  },
+
+  confirmHandover: function () {
+    var self = this;
+    try { var haptic = require('../../utils/haptic'); haptic.success(); } catch (e) {}
+    wx.setClipboardData({
+      data: this.data.handoverSummaryText,
+      success: function () {
+        wx.showToast({ title: '交接单已复制发团队', icon: 'success' });
+        self.setData({ showHandoverModal: false });
+      }
+    });
   },
 
   onLoad: function () {
@@ -42,17 +100,64 @@ Page({
   },
 
   onShow: function () {
+    if (!PermissionGate.guard('manage_staff')) return;
     this.applySkinClass(app.resolveSkin());
     this.loadAll();
-    // 若上次展开过"已停用"列表，刷新一下保持同步
-    if (this.data.showInactive) this.loadInactive();
+    this.loadShiftSummary();
+    // 已停用列表拉一次用于概览卡计数（列表本身仍按需展开）
+    this.loadInactive();
+  },
+
+  /** 交接班对账快照（调研新增：帮工收摊/换班时核对现金箱与扫码台账） */
+  loadShiftSummary: function () {
+    var self = this;
+    app.request({ url: '/ops/shift-summary' })
+      .then(function (d) {
+        var chans = (d && d.channels) || [];
+        var total = (d && d.received_total) || 0;
+        self.setData({
+          shiftDate: (d && d.date) || '',
+          shiftChannels: chans,
+          shiftReceived: total,
+          shiftRefund: (d && d.refund_total) || 0,
+          shiftNet: (d && d.net_total) || 0,
+          shiftOrders: (d && d.orders) || {},
+          shiftEmpty: chans.length === 0,
+        });
+      })
+      .catch(function () { self.setData({ shiftEmpty: true }); });
+  },
+
+  /** 复制交接文本：摊主/帮工留档或微信互发 */
+  copyShiftText: function () {
+    var d = this.data;
+    if (!d.shiftChannels || !d.shiftChannels.length) {
+      wx.showToast({ title: '今日还没有收款', icon: 'none' }); return;
+    }
+    var lines = ['【千摊智脑 · 交接班对账】' + d.shiftDate];
+    d.shiftChannels.forEach(function (c) {
+      lines.push(c.label + '：¥' + (Math.round(c.amount * 100) / 100) + '（' + c.count + ' 笔）'
+        + (c.refunded > 0 ? '，退款 ¥' + c.refunded : ''));
+    });
+    lines.push('收款合计 ¥' + d.shiftReceived + (d.shiftRefund > 0 ? '，退款 ¥' + d.shiftRefund : ''));
+    lines.push('实收净额 ¥' + d.shiftNet);
+    var o = d.shiftOrders || {};
+    lines.push('挂单 ' + (o.held || 0) + ' 笔 · 赊账 ' + (o.credit || 0) + ' 笔 · 退款 ' + (o.refunded || 0) + ' 笔');
+    wx.setClipboardData({
+      data: lines.join('\n'),
+      success: function () { wx.showToast({ title: '已复制，可粘贴发给帮工', icon: 'none' }); },
+    });
   },
 
   /** 加载员工列表 + 角色定义 */
+  onPullDownRefresh: function () {
+    this.loadAll().then(function () { wx.stopPullDownRefresh(); }, function () { wx.stopPullDownRefresh(); });
+  },
+
   loadAll: function () {
     var self = this;
     this.setData({ loading: true, loadError: false });
-    Promise.all([
+    return Promise.all([
       app.request({ url: '/staff' }).catch(function () { return null; }),
       app.request({ url: '/staff/roles' }).catch(function () { return null; })
     ]).then(function (results) {
@@ -85,15 +190,17 @@ Page({
     });
   },
 
-  /** 加载已停用员工（懒加载，切换显示时触发） */
+  /** 加载已停用员工（懒加载，切换显示时触发；概览卡的已停用计数同步刷新） */
   loadInactive: function () {
     var self = this;
     this.setData({ loadingInactive: true });
     app.request({ url: '/staff?include_inactive=true' })
       .then(function (data) {
         var all = Array.isArray(data) ? data : [];
+        var inactive = all.filter(function (s) { return s.is_active === false; });
         self.setData({
-          inactiveList: all.filter(function (s) { return s.is_active === false; }),
+          inactiveList: inactive,
+          inactiveCount: inactive.length,
           loadingInactive: false
         });
       })
@@ -186,9 +293,20 @@ Page({
   /** 提交表单 */
   submitForm: function () {
     var self = this;
+    if (this.data.formSubmitting) return;
     var form = this.data.form;
     if (!form.name || !form.name.trim()) {
       wx.showToast({ title: '请输入员工姓名', icon: 'none' });
+      return;
+    }
+    // 与后端 _PIN_PATTERN 同口径前置校验，避免 422 往返
+    if (form.pin_code && !/^\d{4,6}$/.test(String(form.pin_code).trim())) {
+      wx.showToast({ title: 'PIN 需为 4-6 位数字', icon: 'none' });
+      return;
+    }
+    // 修复（MOD-49）：后端 QA-21 已将创建员工 PIN 改为必填（缺失→422），前端同步拦截
+    if (this.data.formMode === 'create' && !(form.pin_code && String(form.pin_code).trim())) {
+      wx.showToast({ title: '请设置员工 PIN（4-6 位数字）', icon: 'none' });
       return;
     }
     this.setData({ formSubmitting: true });

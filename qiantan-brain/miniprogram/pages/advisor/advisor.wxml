@@ -1,6 +1,11 @@
-<!-- 今日参谋 v4.0 · 市井账本风（去 AI 化：删大号 mascot、AI 字样、emoji、沙盘话术） -->
+<!-- 今日参谋 · v5 重设计（2026-10-24）
+     范式对齐（微软自适应卡片/Agent 交互设计调研）：结构化卡片响应、行动流分层、对话与卡片不割裂。
+     三层信息架构：①今天怎么样（环境+研判） ②现在做什么（行动流：要紧事+待办合并） ③明天怎么备（建议+试算）。
+     QA 区去技术腔（「大模型因果链引擎」→「经营军师」），效益测算升为高亮数字卡。 -->
 <wxs src="/utils/format.wxs" module="fmt" />
-<view class="page-shell advisor-page skin-{{skin}}">
+<view class="page-shell advisor-page skin-{{skin}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+
+  <!-- ① 今天怎么样：环境条直接进 hero 主位（摊主第一眼=今天生意大势） -->
   <view class="page-hero advisor-hero">
     <view class="advisor-hero-top">
       <view>
@@ -8,7 +13,7 @@
         <text class="hero-title">今天怎么卖，更稳妥？</text>
       </view>
     </view>
-    <text class="hero-desc">今天天气、库存、客流综合来看。</text>
+    <text class="hero-desc">天气、库存、客流，放在一起看。</text>
     <view class="env-strip" wx:if="{{envSummary}}">
       <view><text class="env-num">{{envSummary.temp_high}}°</text><text class="env-label">最高温</text></view>
       <view><text class="env-num">{{envSummary.rainfall_prob}}%</text><text class="env-label">降雨概率</text></view>
@@ -19,17 +24,23 @@
     </view>
   </view>
 
-  <!-- 今日要紧事 — 数据驱动, 点击跳转 -->
-  <view class="section-head"><text class="section-title">今日要紧事</text><text class="section-caption">别漏掉</text></view>
-  <view class="push-stack">
-    <block wx:if="{{pushLoading}}">
-      <view class="push-card skeleton"><view class="sk-line w80"></view><view class="sk-line w50"></view></view>
-    </block>
-    <view wx:elif="{{activePush.length === 0}}" class="empty-state mini">
-      <text>当前没有需要提醒的事项</text>
-    </view>
-    <block wx:else>
-      <view wx:for="{{activePush}}" wx:key="id" class="push-card {{item.tone}}" data-route="{{item.route}}" bindtap="handlePushTap">
+  <!-- ② 现在做什么：行动流（要紧事+待办合并为单一时间线，按轻重排） -->
+  <view class="section-head">
+    <text class="section-title">现在做什么</text>
+    <text class="section-caption">{{activePush.length + aiActions.length + aiActionsHiddenCount}} 件事</text>
+  </view>
+
+  <view class="push-stack" wx:if="{{pushLoading}}">
+    <view class="push-card skeleton"><view class="sk-line w80"></view><view class="sk-line w50"></view></view>
+  </view>
+  <view wx:elif="{{activePush.length === 0 && aiActions.length === 0}}" class="empty-state mini">
+    <text>当前没有要紧事，按节奏卖就行</text>
+  </view>
+  <block wx:else>
+    <!-- 行动时间线：要紧事（即刻）置顶，待办（顺手）次之，左侧竖线贯通 -->
+    <view class="v5-actionflow">
+      <view class="v5-action-group-label" wx:if="{{activePush.length > 0}}"><text>要紧的</text></view>
+      <view wx:for="{{activePush}}" wx:key="id" class="push-card v5-action {{item.tone}}" data-route="{{item.route}}" bindtap="handlePushTap">
         <view class="push-dot"></view>
         <view class="push-body">
           <text class="push-title">{{item.title}}</text>
@@ -37,42 +48,89 @@
         </view>
         <text class="push-cta">{{item.cta}} ›</text>
       </view>
-    </block>
-  </view>
 
-  <!-- 待办 — 可立即处理 -->
-  <view class="section-head" wx:if="{{aiActions.length > 0}}">
-    <text class="section-title">待办</text>
-    <text class="section-caption">{{aiActions.length}} 项可立即处理</text>
-  </view>
-  <view class="ai-action-stack" wx:if="{{aiActions.length > 0}}">
-    <view wx:for="{{aiActions}}" wx:key="id" class="ai-action-card {{item.tone}}">
-      <view class="ai-action-top">
-        <view class="ai-action-badge">{{item.typeLabel}}</view>
-        <text class="ai-action-title">{{item.title}}</text>
+      <view class="v5-action-group-label ok" wx:if="{{aiActions.length > 0}}"><text>顺手的</text></view>
+      <view wx:for="{{aiActions}}" wx:key="id" class="ai-action-card v5-action {{item.tone}}">
+        <view class="ai-action-top">
+          <view class="ai-action-badge">{{item.typeLabel}}</view>
+          <text class="ai-action-title">{{item.title}}</text>
+        </view>
+        <text class="ai-action-desc">{{item.desc}}</text>
+        <view class="ai-action-btns">
+          <button class="btn-primary ai-btn-execute" data-id="{{item.id}}" bindtap="executeAiAction">执行</button>
+          <text class="ai-btn-reject" data-id="{{item.id}}" bindtap="rejectAiAction">忽略</text>
+        </view>
       </view>
-      <text class="ai-action-desc">{{item.desc}}</text>
-      <view class="ai-action-btns">
-        <button class="btn-primary ai-btn-execute" data-id="{{item.id}}" bindtap="executeAiAction">执行</button>
-        <text class="ai-btn-reject" data-id="{{item.id}}" bindtap="rejectAiAction">忽略</text>
+    </view>
+  </block>
+
+  <!-- 经营军师问答：结构化卡片（研判/策略/效益三层，效益高亮） -->
+  <view class="section-head">
+    <text class="section-title">经营军师</text>
+    <text class="section-caption">用你的话问，马上答</text>
+  </view>
+  <view class="qa-card">
+    <!-- 自由问数（2026-10-24 机会 A）：真 LLM+摊位数据；未配 key 时后端降级话术 -->
+    <view class="qa-ask-row">
+      <input class="qa-ask-input" value="{{freeQuestion}}" placeholder="例如：明天降温，白菜该多进吗？"
+             bindinput="onFreeQuestion" maxlength="200" confirm-type="send" bindconfirm="askFree" />
+      <button class="qa-ask-btn" bindtap="askFree" loading="{{askSubmitting}}" disabled="{{askSubmitting}}">问军师</button>
+    </view>
+    <view class="qa-chips-label"><text>快捷示例</text></view>
+    <view class="qa-chips-row">
+      <view wx:for="{{qaPresets}}" wx:key="tag" class="qa-chip {{selectedQaIndex === index ? 'active' : ''}}" data-index="{{index}}" bindtap="askPresetQa">
+        <text class="qa-chip-title">{{item.tag}}</text>
+        <text class="qa-chip-q">{{item.q}}</text>
+      </view>
+    </view>
+
+    <view class="qa-dialog-box" wx:if="{{currentQa}}">
+      <view class="qa-msg user">
+        <view class="qa-bubble user"><text>{{currentQa.q}}</text></view>
+      </view>
+      <view class="qa-msg ai">
+        <view class="qa-ai-header">
+          <icon name="spark" size="sm" color="var(--green-700)" />
+          <text class="qa-ai-name">经营军师</text>
+          <text class="qa-ai-badge {{currentQa.fallback ? 'fallback' : ''}}">{{currentQa.fallback ? '离线经验' : '已推演'}}</text>
+        </view>
+        <view class="qa-bubble ai">
+          <view class="qa-block">
+            <text class="qa-block-title">【经营研判】</text>
+            <text class="qa-block-text">{{currentQa.analysis}}</text>
+          </view>
+          <view class="qa-block">
+            <text class="qa-block-title">【实操策略】</text>
+            <text class="qa-block-text">{{currentQa.strategy}}</text>
+          </view>
+          <!-- 效益测算：升为高亮数字卡（自适应卡片的「结果强调」模式） -->
+          <view class="qa-benefit-card">
+            <text class="qa-benefit-label">效益测算</text>
+            <text class="qa-benefit-num">{{currentQa.benefit}}</text>
+          </view>
+          <view class="qa-actions-row" wx:if="{{currentQa.actionBtn}}">
+            <button class="qa-action-btn" bindtap="executeQaAction" data-action="{{currentQa.action}}">{{currentQa.actionBtn}}</button>
+          </view>
+        </view>
       </view>
     </view>
   </view>
 
-  <view class="section-head"><text class="section-caption">{{recommendations.length}} 条建议</text></view>
-
-  <!-- 小智开口说（保留，但视觉降权） -->
+  <!-- 小智开口说（视觉降权保留） -->
   <view class="mascot-says" wx:if="{{saysText}}">
     <mascot size="sm" mood="think" />
     <text class="says-text">{{saysText}}</text>
   </view>
 
+  <!-- ③ 明天怎么备：进货建议 -->
+  <view class="section-head">
+    <text class="section-title">明天怎么备</text>
+    <text class="section-caption">{{recommendations.length}} 条建议{{recsHiddenCount > 0 ? " · 先看前 12 条" : ""}}</text>
+  </view>
   <view wx:if="{{recommendations.length === 0 && !pushLoading}}" class="empty-state surface"><mascot size="sm" mood="idle"/><text>暂无建议。记几笔经营流水后就能帮你分析。</text></view>
 
-  <!-- R4 落地锚点：id 供 wx.pageScrollTo(selector) 定位；
-       高亮样式用内联（advisor.wxss 不在本次改动清单），命中 2 秒后由 JS 复位 -->
-  <view wx:for="{{recommendations}}" wx:key="product_id" id="advice-{{index}}" class="advice-card" style="{{anchorIndex === index ? 'background:var(--green-50);border-radius:12rpx;box-shadow:inset 0 0 0 4rpx var(--green-500);' : ''}}">
-    <view class="advice-index">0{{index + 1}}</view>
+  <view wx:for="{{recsVisible}}" wx:key="product_id" id="advice-{{index}}" class="advice-card" style="{{anchorIndex === index ? 'background:var(--green-50);border-radius:12rpx;box-shadow:inset 0 0 0 4rpx var(--green-500);' : ''}}">
+    <view class="advice-index">{{index + 1 < 10 ? "0" + (index + 1) : index + 1}}</view>
     <view class="advice-body">
       <view class="advice-head"><text class="advice-product">{{item.product_name}}</text><text class="confidence {{item.confidence > 0.7 ? 'high' : ''}}">{{fmt.percent(item.confidence)}}% 把握</text></view>
       <text class="advice-suggestion">{{item.suggestion}}</text>
@@ -81,8 +139,6 @@
         <view wx:for="{{item.basis}}" wx:key="factor" wx:for-item="b" class="basis-line"><text class="basis-factor">{{b.factor}}</text><text class="basis-value {{b.impact === '+' ? 'green' : b.impact === '-' ? 'red' : ''}}">{{b.value}}</text></view>
       </view>
       <view class="risk-note" wx:if="{{item.risk_warning}}"><text class="risk-symbol">!</text><text>{{item.risk_warning}}</text></view>
-      <!-- 反馈按钮：去 emoji，纯文字（v4.0）。
-           onboarding 引导卡（is_onboarding）无 recommendation_id，点了无效 → 不渲染 -->
       <view class="advice-feedback" wx:if="{{!item.is_onboarding}}">
         <text class="fb-label">这条建议有用吗？</text>
         <text class="fb-btn {{feedbackMap[item.recommendation_id] === 'helpful' ? 'active' : ''}}" data-id="{{item.recommendation_id || recommendationIds[index]}}" data-type="helpful" bindtap="onFeedback">有用</text>
@@ -91,8 +147,13 @@
     </view>
   </view>
 
-  <view class="purchase-cta" wx:if="{{recommendations.length > 0}}">
+  <!-- 修复（MOD-73）：冷启动返回的引导卡（is_onboarding）没有 recommendation_id，
+       原按钮点击必弹「暂无可用的建议」——引导期隐藏 CTA 并改为真实可走的引导 -->
+  <view class="purchase-cta" wx:if="{{recommendations.length > 0 && recommendationIds.length > 0}}">
     <button class="btn-primary purchase-btn" bindtap="addToPurchase">把这些建议加入采购清单</button>
+  </view>
+  <view class="purchase-cta" wx:elif="{{recommendations.length > 0 && recommendationIds.length === 0}}">
+    <text class="purchase-btn-hint">引导期暂无可采纳建议——先去记几笔进货/销售，建议质量会越来越高</text>
   </view>
 
   <!-- 最近做过的事 -->
@@ -112,7 +173,7 @@
     </view>
   </view>
 
-  <!-- 试算入口（去"沙盘"话术） -->
+  <!-- 试算入口（收尾：进货前先算一遍） -->
   <view class="sandbox-banner" bindtap="goSandbox">
     <icon name="spark" size="40" color="var(--corn)" />
     <view class="sandbox-copy"><text class="sandbox-title">进货前，先算一遍</text><text class="sandbox-desc">算算进货量、成本与售价对利润的影响</text></view>

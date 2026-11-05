@@ -1,5 +1,5 @@
 <!-- 摊位设置 — 基础信息 / 建议偏好 / 皮肤主题（从「我的」页面拆出） -->
-<view class="page-shell stall-settings-page {{skinClass}}">
+<view class="page-shell stall-settings-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <!-- ① 基础信息 -->
   <view class="section-head"><text class="section-title">基础信息</text></view>
   <view class="setting-group">
@@ -8,6 +8,31 @@
     <view class="setting-row"><text class="setting-label">常用方言</text><picker range="{{dialects}}" value="{{dialectIndex}}" bindchange="onDialectChange"><text class="setting-val">{{dialects[dialectIndex]}} ›</text></picker></view>
     <view class="setting-row"><text class="setting-label">营业时段</text><picker range="{{hoursOptions}}" value="{{hoursIndex}}" bindchange="onBusinessHoursChange"><text class="setting-val">{{hoursOptions[hoursIndex]}} ›</text></picker></view>
     <view class="setting-row"><text class="setting-label">经营提醒</text><switch checked="{{notificationEnabled}}" bindchange="onNotificationToggle" color="#1b7a44" /></view>
+  </view>
+
+  <!-- ①½ 经营目标 -->
+  <view class="section-head"><text class="section-title">经营目标</text><text class="section-caption">首页展示今日营收进度</text></view>
+  <view class="setting-group">
+    <view class="setting-row">
+      <text class="setting-label">每日营收目标</text>
+      <input class="setting-input" type="digit" value="{{dailyTarget}}" bindinput="onDailyTargetInput" placeholder="0 或留空 = 不设目标" placeholder-class="setting-placeholder" />
+    </view>
+  </view>
+
+  <!-- ①¾ 顾客扫码点单码 -->
+  <view class="section-head"><text class="section-title">顾客扫码点单</text><text class="section-caption">顾客免登录选单，摊主确认收款</text></view>
+  <view class="setting-group stall-code-group">
+    <view class="stall-code-row">
+      <view class="stall-code-info">
+        <text class="stall-code-label">本摊点单码</text>
+        <text class="stall-code-val">{{stallCode || '尚未生成'}}</text>
+        <text class="stall-code-tip">点「查看二维码」打印张贴；轮换后旧二维码立即失效</text>
+      </view>
+      <view class="stall-code-actions">
+        <view class="stall-code-btn primary" bindtap="showStallQR">查看二维码</view>
+        <view class="stall-code-btn" bindtap="rotateStallCode">轮换</view>
+      </view>
+    </view>
   </view>
 
   <!-- ② 建议偏好 -->
@@ -26,9 +51,28 @@
     <radio-group class="skin-group" bindchange="onSkinChange">
       <label class="risk-opt"><radio value="auto" checked="{{skinManual === 'auto' || !skinManual}}" color="#1b7a44"/> 跟随时段（自动）</label>
       <label class="risk-opt"><radio value="morning" checked="{{skinManual === 'morning'}}" color="#1b7a44"/> 早市（明亮）</label>
+      <label class="risk-opt"><radio value="noon" checked="{{skinManual === 'noon'}}" color="#1b7a44"/> 午市（推荐）</label>
       <label class="risk-opt"><radio value="evening" checked="{{skinManual === 'evening'}}" color="#1b7a44"/> 夜市（暗色）</label>
     </radio-group>
   </view>
 
   <button class="btn-primary save-btn" bindtap="saveProfile">保存我的经营偏好</button>
+
+  <!-- 点单码弹窗 -->
+  <view class="qr-mask" wx:if="{{showStallQRModal}}" catchtap="closeStallQR">
+    <view class="qr-sheet" catchtap="stopMaskTap">
+      <text class="qr-title">顾客点单二维码</text>
+      <text class="qr-code-text">码值：{{stallCode}}</text>
+      <view class="qr-image-wrap">
+        <text class="qr-loading" wx:if="{{stallQrLoading}}">生成中…</text>
+        <image wx:else class="qr-image" src="{{stallQrImageUrl}}" mode="aspectFit" />
+      </view>
+      <text class="qr-error" wx:if="{{stallQrError}}">{{stallQrError}}</text>
+      <text class="qr-tip">顾客扫码 → 选单提交 → 你在收银台「自助单」一键接单收款。打印张贴后即生效。</text>
+      <view class="qr-actions">
+        <button class="qr-btn ghost" bindtap="saveStallQR">保存到相册</button>
+        <button class="qr-btn primary" bindtap="closeStallQR">完成</button>
+      </view>
+    </view>
+  </view>
 </view>

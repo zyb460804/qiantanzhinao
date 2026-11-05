@@ -1,0 +1,102 @@
+<!-- 今日特价牌 — 一分钟做好今天的叫卖牌 -->
+<view class="page-shell promo-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+
+  <!-- ══ 展示模式：全屏大字牌 ══ -->
+  <block wx:if="{{mode === 'show'}}">
+    <view class="board">
+      <view class="board-head">
+        <text class="board-title">今 日 特 价</text>
+        <text class="board-sub">{{showCount}} 个品种 · 先到先挑</text>
+      </view>
+      <view class="board-list">
+        <view class="board-item" wx:for="{{items}}" wx:key="name">
+          <view class="board-name-wrap">
+            <text class="board-name">{{item.name}}</text>
+            <text class="board-unit" wx:if="{{item.unit}}">/{{item.unit}}</text>
+            <text class="board-orig" wx:if="{{item.origNum > 0}}">原价 ¥{{item.orig}}</text>
+          </view>
+          <view class="board-price-wrap">
+            <text class="board-cny">¥</text>
+            <text class="board-price">{{item.promo}}</text>
+            <text class="board-save" wx:if="{{item.saveText}}">省{{item.saveText}}元</text>
+          </view>
+        </view>
+      </view>
+      <view class="board-exit" bindtap="exitShow">
+        <text>← 返回编辑</text>
+      </view>
+    </view>
+  </block>
+
+  <!-- ══ 编辑模式 ══ -->
+  <block wx:else>
+    <view class="page-hero promo-hero rise">
+      <view class="hero-kick">特价牌</view>
+      <text class="hero-title">今日特价牌</text>
+      <text class="hero-desc">一分钟做好叫卖牌 · 大字亮出来，顾客隔着摊位也看得清</text>
+    </view>
+
+    <!-- 录入卡 -->
+    <view class="card promo-form">
+      <view class="promo-form-title">加一条特价</view>
+
+      <view class="field-row">
+        <view class="field-main">
+          <view class="field-label">品名</view>
+          <input class="field-input" value="{{form.name}}" data-field="name" bindinput="onField" placeholder="如：本地番茄" placeholder-class="ph" />
+        </view>
+        <picker class="field-picker" wx:if="{{pickerNames.length}}" mode="selector" range="{{pickerNames}}" bindchange="onPickSku">
+          <view class="field-pick-btn">从目录带</view>
+        </picker>
+      </view>
+
+      <view class="field-cols">
+        <view class="field-col">
+          <view class="field-label">原价（可不填）</view>
+          <input class="field-input num" type="digit" value="{{form.orig}}" data-field="orig" bindinput="onField" placeholder="3.5" placeholder-class="ph" />
+        </view>
+        <view class="field-col">
+          <view class="field-label">今日特价</view>
+          <input class="field-input num field-input--hot" type="digit" value="{{form.promo}}" data-field="promo" bindinput="onField" placeholder="2.5" placeholder-class="ph" />
+        </view>
+        <view class="field-col field-col--unit">
+          <view class="field-label">单位</view>
+          <picker mode="selector" range="{{units}}" value="{{unitIndex}}" bindchange="onUnitChange">
+            <view class="field-unit">{{units[unitIndex]}}</view>
+          </picker>
+        </view>
+      </view>
+
+      <button class="btn promo-add" bindtap="addItem">放上牌子</button>
+    </view>
+
+    <!-- 条目列表 -->
+    <view class="card promo-list-card" wx:if="{{items.length}}">
+      <view class="row-between promo-list-head">
+        <text class="promo-form-title">已上牌 {{items.length}} 条</text>
+        <text class="promo-clear" bindtap="clearAll">清空</text>
+      </view>
+      <view class="promo-row" wx:for="{{items}}" wx:key="name">
+        <view class="promo-row-main">
+          <text class="promo-row-name">{{item.name}}</text>
+          <text class="promo-row-unit" wx:if="{{item.unit}}">/{{item.unit}}</text>
+        </view>
+        <view class="promo-row-prices">
+          <text class="promo-row-orig" wx:if="{{item.origNum > 0}}">¥{{item.orig}}</text>
+          <text class="promo-row-promo">¥{{item.promo}}</text>
+        </view>
+        <view class="promo-row-del" data-index="{{index}}" catchtap="removeItem">
+          <text>删</text>
+        </view>
+      </view>
+      <button class="btn promo-show-btn" bindtap="enterShow">亮出大字牌</button>
+    </view>
+
+    <!-- 空态 -->
+    <view class="card promo-empty" wx:else>
+      <text class="promo-empty-glyph">🪧</text>
+      <text class="promo-empty-title">牌子还空着</text>
+      <text class="promo-empty-desc">上方加一条特价，点「亮出大字牌」就能竖给顾客看</text>
+    </view>
+  </block>
+</view>

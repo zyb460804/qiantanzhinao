@@ -1,5 +1,5 @@
-<!-- 经营日历 · 时令 + 星期策略 (v2.3) -->
-<view class="page-shell calendar-page skin-{{skin}}">
+<!-- 经营日历 · 顺时而谋 · 二十四节气七十二候生鲜物候罗盘 (v3.0) -->
+<view class="page-shell calendar-page skin-{{skin}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <!-- 加载态 -->
   <view class="skeleton-wrap" wx:if="{{loading}}">
     <view class="sk-hero"><view class="sk-line w60"></view><view class="sk-line w40"></view></view>
@@ -15,54 +15,169 @@
   </view>
 
   <block wx:else>
-  <view class="page-hero cal-hero">
-    <view class="cal-hero-head">
-      <view class="cal-hero-copy">
-        <text class="eyebrow">时令经营</text>
-        <text class="hero-title">今天卖什么，看节气</text>
-        <text class="hero-desc">把节气、星期和天气，变成能直接执行的备货策略。</text>
+    <!-- 国风墨金物候罗盘 Hero -->
+    <view class="page-hero cal-hero">
+      <view class="cal-hero-head">
+        <view class="cal-hero-copy">
+          <view class="cal-eyebrow-pill">
+            <text class="cal-eyebrow-dot">●</text>
+            <text class="eyebrow">七十二候物候罗盘</text>
+          </view>
+          <text class="hero-title">{{solarTerm}} · 顺时而食</text>
+          <text class="hero-desc">{{proverb || '不时不食，顺应农时备好货'}}</text>
+        </view>
+        <view class="term-orb">
+          <text class="term-orb-name">{{solarTerm}}</text>
+          <text class="term-orb-range">{{termRange}}</text>
+          <text class="term-orb-day">{{weekdayText}}</text>
+        </view>
       </view>
-      <view class="term-orb"><text class="term-orb-name">{{solarTerm}}</text><text class="term-orb-day">{{weekdayText}}</text></view>
-    </view>
-    <view class="calendar-signals">
-      <text>{{termAdvice.length}} 条经营建议</text><text>·</text><text>{{plans.length}} 天天气策略</text>
-    </view>
-    <button class="season-purchase-btn" bindtap="addToPurchase">加入当令商品到采购清单 <text>›</text></button>
-  </view>
 
-  <!-- 星期条 -->
-  <view class="week-strip">
-    <view wx:for="{{week}}" wx:key="d" class="week-cell {{item.today ? 'today' : ''}}">
-      <text class="week-d">{{item.d}}</text>
-      <text class="week-tag" wx:if="{{item.tag}}">{{item.tag}}</text>
-      <view class="week-dot" wx:if="{{item.hot}}"></view>
-    </view>
-  </view>
-
-  <!-- 时令卡 -->
-  <view class="section-head"><text class="section-title">本节气经营要点</text><text class="section-caption">{{solarTerm}}·{{termRange}}</text></view>
-  <view class="term-card">
-    <view class="term-head">
-      <view class="term-badge"><icon name="leaf" size="md" color="var(--green-800)" /></view>
-      <view class="term-meta"><text class="term-name">{{solarTerm}}</text><text class="term-range">{{termRange}} · 当令：{{inSeason}}</text></view>
-    </view>
-    <view class="term-row" wx:for="{{termAdvice}}" wx:key="label">
-      <view class="term-ic {{item.tone}}"><icon name="{{item.icon}}" size="sm" color="{{item.tone==='warn' ? 'var(--corn)' : item.tone==='hot' ? 'var(--red)' : 'var(--green-800)'}}" /></view>
-      <view class="term-body"><text class="term-label">{{item.label}}</text><text class="term-text">{{item.text}}</text></view>
-    </view>
-  </view>
-
-  <!-- 未来几天策略 -->
-  <view class="section-head"><text class="section-title">未来几天怎么备</text><text class="section-caption">按天气提醒</text></view>
-  <view class="plan-list">
-    <view wx:for="{{plans}}" wx:key="day" class="plan-card">
-      <view class="plan-date"><text class="plan-d">{{item.day}}</text><text class="plan-w">{{item.week}}</text></view>
-      <view class="plan-body">
-        <text class="plan-weather">{{item.weather}} · {{item.temp}}</text>
-        <text class="plan-tip">{{item.tip}}</text>
+      <!-- 物候指示条 -->
+      <view class="phenology-bar" wx:if="{{phenology}}">
+        <text class="phenology-tag">物候三候</text>
+        <text class="phenology-text">{{phenology}}</text>
       </view>
-      <icon name="{{item.hot ? 'spark' : 'leaf'}}" size="sm" color="{{item.hot ? 'var(--red)' : 'var(--green-700)'}}" />
+
+      <!-- 双核心行动入口 -->
+      <view class="hero-action-row">
+        <button class="season-purchase-btn" bindtap="addToPurchase">
+          <text class="btn-icon">🛒</text>
+          <text>一键灌入当令采购单</text>
+          <text class="btn-arrow">›</text>
+        </button>
+        <button class="season-marketing-btn" bindtap="openMarketingModal">
+          <text class="btn-icon">📜</text>
+          <text>顺时而食社群营销文案</text>
+        </button>
+      </view>
     </view>
-  </view>
+
+    <!-- 星期条 -->
+    <view class="week-strip">
+      <view wx:for="{{week}}" wx:key="d" class="week-cell {{item.today ? 'today' : ''}}">
+        <text class="week-d">{{item.d}}</text>
+        <text class="week-tag" wx:if="{{item.tag}}">{{item.tag}}</text>
+        <view class="week-dot" wx:if="{{item.hot}}"></view>
+      </view>
+    </view>
+
+    <!-- 当令生鲜三层选品矩阵 (Top Season Matrix) -->
+    <view class="section-head">
+      <view class="section-copy">
+        <text class="section-title">节令选品罗盘</text>
+        <text class="section-caption">{{solarTerm}}当令三梯队备货指导</text>
+      </view>
+      <!-- 分段切换器 -->
+      <view class="matrix-tabs">
+        <view class="m-tab {{activeMatrixTab === 'hot' ? 'active' : ''}}" data-tab="hot" bindtap="switchMatrixTab">当令爆款</view>
+        <view class="m-tab {{activeMatrixTab === 'fresh' ? 'active' : ''}}" data-tab="fresh" bindtap="switchMatrixTab">时令尝鲜</view>
+        <view class="m-tab {{activeMatrixTab === 'clearance' ? 'active' : ''}}" data-tab="clearance" bindtap="switchMatrixTab">换季出清</view>
+      </view>
+    </view>
+
+    <!-- 矩阵内容区 -->
+    <view class="matrix-card-wrap">
+      <!-- 爆款列表 -->
+      <block wx:if="{{activeMatrixTab === 'hot'}}">
+        <view wx:for="{{hotSeasonList}}" wx:key="name" class="matrix-item card--spotlight" style="--spot: rgba(27,122,68,0.12);">
+          <view class="m-item-head">
+            <text class="m-item-name">{{item.name}}</text>
+            <text class="m-item-badge badge-green">{{item.tag}}</text>
+            <text class="m-item-score">指数 {{item.score}}</text>
+          </view>
+          <text class="m-item-desc">{{item.desc}}</text>
+          <view class="m-item-meta">
+            <view class="m-pill"><text class="m-pill-lbl">备货建议</text><text class="m-pill-val text-green">{{item.advice}}</text></view>
+            <view class="m-pill"><text class="m-pill-lbl">批发走势</text><text class="m-pill-val">{{item.priceTrend}}</text></view>
+          </view>
+        </view>
+      </block>
+
+      <!-- 尝鲜列表 -->
+      <block wx:if="{{activeMatrixTab === 'fresh'}}">
+        <view wx:for="{{freshSeasonList}}" wx:key="name" class="matrix-item card--spotlight" style="--spot: rgba(217,154,38,0.12);">
+          <view class="m-item-head">
+            <text class="m-item-name">{{item.name}}</text>
+            <text class="m-item-badge badge-amber">{{item.tag}}</text>
+            <text class="m-item-score">指数 {{item.score}}</text>
+          </view>
+          <text class="m-item-desc">{{item.desc}}</text>
+          <view class="m-item-meta">
+            <view class="m-pill"><text class="m-pill-lbl">期望毛利</text><text class="m-pill-val text-amber">{{item.advice}}</text></view>
+            <view class="m-pill"><text class="m-pill-lbl">行情走向</text><text class="m-pill-val">{{item.priceTrend}}</text></view>
+          </view>
+        </view>
+      </block>
+
+      <!-- 换季出清列表 -->
+      <block wx:if="{{activeMatrixTab === 'clearance'}}">
+        <view wx:for="{{clearanceList}}" wx:key="name" class="matrix-item card--spotlight" style="--spot: rgba(210,60,45,0.12);">
+          <view class="m-item-head">
+            <text class="m-item-name">{{item.name}}</text>
+            <text class="m-item-badge badge-red">{{item.tag}}</text>
+            <text class="m-item-score">指数 {{item.score}}</text>
+          </view>
+          <text class="m-item-desc">{{item.desc}}</text>
+          <view class="m-item-meta">
+            <view class="m-pill"><text class="m-pill-lbl">控损指令</text><text class="m-pill-val text-red">{{item.advice}}</text></view>
+            <view class="m-pill"><text class="m-pill-lbl">产地状态</text><text class="m-pill-val">{{item.priceTrend}}</text></view>
+          </view>
+        </view>
+      </block>
+    </view>
+
+    <!-- 时令卡：本节气经营要点 -->
+    <view class="section-head">
+      <view class="section-copy">
+        <text class="section-title">本节气经营锦囊</text>
+        <text class="section-caption">{{solarTerm}} · 当令时鲜：{{inSeason}}</text>
+      </view>
+    </view>
+    <view class="term-card">
+      <view class="term-row" wx:for="{{termAdvice}}" wx:key="label">
+        <view class="term-ic {{item.tone}}"><icon name="{{item.icon}}" size="sm" color="{{item.tone==='warn' ? 'var(--corn)' : item.tone==='hot' ? 'var(--red)' : 'var(--green-800)'}}" /></view>
+        <view class="term-body"><text class="term-label">{{item.label}}</text><text class="term-text">{{item.text}}</text></view>
+      </view>
+    </view>
+
+    <!-- 未来几天策略 -->
+    <view class="section-head">
+      <view class="section-copy">
+        <text class="section-title">未来几天怎么备</text>
+        <text class="section-caption">融合和风气象与星期客流预测</text>
+      </view>
+    </view>
+    <view class="plan-list">
+      <view wx:for="{{plans}}" wx:key="day" class="plan-card">
+        <view class="plan-date"><text class="plan-d">{{item.day}}</text><text class="plan-w">{{item.week}}</text></view>
+        <view class="plan-body">
+          <text class="plan-weather">{{item.weather}} · {{item.temp}}</text>
+          <text class="plan-tip">{{item.tip}}</text>
+        </view>
+        <icon name="{{item.hot ? 'spark' : 'leaf'}}" size="sm" color="{{item.hot ? 'var(--red)' : 'var(--green-700)'}}" />
+      </view>
+    </view>
   </block>
+
+  <!-- ═══ 社群营销文案生成弹窗 ═══ -->
+  <view class="mask" wx:if="{{showMarketingModal}}" catchtap="closeMarketingModal">
+    <view class="marketing-dialog" catchtap="stopMaskTap">
+      <view class="mkt-head">
+        <text class="mkt-icon">🌾</text>
+        <view class="mkt-titles">
+          <text class="mkt-title">顺时而食 · 社区菜市微刊</text>
+          <text class="mkt-sub">带时令诗意与品质承诺，直接发业主微信群</text>
+        </view>
+      </view>
+      <view class="mkt-body">
+        <text class="mkt-preview-text">{{marketingCopyText}}</text>
+      </view>
+      <view class="mkt-actions">
+        <button class="mkt-btn-copy" bindtap="copyMarketingText">一键复制微信社群文案</button>
+        <button class="mkt-btn-close" bindtap="closeMarketingModal">关闭</button>
+      </view>
+    </view>
+  </view>
+
 </view>

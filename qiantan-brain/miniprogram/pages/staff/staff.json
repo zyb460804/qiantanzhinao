@@ -2,5 +2,8 @@
   "usingComponents": {
     "mascot": "/components/mascot/mascot"
   },
-  "navigationBarTitleText": "员工管理"
+  "navigationBarTitleText": "员工管理",
+  "enablePullDownRefresh": true,
+  "backgroundColor": "#F3F5F1",
+  "backgroundTextStyle": "dark"
 }

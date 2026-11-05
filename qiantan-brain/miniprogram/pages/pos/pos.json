@@ -2,5 +2,8 @@
   "navigationBarTitleText": "收款台",
   "usingComponents": {},
   "navigationBarBackgroundColor": "#FFFFFF",
-  "navigationBarTextStyle": "black"
+  "navigationBarTextStyle": "black",
+  "backgroundColor": "#F3F5F1",
+  "backgroundTextStyle": "dark",
+  "enablePullDownRefresh": true
 }

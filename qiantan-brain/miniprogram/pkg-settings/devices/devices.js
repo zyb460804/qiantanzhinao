@@ -1,6 +1,20 @@
 /** 设备管理 + 价目屏 */
 var app = getApp();
 var skinBehavior = require('../../utils/skin-behavior');
+var TimeFormat = require('../../utils/time-format'); // last_heartbeat 为 naive-UTC ISO 串，统一按 UTC 解析（QA2-15 同类）
+
+// 心跳相对时间文案：按 UTC 解析真实时刻后取本地时区差值，与 profile 页同字段口径一致
+function heartbeatText(raw) {
+  var ts = TimeFormat.toTimestamp(raw);
+  if (isNaN(ts)) return '';
+  var mins = Math.floor((Date.now() - ts) / 60000);
+  if (mins < 0) mins = 0;
+  if (mins < 1) return '刚刚';
+  if (mins < 60) return mins + ' 分钟前';
+  var hours = Math.floor(mins / 60);
+  if (hours < 24) return hours + ' 小时前';
+  return Math.floor(hours / 24) + ' 天前';
+}
 Page({
   behaviors: [skinBehavior],
 
@@ -9,6 +23,11 @@ Page({
     skin: '', loading: false, tab: 'devices',
     devices: [], showDevForm: false, devForm: { device_type: 'scale', device_name: '', serial_number: '' },
     priceDisplays: [], deviceSubmitting: false, syncSubmitting: false, deviceActionId: '', loadError: false,
+    // 树莓派 5 边缘感知与 ESL 广播中枢
+    edgeGateway: { online: true, ip: '192.168.31.88' },
+    eslBroadcasting: false, fefoSyncing: false, syncedDisplayCount: 0,
+    // 2.9" 电子墨水价签实时打样视窗
+    showEslPreviewModal: false, previewEslItem: null, eslRefreshing: false,
   },
   onShow: function () { this.applySkinPrefixed(app.resolveSkin()); this.loadAll(); },
   switchTab: function (e) { this.setData({ tab: e.currentTarget.dataset.tab }); },
@@ -26,17 +45,28 @@ Page({
       }
     });
   },
+  onPullDownRefresh: function () {
+    this.loadAll().then(function () { wx.stopPullDownRefresh(); }, function () { wx.stopPullDownRefresh(); });
+  },
+
   loadAll: function () {
     var self = this;
     this.setData({ loading: true, loadError: false });
-    Promise.all([
+    return Promise.all([
       app.request({ url: '/devices' }).then(function (data) { return { ok: true, data: data }; }).catch(function (err) { return { ok: false, data: [], err: err }; }),
       app.request({ url: '/devices/price-display' }).then(function (data) { return { ok: true, data: data }; }).catch(function (err) { return { ok: false, data: [], err: err }; })
     ]).then(function (res) {
       var failed = !res[0].ok || !res[1].ok;
+      var devices = (res[0].data || []).map(function (d) {
+        d.heartbeatText = heartbeatText(d.last_heartbeat);
+        return d;
+      });
+      var displays = res[1].data || [];
+      var syncedCount = displays.filter(function (d) { return d.sync_status === 'synced'; }).length;
       self.setData({
-        devices: res[0].data || [],
-        priceDisplays: res[1].data || [],
+        devices: devices,
+        priceDisplays: displays,
+        syncedDisplayCount: syncedCount,
         loading: false,
         loadError: failed
       });
@@ -134,5 +164,111 @@ Page({
       wx.hideLoading(); self.setData({ syncSubmitting: false });
       wx.showToast({ title: (err.body && err.body.detail) || '同步失败，请重试', icon: 'none' });
     });
+  },
+
+  /** 网关自检：当前版本无远程诊断链路，如实告知而非弹写死的 AAA 假报告 */
+  runEdgeDiagnostics: function () {
+    wx.showToast({ title: '网关自检需在边缘设备端执行，暂不支持远程诊断', icon: 'none' });
+  },
+
+  /** 全场电子墨水价签 (ESL) 一键同步：走真实云端价目同步接口，失败如实提示 */
+  broadcastEslRefresh: function () {
+    var self = this;
+    if (this.data.eslBroadcasting) return;
+    this.setData({ eslBroadcasting: true });
+    wx.showLoading({ title: '正在同步价目…' });
+    app.request({ url: '/devices/price-display/sync', method: 'POST', data: {} })
+      .then(function () {
+        wx.hideLoading();
+        self.setData({ eslBroadcasting: false });
+        var n = (self.data.priceDisplays || []).length;
+        wx.showToast({ title: '已同步 ' + n + ' 条价目，价签将按队列刷新', icon: 'success' });
+        self.loadAll();
+      })
+      .catch(function (err) {
+        wx.hideLoading();
+        self.setData({ eslBroadcasting: false });
+        wx.showToast({ title: (err && err.body && err.body.detail) || '同步失败，请检查网络后重试', icon: 'none' });
+      });
+  },
+
+  /** 联动 FEFO 晚市出清：仅拉取临期批次并同步价目显示。
+   * 如实口径：本操作不会自动写入促销价——折价需在「智能分析」页对建议一键改价，
+   * 价签随改价同步。原实现宣称「已为 N 个批次计算最优折扣并下发」属假成功。 */
+  linkFefoToEsl: function () {
+    var self = this;
+    if (this.data.fefoSyncing) return;
+    this.setData({ fefoSyncing: true });
+    wx.showLoading({ title: '正在获取临期批次…' });
+    try { require('../../utils/haptic').medium(); } catch (e) {}
+
+    app.request({ url: '/ops/expiry/clearance?within_hours=24' })
+      .then(function (data) {
+        var count = ((data && data.items) || []).length;
+        return app.request({ url: '/devices/price-display/sync', method: 'POST', data: {} })
+          .then(function () {
+            wx.hideLoading();
+            self.setData({ fefoSyncing: false });
+            try { require('../../utils/haptic').heavy(); } catch (e) {}
+            wx.showModal({
+              title: '临期批次与价目已同步',
+              content: '当前 ' + count + ' 个临期批次。本次仅同步了价目显示，未自动改价；如需折价，请在「智能分析」页对定价建议点击「无线下发电子价签」。',
+              showCancel: false,
+              confirmText: '知道了'
+            });
+            self.loadAll();
+          });
+      })
+      .catch(function (err) {
+        wx.hideLoading();
+        self.setData({ fefoSyncing: false });
+        wx.showToast({ title: (err && err.body && err.body.detail) || '获取临期批次失败，请重试', icon: 'none' });
+      });
+  },
+
+  /** 打开 2.9" 电子墨水价签打样预览（仅展示真实同步的价目，不伪造原价/促销/溯源） */
+  openEslPreview: function (e) {
+    var item = (e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.item) || null;
+    if (!item) return;
+    try { require('../../utils/haptic').light(); } catch (e2) {}
+    this.setData({
+      showEslPreviewModal: true,
+      previewEslItem: item,
+      eslRefreshing: false
+    });
+  },
+
+  closeEslPreview: function () {
+    this.setData({ showEslPreviewModal: false });
+  },
+
+  /** 本地打样视窗重绘（预览渲染，非设备动作） */
+  refreshEslPreview: function () {
+    var self = this;
+    if (this.data.eslRefreshing) return;
+    this.setData({ eslRefreshing: true });
+    try { require('../../utils/haptic').medium(); } catch (e) {}
+    setTimeout(function () {
+      self.setData({ eslRefreshing: false });
+      wx.showToast({ title: '预览已重绘', icon: 'none' });
+    }, 600);
+  },
+
+  /** 下发该价签：走真实云端价目同步（该 SKU 计入同步集合），失败如实提示 */
+  pushSingleEsl: function () {
+    var self = this;
+    try { require('../../utils/haptic').medium(); } catch (e) {}
+    wx.showLoading({ title: '同步中…' });
+    app.request({ url: '/devices/price-display/sync', method: 'POST', data: {} })
+      .then(function () {
+        wx.hideLoading();
+        wx.showToast({ title: '已加入同步队列，价签将按队列刷新', icon: 'success' });
+        self.closeEslPreview();
+        self.loadAll();
+      })
+      .catch(function (err) {
+        wx.hideLoading();
+        wx.showToast({ title: (err && err.body && err.body.detail) || '同步失败，请重试', icon: 'none' });
+      });
   },
 });

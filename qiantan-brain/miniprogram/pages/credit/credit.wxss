@@ -1,0 +1,110 @@
+/* 赊账客户页样式 — 自 ops.wxss 原样搬迁（2026-10-24 拆分） */
+
+.cat-list {overflow:hidden; background:var(--paper); border-radius:24rpx; box-shadow:var(--shadow); margin-bottom:20rpx;}
+.cat-item {display:flex; align-items:center; padding:20rpx 24rpx; border-bottom:1rpx solid var(--line); gap:12rpx;}
+.cat-item:last-child {border-bottom:none;}
+.cat-name {display:block; color:var(--ink); font-size:27rpx; font-weight:750;}
+.cat-meta {display:block; margin-top:4rpx; color:var(--muted); font-size:22rpx;}
+.cat-balance {font-size:23rpx; font-weight:700; flex:0 0 auto;}
+.cat-balance.warn {color:var(--tomato);}
+/* P2-1/P2-2：字号 20→22（中老年可读）+ min-height 64rpx 触控热区 */
+.act-btn {display:inline-flex; align-items:center; justify-content:center; min-height:64rpx; box-sizing:border-box; padding:6rpx 14rpx; color:var(--green-800); background:var(--green-50); border-radius:var(--r-pill); font-size:22rpx;}
+.act-btn:active {opacity:.7;}
+/* 报损表单 */
+.picker-mask {position:fixed; inset:0; z-index:100; display:flex; align-items:flex-end; justify-content:center; background:rgba(0,0,0,.4);}
+.picker-sheet {width:100%; max-width:640rpx; max-height:1200rpx; overflow-y:auto; padding:36rpx 28rpx 52rpx; background:var(--paper); border-radius:32rpx 32rpx 0 0;}
+.picker-title {display:block; color:var(--ink); font-size:30rpx; font-weight:800; margin-bottom:20rpx;}
+.picker-actions {display:flex; gap:14rpx; margin-top:24rpx;}
+.picker-actions .btn-secondary,.picker-actions .btn-primary {flex:1;}
+.picker-close {margin-top:20rpx; color:var(--muted); background:var(--paper); border:2rpx solid var(--line); border-radius:var(--r-lg); font-size:24rpx;}
+.form-input {width:100%; height:72rpx; margin-bottom:14rpx; padding:0 20rpx; color:var(--ink); font-size:26rpx; background:var(--green-50); border:2rpx solid var(--line); border-radius:16rpx; box-sizing:border-box;}
+.form-input.flex-1 {flex:1; width:auto;}
+/* 对账单 */
+.statement-sheet {max-height:1000rpx;}
+.statement-summary {display:flex; gap:16rpx; margin-bottom:20rpx; padding:20rpx; background:var(--green-50); border-radius:16rpx;}
+.stmt-stat {flex:1; text-align:center;}
+.stmt-num {display:block; color:var(--ink); font-size:30rpx; font-weight:850;}
+.stmt-num.warn {color:var(--tomato);}
+.stmt-label {display:block; margin-top:4rpx; color:var(--muted); font-size:22rpx;}
+.statement-list {max-height:420rpx; overflow-y:auto;}
+.stmt-item {display:flex; justify-content:space-between; align-items:flex-start; padding:16rpx 0; border-bottom:1rpx solid var(--line);}
+.stmt-left {flex:1; min-width:0;}
+.stmt-dir {display:block; color:var(--ink); font-size:24rpx; font-weight:700;}
+.stmt-note {display:block; margin-top:4rpx; color:var(--muted); font-size:22rpx; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;}
+.stmt-amount {color:var(--ink); font-family:var(--font-num); font-size:24rpx; font-weight:800; flex:0 0 auto;}
+.stmt-amount.ok {color:var(--green-700);}
+.empty-state {padding:38rpx; text-align:center; color:var(--muted); font-size:24rpx;}
+.ops-page .cat-list, .clear-card, .export-card {border: 1.5rpx solid var(--ring); box-shadow: var(--shadow-sm);}
+.ops-page .empty-state {margin-top: 12rpx; padding: 56rpx 28rpx; background: var(--paper); border: 2rpx dashed var(--line); border-radius: 22rpx;}
+/* ── T1 欠款催收：逾期徽章 + 催一催转发按钮 ──
+   客户行改两段布局（主行 + 右对齐操作行），三个动作按钮不再挤压客户名 */
+.cust-item {flex-wrap: wrap;}
+.cust-actions {width: 100%; display: flex; justify-content: flex-end; align-items: center; gap: 10rpx; margin-top: 6rpx; flex-wrap: wrap;}
+.cat-name-row {display: flex; align-items: center; gap: 10rpx; min-width: 0;}
+/* 徽章允许 20rpx（触控热区由行高保证） */
+.overdue-badge {flex: 0 0 auto; padding: 3rpx 12rpx; color: #fff; background: var(--tomato); border-radius: var(--r-pill); font-size: 20rpx; font-weight: 750; line-height: 1.5;}
+.blocked-badge {flex: 0 0 auto; padding: 3rpx 12rpx; color: var(--tomato); background: var(--tomato-soft); border: 1rpx solid var(--tomato); border-radius: var(--r-pill); font-size: 20rpx; font-weight: 750; line-height: 1.5;}
+.cust-credit {display: block; margin-top: 4rpx; font-size: 21rpx; color: var(--green-800);}
+.cust-credit.over, .cust-credit.blocked {color: var(--tomato); font-weight: 700;}
+.act-btn.act-credit {color: var(--info-ink); background: var(--info-soft);}
+.credit-filters {display: flex; gap: 10rpx; margin: 0 0 16rpx; flex-wrap: wrap;}
+.cf-chip {padding: 8rpx 20rpx; font-size: 22rpx; font-weight: 700; color: var(--muted); background: var(--paper-2); border: 1rpx solid var(--line); border-radius: var(--r-pill);}
+.cf-chip.active {color: var(--green-800); background: var(--paper); border-color: var(--green-500); box-shadow: var(--shadow-sm);}
+.cf-chip.cf-over {color: var(--corn-ink); background: var(--corn-soft); border-color: transparent;}
+.cf-chip.cf-over.active {background: var(--corn-soft); border-color: var(--corn); color: var(--corn-ink);}
+.cf-chip.cf-blocked {color: var(--tomato-ink); background: var(--tomato-soft); border-color: transparent;}
+.cf-chip.cf-blocked.active {background: var(--tomato-soft); border-color: var(--tomato); color: var(--tomato-ink);}
+.cp-field {margin-bottom: 14rpx;}
+.cp-label {display: block; margin-bottom: 6rpx; font-size: 23rpx; font-weight: 700; color: var(--ink-2);}
+.cp-switch-row {display: flex; align-items: center; justify-content: space-between; gap: 16rpx; margin: 10rpx 0 16rpx; padding: 16rpx 18rpx; background: var(--paper-2); border-radius: var(--r-md);}
+.cp-switch-copy {flex: 1; min-width: 0;}
+.cp-hint {display: block; margin-top: 4rpx; font-size: 20rpx; line-height: 1.4; color: var(--muted);}
+/* open-type=share 必须用原生 button：去默认边框，min-height 64rpx 触控热区 */
+.remind-btn {min-height: 64rpx; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; margin: 0; padding: 6rpx 20rpx; color: #fff; background: var(--green-700); border: 0; border-radius: var(--r-pill); font-size: 22rpx; font-weight: 700; line-height: 1.4;}
+.remind-btn::after {border: 0;}
+.remind-btn:active {opacity: .7;}
+.act-btn-poster {display: inline-flex; align-items: center; justify-content: center; min-height: 64rpx; box-sizing: border-box; padding: 6rpx 16rpx; color: var(--corn-600); background: var(--corn-soft); border: 1rpx solid var(--corn); border-radius: var(--r-pill); font-size: 22rpx; font-weight: 750;}
+.act-btn-poster:active {opacity: .7;}
+/* 赊账客户账龄健康度看板 */
+.aging-radar-card {margin-bottom: 22rpx; padding: 24rpx; background: var(--paper); border: 1.5rpx solid var(--ring); border-radius: 22rpx; box-shadow: var(--shadow-sm);}
+.aging-head {display: flex; justify-content: space-between; align-items: flex-start;}
+.aging-title {display: block; color: var(--muted); font-size: 22rpx;}
+.aging-total {display: block; margin-top: 4rpx; color: var(--ink); font-family: var(--font-num); font-size: 38rpx; font-weight: 850;}
+.aging-badge-health {padding: 6rpx 16rpx; border-radius: var(--r-pill); font-size: 22rpx; font-weight: 700;}
+.aging-badge-health.ok {color: var(--green-800); background: var(--green-50);}
+.aging-badge-health.warn {color: var(--tomato); background: var(--tomato-soft);}
+.aging-progress-bar {display: flex; height: 16rpx; border-radius: var(--r-pill); overflow: hidden; background: var(--paper-2); margin: 20rpx 0 16rpx;}
+.aging-seg.normal {background: var(--green-600);}
+.aging-seg.follow {background: var(--corn);}
+.aging-seg.high-risk {background: var(--tomato);}
+.aging-buckets {display: flex; justify-content: space-between; gap: 8rpx;}
+.aging-bucket {flex: 1; display: flex; flex-direction: column; align-items: center; text-align: center;}
+.aging-dot {width: 14rpx; height: 14rpx; border-radius: 50%; margin-bottom: 6rpx;}
+.aging-dot.normal {background: var(--green-600);}
+.aging-dot.follow {background: var(--corn);}
+.aging-dot.high-risk {background: var(--tomato);}
+.aging-bucket-label {font-size: 20rpx; color: var(--muted);}
+.aging-bucket-val {margin-top: 2rpx; font-size: 22rpx; font-weight: 750; color: var(--ink);}
+.aging-bucket-val.warn {color: var(--tomato);}
+/* ── 升级小功能：委婉催款话术生成器 ── */
+.act-btn.act-polite {color: var(--corn-600);
+  background: var(--corn-soft);}
+.polite-reminder-sheet {max-height: 80%;
+  overflow-y: auto;}
+
+/* ── 修复（MOD-11）：2026-10-24 自 ops 拆分时漏带的样式 ── */
+/* 客户搜索框（原为裸输入框） */
+.search-bar { flex: 1; display: flex; align-items: center; gap: 12rpx; height: 76rpx; padding: 0 22rpx; background: var(--paper); border: 1.5rpx solid var(--ring); border-radius: var(--r-pill); box-shadow: var(--shadow-sm); }
+.search-input { flex: 1; height: 100%; font-size: 26rpx; color: var(--ink); }
+
+/* 委婉催款话术弹窗（原退化为纯文本堆叠） */
+.polite-sheet { max-height: 80%; }
+.polite-item { padding: 20rpx 22rpx; margin-bottom: 16rpx; background: var(--paper-2); border: 1.5rpx solid var(--ring); border-radius: 18rpx; }
+.polite-item.tone-normal { border-color: var(--green-300); }
+.polite-item.tone-fresh { border-color: var(--green-500); }
+.polite-item.tone-discount { border-color: var(--corn-600); }
+.polite-item-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10rpx; }
+.polite-tag { font-size: 22rpx; font-weight: 750; color: var(--green-800); background: var(--green-100); border-radius: 10rpx; padding: 4rpx 14rpx; }
+.polite-copy { font-size: 22rpx; color: var(--green-700); padding: 4rpx 12rpx; border: 1.5rpx solid var(--green-300); border-radius: 10rpx; }
+.polite-desc { display: block; font-size: 22rpx; color: var(--muted); margin-bottom: 8rpx; }
+.polite-text { display: block; font-size: 26rpx; line-height: 1.6; color: var(--ink); }

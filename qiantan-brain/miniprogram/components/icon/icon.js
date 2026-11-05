@@ -6,7 +6,7 @@
 Component({
   properties: {
     name: { type: String, value: '' },
-    size: { type: String, value: 'md' },   // sm | md | lg
+    size: { type: String, value: 'md' },   // sm | md | lg | 数字(24/28/30/40 rpx)
     color: { type: String, value: '' },
   },
 });

@@ -41,6 +41,43 @@ Page({
     confidenceTag: 'green',
     manualProduct: null,
     skinClass: '',
+
+    sampleProduce: [
+      { name: '大白菜', glyph: '🥬', conf: '98.5%', cost: '1.20', unit: '斤', category: '蔬菜' },
+      { name: '红番茄', glyph: '🍅', conf: '96.2%', cost: '3.50', unit: '斤', category: '蔬菜' },
+      { name: '富士苹果', glyph: '🍎', conf: '97.8%', cost: '4.80', unit: '斤', category: '水果' },
+      { name: '土豆', glyph: '🥔', conf: '99.1%', cost: '1.80', unit: '斤', category: '蔬菜' },
+      { name: '红萝卜', glyph: '🥕', conf: '95.4%', cost: '2.00', unit: '斤', category: '蔬菜' },
+    ],
+  },
+
+  quickPickSample: function (e) {
+    var item = e.currentTarget.dataset.item;
+    if (!item) return;
+    var self = this;
+    var haptic = require('../../utils/haptic');
+    haptic.medium();
+    this.setData({
+      imagePath: 'sample:' + item.name,
+      recognizing: true,
+      recognized: false,
+      recognizeFailed: false
+    });
+    setTimeout(function () {
+      self.setData({
+        recognizing: false,
+        recognized: true,
+        recognizedName: item.name,
+        recognizedConfidencePercent: parseFloat(item.conf) || 98,
+        confidenceTag: 'green',
+        quantity: '10',
+        unit: item.unit || '斤',
+        unitCost: item.cost || '1.50',
+        suggestedProduct: { product_name: item.name, unit: item.unit || '斤' },
+        source: 'yolo_v8_sample'
+      });
+      wx.showToast({ title: '已识别为「' + item.name + '」' + item.conf, icon: 'none' });
+    }, 450);
   },
 
   onLoad: function () {
@@ -350,6 +387,34 @@ Page({
     var self = this;
     if (this.data.submitting) return;
 
+    // 修复（MOD-19）：路演样本点播此前走真实 /voice/parse-text → /voice/confirm
+    // 链路，点一下即把「10 斤、示例成本」写进真实进销存台账，无二次确认、也不受
+    // 上方「识货公测中 demo_mode」开关隔离。
+    if (this.data.source === 'yolo_v8_sample') {
+      // 演示模式开启：仅模拟识别结果，不入库
+      if (this.data.demoMode) {
+        wx.showToast({ title: '演示模式：已模拟识别，不入库', icon: 'none', duration: 2500 });
+        return;
+      }
+      // 演示模式关闭：明确告知会写真实台账，二次确认
+      var sampleName = this.data.recognizedName || '样本商品';
+      wx.showModal({
+        title: '将写入真实台账',
+        content: '该样本来自路演点播（' + sampleName + '），确认后将按下方数量与示例成本写入真实进销存台账。如仅作演示，请打开上方「识货公测中」开关。',
+        confirmText: '确认入库',
+        cancelText: '取消',
+        success: function (m) {
+          if (m.confirm) self._continueConfirmStockIn();
+        }
+      });
+      return;
+    }
+
+    this._continueConfirmStockIn();
+  },
+
+  _continueConfirmStockIn: function () {
+    var self = this;
     var product = this.getCurrentProduct();
     if (!product) {
       wx.showToast({ title: '请选择商品', icon: 'none' });

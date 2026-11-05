@@ -96,7 +96,7 @@ function buildPushCards(data) {
       desc: '打开经营镜像查看风险来源：库存、现金流还是客流波动',
       action: '查看原因',
       cta: '看详情',
-      route: 'dashboard',
+      route: 'inventory',  // 经营镜像已并入库存页看板视图（2026-10-24）
     });
   }
 

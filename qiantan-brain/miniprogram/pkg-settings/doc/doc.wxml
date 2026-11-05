@@ -1,5 +1,5 @@
 <!-- 文档展示页 · v5.1 折叠面板版 -->
-<view class="page-shell doc-page {{skinClass}}">
+<view class="page-shell doc-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <view class="page-hero doc-hero rise">
     <text class="eyebrow">文档手册</text>
     <text class="hero-title">{{docTitle}}</text>

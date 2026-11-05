@@ -1,0 +1,11 @@
+{
+  "navigationBarTitleText": "预订留货",
+  "usingComponents": {
+    "icon": "/components/icon/icon"
+  },
+  "navigationBarBackgroundColor": "#FFFFFF",
+  "navigationBarTextStyle": "black",
+  "backgroundColor": "#f4f1e8",
+  "backgroundTextStyle": "dark",
+  "enablePullDownRefresh": true
+}

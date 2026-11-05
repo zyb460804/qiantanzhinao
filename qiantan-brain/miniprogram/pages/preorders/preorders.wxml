@@ -1,0 +1,142 @@
+<!-- 预订留货 — 微信群「给我留两斤」结构化登记（2026-10-30） -->
+<wxs src="/utils/format.wxs" module="fmt" />
+<view class="page-shell preorders-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+
+  <view class="page-hero preorders-hero">
+    <text class="eyebrow">群里说留货，这里记一笔</text>
+    <text class="hero-title">预订留货</text>
+    <text class="hero-desc">微信群「给我留两斤」一键登记 · 客到一键核销 · 开单还在收银台</text>
+    <view class="pr-hero-stats">
+      <view class="pr-stat">
+        <text class="pr-stat-num {{heroStats.todayPending > 0 ? 'hot' : ''}}">{{heroStats.todayPending}}</text>
+        <text class="pr-stat-label">今日待取</text>
+      </view>
+      <view class="pr-stat">
+        <text class="pr-stat-num">{{heroStats.tomorrowPending}}</text>
+        <text class="pr-stat-label">明日待取</text>
+      </view>
+      <view class="pr-stat">
+        <text class="pr-stat-num {{heroStats.overdueCount > 0 ? 'hot' : ''}}">{{heroStats.overdueCount}}</text>
+        <text class="pr-stat-label">逾期未取</text>
+      </view>
+      <view class="pr-stat">
+        <text class="pr-stat-num">{{heroStats.weekCount}}</text>
+        <text class="pr-stat-label">两周预订笔数</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- 状态过滤 chips -->
+  <scroll-view scroll-x class="pr-filter-row" enable-flex="{{true}}">
+    <view
+      wx:for="{{filters}}"
+      wx:key="k"
+      class="pr-chip {{statusFilter === item.k ? 'active' : ''}}"
+      data-k="{{item.k}}"
+      bindtap="switchFilter"
+    >{{item.l}}</view>
+  </scroll-view>
+
+  <!-- 登记入口条 -->
+  <view class="pr-add-bar" bindtap="openForm">
+    <text class="pr-add-glyph">＋</text>
+    <text class="pr-add-text">记一笔预订（微信群留言转待办）</text>
+  </view>
+
+  <!-- 加载/错误/空态 -->
+  <view wx:if="{{loading}}" class="pr-empty"><text>预订加载中…</text></view>
+  <view wx:elif="{{loadError}}" class="pr-empty">
+    <text class="pr-empty-title">加载失败</text>
+    <text class="pr-empty-desc">下拉重试或检查网络</text>
+  </view>
+  <view wx:elif="{{filteredItems.length === 0}}" class="pr-empty">
+    <text class="pr-empty-title">{{statusFilter === 'pending' ? '没有待取的预订' : '这里还没有记录'}}</text>
+    <text class="pr-empty-desc">群里有人喊「给我留两斤」？点上面「记一笔预订」</text>
+  </view>
+
+  <!-- 预订单卡片列表 -->
+  <view class="pr-list">
+    <view wx:for="{{filteredItems}}" wx:key="id" class="pr-card status-{{item.status}}">
+      <view class="pr-card-head">
+        <text class="pr-customer">{{item.customer_name}}</text>
+        <text class="pr-pickup-badge {{item.pickupTone}}">{{item.pickupLabel}}</text>
+        <text class="pr-status-badge tone-{{item.statusTone}}">{{item.statusLabel}}</text>
+      </view>
+      <view class="pr-card-body">
+        <text class="pr-item">{{item.item_name}}<text class="pr-qty"> ×{{item.quantity}}{{item.unit}}</text></text>
+        <text wx:if="{{item.amountText}}" class="pr-amount">{{item.amountText}}</text>
+      </view>
+      <text wx:if="{{item.note}}" class="pr-note">“{{item.note}}”</text>
+      <view wx:if="{{item.status === 'pending'}}" class="pr-actions">
+        <view wx:if="{{item.sku_id}}" class="pr-btn primary" data-id="{{item.id}}" bindtap="settlePreorder">客到了 · 去结算</view>
+        <view wx:else class="pr-btn primary" data-id="{{item.id}}" bindtap="fulfillPreorder">客到了 · 核销</view>
+        <view wx:if="{{item.sku_id}}" class="pr-btn ghost" data-id="{{item.id}}" bindtap="fulfillPreorder">仅核销</view>
+        <view class="pr-btn ghost" data-id="{{item.id}}" bindtap="cancelPreorder">取消</view>
+      </view>
+    </view>
+  </view>
+
+  <!-- 登记表单弹层 -->
+  <view wx:if="{{showForm}}" class="picker-mask" bindtap="closeForm">
+    <view class="picker-sheet pr-form-sheet" catchtap="stopMaskTap">
+      <view class="pr-form-head">
+        <text class="pr-form-title">记一笔预订</text>
+        <text class="pr-form-close" bindtap="closeForm">✕</text>
+      </view>
+
+      <view class="pr-field">
+        <text class="pr-label">客户称呼 *</text>
+        <input class="pr-input" placeholder="如：刘娟（群里谁说的写谁）" placeholder-class="pr-placeholder"
+               value="{{form.customer_name}}" data-field="customer_name" bindinput="onFieldInput" />
+        <view class="pr-quick-chips" wx:if="{{customerChips.length}}">
+          <text class="pr-quick-chip" wx:for="{{customerChips}}" wx:key="*this" data-name="{{item}}" bindtap="pickCustomer">{{item}}</text>
+        </view>
+      </view>
+      <view class="pr-field">
+        <text class="pr-label">留什么 *</text>
+        <input class="pr-input" placeholder="如：嫩豆腐 / 土鸡蛋 / 香菜" placeholder-class="pr-placeholder"
+               value="{{form.item_name}}" data-field="item_name" bindinput="onFieldInput" />
+      </view>
+      <view class="pr-sku-block" wx:if="{{matchedSku}}">
+        <view class="pr-sku-linked">
+          <text class="pr-sku-linked-text">已关联库存 · ¥{{matchedSku.priceText}}/{{matchedSku.unit}}</text>
+          <text class="pr-sku-unlink" bindtap="clearSku">取消关联</text>
+        </view>
+        <text class="pr-sku-hint">客到时点「去结算」，直接带进收银台</text>
+      </view>
+      <view class="pr-sku-block" wx:elif="{{skuMatches.length}}">
+        <text class="pr-sku-label">库存里有这个，点一下关联：</text>
+        <view class="pr-sku-chips">
+          <view class="pr-sku-chip" wx:for="{{skuMatches}}" wx:key="sku_id" data-id="{{item.sku_id}}" bindtap="pickSkuChip">
+            <text>{{item.name}}</text>
+            <text class="pr-sku-chip-meta">¥{{item.priceText}}/{{item.unit}}</text>
+          </view>
+        </view>
+      </view>
+      <view class="pr-field-row">
+        <view class="pr-field half">
+          <text class="pr-label">数量 *</text>
+          <input class="pr-input" type="digit" placeholder="3" placeholder-class="pr-placeholder"
+                 value="{{form.quantity}}" data-field="quantity" bindinput="onFieldInput" />
+        </view>
+        <picker class="pr-field half" range="{{units}}" bindchange="pickUnit">
+          <text class="pr-label">单位</text>
+          <view class="pr-input pr-picker-value">{{form.unit}} ▾</view>
+        </picker>
+      </view>
+      <picker class="pr-field" mode="date" start="{{dateStart}}" value="{{form.pickup_date}}" bindchange="pickDate">
+        <text class="pr-label">哪天来取</text>
+        <view class="pr-input pr-picker-value">{{form.pickup_date || '选日期（默认明天）'}} ▾</view>
+      </picker>
+      <view class="pr-field">
+        <text class="pr-label">备注</text>
+        <input class="pr-input" placeholder="如：要嫩的 / 红壳的 / 早上来拿" placeholder-class="pr-placeholder"
+               value="{{form.note}}" data-field="note" bindinput="onFieldInput" />
+      </view>
+
+      <button class="pr-submit-btn {{submitting ? 'disabled' : ''}}" bindtap="submitPreorder" loading="{{submitting}}">
+        登记这笔预订
+      </button>
+    </view>
+  </view>
+</view>

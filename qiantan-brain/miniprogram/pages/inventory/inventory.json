@@ -2,7 +2,8 @@
   "navigationBarTitleText": "库存总览",
   "usingComponents": {
     "icon": "/components/icon/icon",
-    "mascot": "/components/mascot/mascot"
+    "mascot": "/components/mascot/mascot",
+    "stock-chart": "/components/stock-chart/stock-chart"
   },
   "navigationBarBackgroundColor": "#FFFFFF",
   "navigationBarTextStyle": "black",

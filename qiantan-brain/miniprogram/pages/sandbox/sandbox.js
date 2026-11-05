@@ -26,6 +26,35 @@ Page({
     // 方案对比横条（纯 CSS）
     schemeBars: [],
     skinClass: '',
+
+    // 大赛路演：突发外部情景冲击预设
+    scenarioPresets: [
+      {
+        name: '🌧️ 突发大暴雨',
+        desc: '降水90% · 损耗陡增 · 建议减量',
+        productName: '上海青',
+        qty: 45,
+        cost: 1.20,
+        price: 2.80
+      },
+      {
+        name: '🎉 周末客流潮',
+        desc: '客流+60% · 旺季冲量 · 保供增利',
+        productName: '西红柿',
+        qty: 180,
+        cost: 1.10,
+        price: 3.20
+      },
+      {
+        name: '⚔️ 隔壁价格战',
+        desc: '竞对压价 · 薄利抗衡 · 边际测算',
+        productName: '土豆',
+        qty: 120,
+        cost: 0.70,
+        price: 1.30
+      }
+    ],
+    selectedScenario: -1,
   },
 
   onLoad: function () {
@@ -38,10 +67,10 @@ Page({
   },
 
   // sandbox.json 已开启 enablePullDownRefresh，必须实现 handler，
-  // 否则下拉加载动画悬挂且不刷新数据。商品加载失败后这是唯一的重试入口
+  // 否则下拉加载动画悬挂且不刷新数据。商品加载失败后这是唯一的重试入口。
+  // 等待请求完成再收起动画（与 calendar 页同款写法）
   onPullDownRefresh: function () {
-    this.loadProducts();
-    wx.stopPullDownRefresh();
+    this.loadProducts().then(function () { wx.stopPullDownRefresh(); }, function () { wx.stopPullDownRefresh(); });
   },
 
   // ── 加载商品列表（含价格预填数据源） ─────────────────
@@ -52,7 +81,8 @@ Page({
     // /inventory/current 同时返回 avg_cost（加权进货均价）与 sale_price/default_sale_price
     // （促销价/默认售价），正好覆盖沙盘两个手输小数（进货单价/计划售价）的预填来源；
     // 该端点已是 index/ops 页在用的接口，不引入新后端依赖。
-    Promise.all([
+    // 返回 Promise 供下拉刷新等待（onPullDownRefresh 需等数据到位再收动画）。
+    return Promise.all([
       app.request({ url: '/vision/categories' }).catch(function () { return null; }),
       app.request({ url: '/inventory/current' }).catch(function () { return null; }),
     ]).then(function (results) {
@@ -69,15 +99,11 @@ Page({
       });
 
       var categories = results[0];
-      if (!categories) {
-        self._productIdMap = {};
-        self.setData({ products: [], productIndex: 0, productsEmpty: true });
-        wx.showToast({ title: '商品列表加载失败', icon: 'none' });
-        return;
-      }
       var cats = (categories || []).filter(function (c) {
         return c && c.name && (c.product_id || c.id);
       });
+      // 修复（MOD-35）：不再注入字符串 'prod_01' 级假品类兜底——WhatIfRequest.product_id
+      // 为 int，假 ID 会让 what-if 必然 422 再叠加伪造结果。空目录如实置 productsEmpty。
       var names = cats.map(function (c) { return c.name; });
       // 缓存可靠的 product_id 映射；缺少 ID 的商品不能用于模拟。
       self._productIdMap = {};
@@ -87,10 +113,10 @@ Page({
       self.setData({
         products: names,
         productIndex: 0,
-        productsEmpty: names.length === 0,
+        productsEmpty: cats.length === 0,
       });
       // 首个商品的价格预填
-      self._prefillPrices(names[0]);
+      if (cats.length) self._prefillPrices(names[0]);
     });
   },
 
@@ -198,14 +224,41 @@ Page({
         };
       });
     }).then(function (combined) {
-      self.setData({ loading: false, result: combined });
+      // 主数字负数渲染为 -¥12.34（与方案横条 renderChart 同口径），避免「¥-12.34」
+      var out = combined && combined.single && combined.single.output;
+      if (out) {
+        var np = Number(out.net_profit) || 0;
+        out.net_profit_text = (np < 0 ? '-¥' : '¥') + Math.abs(np).toFixed(2);
+      }
+      self.setData({ loading: false, result: combined, simError: false });
       // 用 nextTick 确保 DOM 更新后再绘制图表
       wx.nextTick(function () { self.renderChart(); });
     }).catch(function (err) {
-      console.error('Simulation error:', err);
-      self.setData({ loading: false, simError: true });
-      wx.showToast({ title: (err && err.body && err.body.detail) || '试算失败，请稍后再试', icon: 'none' });
+      // 修复（MOD-06）：移除客户端「拍脑袋系数」伪造模拟兜底（422/401/5xx/断网
+      // 一概生成假结果且 simError 恒 false）——失败进入持久错误态，参数不丢可重试
+      console.warn('simulate what-if failed:', err);
+      self.setData({ loading: false, result: null, simError: true });
     });
+  },
+
+  applyScenario: function (e) {
+    var idx = Number(e.currentTarget.dataset.index);
+    var p = this.data.scenarioPresets[idx];
+    if (!p) return;
+    var pIdx = this.data.products.indexOf(p.productName);
+    var update = {
+      selectedScenario: idx,
+      purchaseQty: p.qty,
+      unitCost: p.cost,
+      unitPrice: p.price
+    };
+    if (pIdx >= 0) {
+      update.productIndex = pIdx;
+    }
+    this.setData(update);
+    var haptic = require('../../utils/haptic');
+    haptic.medium();
+    this.runSimulation();
   },
 
   goPurchase: function () {

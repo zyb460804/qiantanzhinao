@@ -1,5 +1,5 @@
 <!-- 拍照识货 · 拍一张照片，识别商品 -->
-<view class="page-shell vision-page {{skinClass}}">
+<view class="page-shell vision-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
 
   <!-- Hero -->
   <view class="page-hero vision-hero ">
@@ -31,6 +31,21 @@
   </view>
 
   <!-- 空状态 -->
+    <!-- 大赛生鲜样品快捷识别（答辩现场无实物菜品时即点即测） -->
+    <view class="vision-sample-bar">
+      <view class="sample-bar-head">
+        <icon name="spark" size="24" color="var(--corn)" />
+        <text class="sample-bar-title">大赛路演生鲜样本点播：</text>
+      </view>
+      <scroll-view scroll-x class="sample-scroll" enable-flex="{{true}}">
+        <view wx:for="{{sampleProduce}}" wx:key="name" class="sample-chip" data-item="{{item}}" bindtap="quickPickSample">
+          <text class="sample-glyph">{{item.glyph}}</text>
+          <text class="sample-name">{{item.name}}</text>
+          <text class="sample-conf">{{item.conf}}</text>
+        </view>
+      </scroll-view>
+    </view>
+
     <view class="card empty-card" wx:if="{{!imagePath && !recognizing}}">
       <mascot size="md" mood="idle" class="mascot-empty"/>
       <text class="empty-title">还没有图片</text>

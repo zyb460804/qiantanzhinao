@@ -1,0 +1,259 @@
+/* 预订留货页 — 沿用 v5 设计令牌（var(--ink)/var(--paper)/var(--green-700) 等） */
+
+.preorders-hero { padding-bottom: 28rpx; }
+
+.pr-hero-stats {
+  display: flex;
+  margin-top: 20rpx;
+  padding: 18rpx 8rpx;
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 18rpx;
+}
+.pr-stat {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4rpx;
+}
+.pr-stat-num {
+  font-size: 40rpx;
+  font-weight: 850;
+  color: #fff;
+  font-family: var(--font-num);
+}
+.pr-stat-num.hot { color: var(--warn-bright); }
+.pr-stat-label { font-size: 22rpx; color: rgba(255, 255, 255, 0.78); }
+
+/* ── 过滤 chips ── */
+.pr-filter-row {
+  display: flex;
+  gap: 12rpx;
+  margin: 20rpx 0 12rpx;
+  white-space: nowrap;
+  width: 100%;
+}
+.pr-chip {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 12rpx 26rpx;
+  font-size: 24rpx;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--paper);
+  border: 2rpx solid var(--line);
+  border-radius: var(--r-pill);
+  white-space: nowrap;
+}
+.pr-chip.active { color: #fff; background: var(--green-700); border-color: var(--green-700); }
+
+/* ── 登记入口条 ── */
+.pr-add-bar {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  margin: 8rpx 0 16rpx;
+  padding: 20rpx 24rpx;
+  background: var(--paper);
+  border: 2rpx dashed var(--green-700);
+  border-radius: 18rpx;
+}
+.pr-add-bar:active { opacity: 0.8; }
+.pr-add-glyph {
+  width: 44rpx;
+  height: 44rpx;
+  line-height: 42rpx;
+  text-align: center;
+  font-size: 30rpx;
+  font-weight: 850;
+  color: #fff;
+  background: var(--green-700);
+  border-radius: 50%;
+}
+.pr-add-text { font-size: 26rpx; font-weight: 750; color: var(--green-800); }
+
+/* ── 空态/加载 ── */
+.pr-empty {
+  margin-top: 24rpx;
+  padding: 64rpx 32rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10rpx;
+  background: var(--paper);
+  border: 2rpx dashed var(--line);
+  border-radius: 22rpx;
+}
+.pr-empty-title { font-size: 28rpx; font-weight: 800; color: var(--ink); }
+.pr-empty-desc { font-size: 24rpx; color: var(--muted); text-align: center; line-height: 1.5; }
+
+/* ── 卡片列表 ── */
+.pr-list { display: flex; flex-direction: column; gap: 16rpx; padding-bottom: 48rpx; }
+.pr-card {
+  padding: 24rpx;
+  background: var(--paper);
+  border: 1.5rpx solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+}
+.pr-card.status-cancelled, .pr-card.status-fulfilled { opacity: 0.72; }
+
+.pr-card-head { display: flex; align-items: center; gap: 12rpx; }
+.pr-customer { font-size: 30rpx; font-weight: 850; color: var(--ink); flex: 1; }
+.pr-pickup-badge {
+  padding: 6rpx 16rpx;
+  font-size: 22rpx;
+  font-weight: 800;
+  border-radius: var(--r-pill);
+}
+.pr-pickup-badge.hot { color: var(--corn-600); background: var(--corn-soft); }
+.pr-pickup-badge.overdue { color: var(--tomato-ink); background: var(--tomato-soft); }
+.pr-pickup-badge.normal { color: var(--muted); background: var(--paper-2); }
+.pr-status-badge {
+  padding: 6rpx 16rpx;
+  font-size: 22rpx;
+  font-weight: 800;
+  border-radius: var(--r-pill);
+}
+.pr-status-badge.tone-warn { color: var(--corn-ink); background: var(--corn); }
+.pr-status-badge.tone-good { color: var(--green-800); background: var(--green-100); }
+.pr-status-badge.tone-muted { color: var(--muted); background: var(--paper-2); }
+
+.pr-card-body {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-top: 14rpx;
+}
+.pr-item { font-size: 28rpx; font-weight: 750; color: var(--ink); }
+.pr-qty { font-size: 26rpx; font-weight: 700; color: var(--muted); }
+.pr-amount { font-size: 28rpx; font-weight: 850; color: var(--tomato); font-family: var(--font-num); }
+.pr-note {
+  display: block;
+  margin-top: 10rpx;
+  font-size: 24rpx;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.pr-actions {
+  display: flex;
+  gap: 16rpx;
+  margin-top: 18rpx;
+  padding-top: 18rpx;
+  border-top: 1rpx solid var(--line);
+}
+.pr-btn {
+  flex: 1;
+  height: 68rpx;
+  line-height: 68rpx;
+  text-align: center;
+  font-size: 26rpx;
+  font-weight: 800;
+  border-radius: 16rpx;
+}
+.pr-btn:active { opacity: 0.82; }
+.pr-btn.primary { color: #fff; background: var(--green-700); }
+.pr-btn.ghost { color: var(--muted); background: var(--paper-2); }
+/* 三键并存（去结算/仅核销/取消）：主键吃满剩余宽，次键按内容自适应不挤换行 */
+.pr-btn.ghost { flex: 0 0 auto; padding: 0 24rpx; }
+
+/* ── 表单弹层 ── */
+.pr-form-sheet { max-height: 85%; overflow-y: auto; }
+.pr-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 18rpx;
+}
+.pr-form-title { font-size: 32rpx; font-weight: 850; color: var(--ink); }
+.pr-form-close { padding: 8rpx 16rpx; font-size: 30rpx; color: var(--muted); }
+
+.pr-field { display: block; margin-bottom: 20rpx; }
+.pr-field-row { display: flex; gap: 16rpx; }
+.pr-field.half { flex: 1; }
+.pr-label {
+  display: block;
+  margin-bottom: 8rpx;
+  font-size: 24rpx;
+  font-weight: 700;
+  color: var(--muted);
+}
+.pr-input {
+  height: 76rpx;
+  padding: 0 20rpx;
+  font-size: 28rpx;
+  color: var(--ink);
+  background: var(--paper-2);
+  border: 1.5rpx solid var(--line);
+  border-radius: var(--r-md);
+}
+.pr-placeholder { color: var(--muted); }
+.pr-picker-value { line-height: 76rpx; }
+.pr-quick-chips { display: flex; flex-wrap: wrap; gap: 10rpx; margin-top: 10rpx; }
+.pr-quick-chip {
+  padding: 6rpx 18rpx;
+  font-size: 22rpx;
+  color: var(--muted);
+  background: var(--paper-2);
+  border: 1rpx solid var(--line);
+  border-radius: var(--r-pill);
+}
+.pr-quick-chip:active { color: var(--green-800); border-color: var(--green-300); }
+
+.pr-sku-block { margin: -4rpx 0 20rpx; }
+.pr-sku-label { display: block; margin-bottom: 8rpx; font-size: 22rpx; color: var(--muted); }
+.pr-sku-chips { display: flex; flex-wrap: wrap; gap: 10rpx; }
+.pr-sku-chip {
+  display: flex;
+  align-items: baseline;
+  gap: 8rpx;
+  padding: 10rpx 18rpx;
+  font-size: 24rpx;
+  font-weight: 700;
+  color: var(--green-800);
+  background: var(--green-50);
+  border: 1.5rpx solid var(--green-200);
+  border-radius: var(--r-pill);
+}
+.pr-sku-chip-meta { font-size: 20rpx; font-weight: 600; color: var(--green-600); }
+.pr-sku-linked {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16rpx;
+  padding: 12rpx 18rpx;
+  background: var(--green-50);
+  border-radius: var(--r-md);
+}
+.pr-sku-linked-text { font-size: 24rpx; font-weight: 700; color: var(--green-800); }
+.pr-sku-unlink { font-size: 22rpx; color: var(--muted); text-decoration: underline; }
+.pr-sku-hint {
+  display: block;
+  margin-top: 8rpx;
+  font-size: 22rpx;
+  color: var(--green-700);
+}
+
+.pr-submit-btn {
+  margin-top: 8rpx;
+  height: 84rpx;
+  line-height: 84rpx;
+  font-size: 30rpx;
+  font-weight: 850;
+  color: #fff;
+  background: var(--green-700);
+  border-radius: 18rpx;
+}
+.pr-submit-btn:active { opacity: 0.85; }
+.pr-submit-btn.disabled { opacity: 0.6; }
+
+/* ── 修复（MOD-11）：拆分/分包时漏带的弹层基类 ──
+   「记一笔预订」弹层此前以普通文档流块渲染在页面底部，无遮罩/面板/圆角，
+   视觉上「点了没反应」。与 credit.wxss 同款定义。 */
+.picker-mask { position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-end; justify-content: center; background: rgba(0, 0, 0, .4); }
+.picker-sheet { width: 100%; max-width: 640rpx; max-height: 1200rpx; overflow-y: auto; padding: 36rpx 28rpx 52rpx; background: var(--paper); border-radius: 32rpx 32rpx 0 0; }
+.picker-title { display: block; color: var(--ink); font-size: 30rpx; font-weight: 800; margin-bottom: 20rpx; }
+.picker-actions { display: flex; gap: 14rpx; margin-top: 24rpx; }
+.picker-actions .btn-secondary, .picker-actions .btn-primary { flex: 1; }

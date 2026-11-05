@@ -60,6 +60,10 @@ OfflineQueueCore.prototype.enqueue = function (item) {
   }
   items.unshift({
     idempotency_key: item.idempotency_key,
+    // H-M02（QA 2026-10-10）：条目必须归属商户 —— 换商户登录后同步引擎只发
+    // 当前商户的条目，杜绝「A 摊离线账写进 B 摊账本」。历史版本无此字段，
+    // SyncEngine 会把无归属的 pending 条目标记为 failed（不发送）。
+    merchant_id: item.merchant_id || null,
     event_type: item.event_type || 'sale',
     product_id: item.product_id || null,
     product_name: item.product_name || null,
@@ -166,12 +170,35 @@ OfflineQueueCore.prototype.prune = function () {
 };
 
 /**
+ * 把卡在 'syncing' 的孤儿条目复位为 pending。
+ * markSyncing 之后请求在途时进程被杀，条目会永久停留 syncing——_run 只拾取
+ * pending（见下），没有这条恢复逻辑就不会重放。同步引擎单飞（start 的 isRunning
+ * 守卫），_run 开始时存在的 syncing 一定是上次中断残留；服务端按 idempotency_key
+ * 唯一约束去重，重放安全。
+ */
+OfflineQueueCore.prototype.recoverSyncing = function () {
+  var items = this._read();
+  var changed = false;
+  for (var i = 0; i < items.length; i++) {
+    if (items[i] && items[i].status === 'syncing') {
+      items[i].status = 'pending';
+      changed = true;
+    }
+  }
+  if (changed) this._write(items);
+  return changed;
+};
+
+/**
  * 同步引擎。
  * 轮询 pending 项，按 FIFO 单条提交，支持指数退避重试。
  */
 function SyncEngine(options) {
   this.queue = options.queue;
   this.transmitter = options.transmitter; // function(item) -> Promise
+  // H-M02：注入「当前商户 ID」读取器（wx 环境默认取 app.getMerchantId()，
+  // Node 测试可注入假实现）。为空/不匹配的条目一律不发。
+  this.getCurrentMerchantId = options.getCurrentMerchantId || null;
   this.isRunning = false;
   this.maxRetries = options.maxRetries || MAX_RETRIES;
   this.baseDelayMs = options.baseDelayMs || 2000;
@@ -197,7 +224,25 @@ SyncEngine.prototype.start = async function () {
 };
 
 SyncEngine.prototype._run = async function () {
-  var items = this.queue._read().filter(function (it) { return it.status === 'pending'; });
+  var self = this;
+  var currentMid = this.getCurrentMerchantId ? this.getCurrentMerchantId() : null;
+  // 上次中断遗留的 syncing 孤儿条目先复位为 pending（幂等键去重，重放安全）；
+  // 顺带执行 7 天 TTL 清理，避免过期条目永久滞留。
+  this.queue.recoverSyncing();
+  this.queue.prune();
+  // H-M02（QA 2026-10-10）：历史遗留的无 merchant_id 条目无法安全归属，
+  // 标记为 failed（不发送、不丢数据，可在「我的-离线队列」看到），防止
+  // 以当前登录商户的 token 把他人离线账写入服务端。
+  this.queue._read().forEach(function (it) {
+    if (it.status === 'pending' && !it.merchant_id) {
+      self.queue.markExhausted(it.idempotency_key, 'merchant_unknown');
+    }
+  });
+  // 只同步「归属于当前登录商户」的条目；其他商户的条目保留在队列里，
+  // 待该商户下次登录后再同步。
+  var items = this.queue._read().filter(function (it) {
+    return it.status === 'pending' && it.merchant_id && it.merchant_id === currentMid;
+  });
   // Process in reverse order so we pop from the oldest (FIFO) via markSynced filter.
   for (var i = items.length - 1; i >= 0; i--) {
     var item = items[i];
@@ -254,6 +299,11 @@ function createWxQueueSync(options) {
   var engine = new SyncEngine({
     queue: queue,
     transmitter: transmitter,
+    // H-M02：默认按 app.getMerchantId() 过滤；测试可注入 getCurrentMerchantId。
+    getCurrentMerchantId: options.getCurrentMerchantId || function () {
+      var g = getApp();
+      return (g && g.getMerchantId && g.getMerchantId()) || (g && g.globalData && g.globalData.merchantId) || null;
+    },
     maxRetries: options.maxRetries || MAX_RETRIES,
     baseDelayMs: options.baseDelayMs || 2000,
     onResult: options.onResult,
@@ -261,7 +311,15 @@ function createWxQueueSync(options) {
   return {
     queue: queue,
     engine: engine,
-    enqueue: function (item) { return queue.enqueue(item); },
+    // H-M02：入队时自动打上当前商户 ID（调用方显式传 merchant_id 时以调用方为准）
+    enqueue: function (item) {
+      item = item || {};
+      if (!item.merchant_id) {
+        var getMid = engine.getCurrentMerchantId;
+        item.merchant_id = getMid ? getMid() : null;
+      }
+      return queue.enqueue(item);
+    },
     sync: function () { return engine.start(); },
     counts: function () { return queue.counts(); },
     retryFailed: function (key) { return queue.retryFailed(key); },

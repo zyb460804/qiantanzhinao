@@ -9,6 +9,12 @@ Page({
     skinLabel: { morning: '早市', noon: '午市', evening: '晚市' },
     greens: ['green-950', 'green-800', 'green-700', 'green-600', 'green-500', 'green-400', 'green-200', 'green-100', 'green-50'],
     neutrals: ['paper', 'canvas', 'ink', 'ink-2', 'muted', 'line'],
+    // 状态语义（成功/警告/危险）：主值用于图形/徽章，-ink 用于正文文字，-soft 用于横幅/芯片底
+    statusTokens: [
+      { name: 'success', var: '--success', label: '成功' },
+      { name: 'warning', var: '--warning', label: '警告' },
+      { name: 'danger', var: '--danger', label: '危险' },
+    ],
     // v5.0 组件演示状态
     segIdx: 1,
     switchA: true,

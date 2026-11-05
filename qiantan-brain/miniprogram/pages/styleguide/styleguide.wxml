@@ -51,6 +51,19 @@
         <text class="sg-swatch-name">{{item}}</text>
       </view>
     </view>
+    <view class="sg-swatch-head">状态语义（成功 / 警告 / 危险）</view>
+    <view class="sg-swatches">
+      <view class="sg-swatch" wx:for="{{statusTokens}}" wx:key="name">
+        <view class="sg-swatch-color" style="background:var({{item.var}})"></view>
+        <text class="sg-swatch-name">{{item.name}} · {{item.label}}</text>
+      </view>
+    </view>
+    <view class="sg-sub">语义用法：文字用 -ink，底色/横幅用 -soft，图形与徽章用主值</view>
+    <view class="row" style="gap:12rpx;flex-wrap:wrap;">
+      <view class="tag" style="color:var(--success-ink);background:var(--success-soft);">正常</view>
+      <view class="tag" style="color:var(--warning-ink);background:var(--warning-soft);">关注</view>
+      <view class="tag" style="color:var(--danger-ink);background:var(--danger-soft);">高风险</view>
+    </view>
   </view>
 
   <!-- 字体 / 排版词汇表 -->
@@ -365,6 +378,26 @@
       <view class="ui-quick-cell"><text class="ui-quick-glyph">🚚</text><text>供应商</text></view>
       <view class="ui-quick-cell"><text class="ui-quick-glyph">💹</text><text>报表</text></view>
       <view class="ui-quick-cell"><text class="ui-quick-glyph">⚙️</text><text>设置</text></view>
+    </view>
+  </view>
+
+  <!-- 空态与占位 -->
+  <view class="section-head"><text class="section-title">空态 · 占位</text><text class="section-caption">整块 empty-state / 卡内 empty-inline / 骨架屏</text></view>
+  <view class="stagger--on">
+    <view class="card" style="margin-bottom:20rpx;">
+      <view class="empty-state" style="padding:40rpx 24rpx;">
+        <text class="empty-icon">🧺</text>
+        <view class="empty-title">今天还没有记账</view>
+        <view class="empty-desc">开市后说一嗓子"卖了 3 斤小白菜"就记上了</view>
+        <view class="btn-sm btn-primary" style="margin-top:20rpx;">去记一笔</view>
+      </view>
+    </view>
+    <view class="card">
+      <text class="t-card-title">卡内行内空态（empty-inline）</text>
+      <view class="empty-inline">
+        <text class="empty-inline-glyph">∅</text>
+        <text>近 7 日暂无采购记录</text>
+      </view>
     </view>
   </view>
 

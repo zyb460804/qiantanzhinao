@@ -10,6 +10,7 @@
  *
  * 借鉴来源：
  *   shadcn/ui  → 语义 token 层、hairline + 双层阴影、组件克制精致
+ *   WeUI/AntD  → 状态语义层（--success/--warning/--danger）与空态占位规范
  *   Radix UI   → 弹层/表单的交互状态（focus ring、mask、grabber）
  *   Aceternity/Magic UI → 氛围光、扫光、入场编排（全部纯 CSS、克制使用）
  *   Tremor     → stat 卡 + mini 柱状图的数据展示模式
@@ -52,6 +53,24 @@ page {
   --green-100: #ddf4e3;
   --green-50: #eff9f1;
 
+  /* ============ 深底亮字（2026-11-04 色板收敛新增） ============
+     仅用于深绿 hero / LCD / 墨水屏等深色底上的语义强调字。
+     替代散落各页的 #7ee8a0/#ffb088/#fca5a5/#ffd54f/#f4c86a/#ffb59f 六方言；
+     只在深底使用，浅色/深色主题共用一套，无 ui-dark 变体。 */
+  --up-bright: #8ad8a5;      /* 上涨/在线/正向（≈green-300 提亮） */
+  --down-bright: #ffb088;    /* 下跌/离线预警 · 暖橙 */
+  --alarm-bright: #fca5a5;   /* 强警示 · 亮红（网络断连等） */
+  --warn-bright: #ffd54f;    /* 待办热点 · 金黄 */
+  --gold-bright: #f4c86a;    /* 金额/促销金字 */
+  --risk-bright: #ffb59f;    /* 风险名单 · 桃红 */
+  --warn-soft: #ffc79e;      /* 低于目标/回落（hero 统计，桃橙） */
+  --gold-soft: #ffd479;      /* 达成态渐变起 · 浅金 */
+  --gold-mist: #fff3cf;      /* 达成态渐变止 · 乳金 */
+
+  /* ============ 层与遮罩（BUG-025/040 收敛） ============ */
+  --overlay-strong: rgba(17, 24, 39, 0.92);   /* 浮层/撤销条 · 通用深色底 */
+  --sticky-dark: rgba(24, 32, 25, 0.96);      /* 深色主题吸底栏 */
+
   /* ================= 点缀 · 价签红 ================= */
   --tomato: #d93a2b;
   --tomato-600: #bc2f22;
@@ -73,6 +92,22 @@ page {
   --grape-600: #5c3f9c;
   --grape-soft: #efeaf8;
   --grape-ink: #4a3380;
+
+  /* ================= 状态语义（成功/警告/危险） =================
+   * 对照 WeUI msg / AntD 状态色的惯例：语义层只表达"状态"，物理色由角色令牌映射。
+   *   成功 = 青菜绿（成功即品牌，多一分绿意）· 警告 = 麦穗金 · 危险 = 价签红
+   * 用法：图形/底色用主值，正文文字用 -ink（保证 ≥AA 对比）。
+   * 全部指向物理令牌，深色模式（.ui-dark 覆写 -soft/-50 系）自动适配。
+   */
+  --success: var(--green-600);
+  --success-soft: var(--green-50);
+  --success-ink: var(--green-800);
+  --warning: var(--corn);
+  --warning-soft: var(--corn-soft);
+  --warning-ink: var(--corn-ink);
+  --danger: var(--tomato);
+  --danger-soft: var(--tomato-soft);
+  --danger-ink: var(--tomato-ink);
 
   /* ================= 时段皮肤（.skin-* 覆盖） ================= */
   --skin-accent: var(--green-700);
@@ -256,7 +291,7 @@ button::after { border: 0; }
 .banner-info { color: var(--info-ink); background: var(--info-soft); }
 .banner-warn { color: var(--corn-ink); background: var(--corn-soft); }
 .banner-danger { color: var(--tomato-ink); background: var(--tomato-soft); }
-.banner-success { color: var(--green-800); background: var(--green-50); }
+.banner-success { color: var(--success-ink); background: var(--success-soft); }
 
 /* =============================================================
  * 按钮 —— 胶囊 · ≥44px 触控 · 主按钮带内高光与品牌辉光
@@ -379,9 +414,9 @@ button::after { border: 0; }
 .hero-stats { position: relative; z-index: 2; display: flex; gap: 18rpx; margin-top: 30rpx; padding-top: 24rpx; border-top: 1rpx solid rgba(255, 255, 255, 0.14); }
 .hero-stat { flex: 1; text-align: center; }
 .hero-stat-num { display: block; font-family: var(--font-num); font-size: 34rpx; font-weight: 750; color: #fff; font-variant-numeric: tabular-nums; }
-.hero-stat-num.is-warn { color: #ffc79e; }
-.hero-stat-num.is-up { color: #8fe8ac; }
-.hero-stat-num.is-down { color: #ffc79e; }
+.hero-stat-num.is-warn { color: var(--warn-soft); }
+.hero-stat-num.is-up { color: var(--up-bright); }
+.hero-stat-num.is-down { color: var(--warn-soft); }
 .hero-stat-label { display: block; margin-top: 4rpx; color: rgba(255, 255, 255, 0.62); font-size: 22rpx; }
 
 /* =============================================================
@@ -390,7 +425,7 @@ button::after { border: 0; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12rpx; margin: var(--s-4) 4rpx 12rpx; }
 .section-title { color: var(--ink); font-size: 32rpx; font-weight: 700; line-height: 1.3; letter-spacing: 0.5rpx; font-family: var(--font-display); }
 .section-caption { color: var(--muted); font-size: var(--fs-sm); }
-.section-link { color: var(--primary); font-size: var(--fs-sm); font-weight: 600; }
+.section-link { color: var(--primary); font-size: var(--fs-sm); font-weight: 600; padding: 10rpx 14rpx; margin: -10rpx -14rpx; min-height: 48rpx; display: inline-flex; align-items: center; }
 .section-link:active, .tag:active, .chip:active { opacity: 0.66; }
 
 /* =============================================================
@@ -533,10 +568,18 @@ button::after { border: 0; }
 /* =============================================================
  * 空状态
  * ============================================================= */
-.empty-state { padding: var(--s-12) var(--s-4); text-align: center; color: var(--muted); }
-.empty-icon { display: block; margin: 0 auto var(--s-2); }
+/* v5.3 排版统一：空态基线密度从 96rpx 收敛到 64rpx（各页本地覆盖普遍落在 50~64rpx，
+ * 以页面上真实的空态节奏为准，避免"过疏"基线迫使每页覆写） */
+.empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: var(--s-8) var(--s-4); text-align: center; color: var(--muted); }
+/* 空态图标基线：emoji/字符占位获得统一的大小与弱化色；
+ * 页面本地覆写 .empty-icon（如 inventory/trace）仍按页生效，此处只兜底裸用场景 */
+.empty-icon { display: block; margin: 0 auto var(--s-2); font-size: 72rpx; line-height: 1.2; color: var(--muted); opacity: 0.6; }
 .empty-title { color: var(--ink-2); font-size: var(--fs-lg); font-weight: 700; }
 .empty-desc { margin-top: 8rpx; font-size: var(--fs-sm); line-height: 1.6; }
+/* 行内空态：卡内/分区里的单行"暂无…"，给一句话一个克制的占位视觉，
+ * 避免裸 text 直挺挺躺在纸上；需要图标时叠一个 .empty-inline-glyph */
+.empty-inline { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--s-1); padding: var(--s-6) var(--s-4); color: var(--muted); font-size: var(--fs-sm); line-height: 1.6; text-align: center; }
+.empty-inline-glyph { font-size: 48rpx; line-height: 1.2; opacity: 0.45; }
 
 /* =============================================================
  * Toast / 轻提示
@@ -907,3 +950,92 @@ page {
 }
 .tag-amber { color: var(--corn-ink); background: var(--corn-soft); }
 .tag-red { color: var(--tomato-ink); background: var(--tomato-soft); }
+
+/* =============================================================
+ * 长辈大字关怀模式 (Elderly-Friendly Mode)
+ * 符合工信部《移动互联网应用适老化通用设计规范》
+ * 1. 阶梯字号放大 15%~25%
+ * 2. 核心操作触控热区 ≥ 88rpx ~ 96rpx
+ * 3. 增强文本色彩对比度至 ≥ 7:1 (AAA)
+ * 4. 防误触按钮间距扩大至 20rpx 以上
+ * ============================================================= */
+.mode-elder, .elder-mode {
+  --fs-xs: 26rpx;
+  --fs-sm: 28rpx;
+  --fs-base: 32rpx;
+  --fs-lg: 38rpx;
+  --fs-xl: 44rpx;
+  --fs-2xl: 52rpx;
+  --fs-3xl: 66rpx;
+  --fs-hero: 92rpx;
+  line-height: 1.6;
+}
+
+.mode-elder .btn-primary,
+.mode-elder .btn-secondary,
+.mode-elder .btn-tomato,
+.mode-elder .btn-outline {
+  min-height: 104rpx;
+  font-size: 34rpx;
+  font-weight: 750;
+}
+
+.mode-elder .qty button,
+.mode-elder .qty-btn {
+  width: 88rpx;
+  height: 88rpx;
+  min-width: 88rpx;
+  font-size: 44rpx;
+}
+
+.mode-elder .qty text,
+.mode-elder .qty-val {
+  min-width: 104rpx;
+  font-size: 32rpx;
+  font-weight: 800;
+}
+
+.mode-elder .card {
+  padding: 28rpx;
+  border-width: 2rpx;
+}
+
+.mode-elder .product-card {
+  min-height: 200rpx;
+  padding: 24rpx;
+}
+
+.mode-elder .product-name {
+  font-size: 34rpx;
+}
+
+.mode-elder .product-price {
+  font-size: 36rpx;
+}
+
+/* 长辈模式切换开关药丸 (通用组件) */
+.elder-toggle-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 8rpx 18rpx;
+  border-radius: var(--r-pill);
+  font-size: 22rpx;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.16);
+  border: 1.5rpx solid rgba(255, 255, 255, 0.28);
+  transition: all var(--dur-fast);
+}
+
+.elder-toggle-chip.active {
+  color: var(--corn-ink);
+  background: var(--corn);
+  border-color: #fff;
+  box-shadow: 0 4rpx 12rpx rgba(217, 154, 38, 0.35);
+}
+
+.elder-toggle-chip:active {
+  transform: scale(0.95);
+  opacity: 0.9;
+}

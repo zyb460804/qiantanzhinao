@@ -18,6 +18,8 @@ var PAGE_PERMISSIONS = {
   sandbox: ['view_profit'],
   calendar: ['view_profit'],
   insight: ['view_profit'],
+  regulars: ['view_profit'], // 熟客雷达：消费额/客单价属经营数据，与报表同级
+  promo: null,               // 今日特价牌：纯本地叫卖工具，员工可用
 
   // 进货与货
   purchase: ['purchase_confirm'],
@@ -29,12 +31,16 @@ var PAGE_PERMISSIONS = {
   // 钱与安全
   pos: ['credit_sale', 'order_refund'],
   finance: ['view_profit', 'daily_settle', 'export_data'],
-  ops: ['record_waste', 'export_data', 'credit_sale', 'daily_settle'],
+  // 赊账已拆独立页（credit），ops 只剩报损/临期清货/导出：
+  // 不再用 credit_sale 放行，否则收银员会看到「报损」入口却无报损权限。
+  ops: ['record_waste', 'export_data', 'daily_settle'],
+  credit: ['credit_sale'], // 赊账客户页（自 ops 拆分）：赊账数据与回款操作
   trace: ['batch_lock', 'batch_destroy'],
 
   // 团队与设置
   staff: ['manage_staff'],
   devices: null, // 未映射到明确权限，保留通用入口
+  preorders: ['credit_sale'], // 预订留货（2026-10-30）：写操作后端挂 credit_sale 门，与后端一致
 };
 
 function can(page, permissions) {

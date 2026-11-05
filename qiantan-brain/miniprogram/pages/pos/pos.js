@@ -1,10 +1,12 @@
 var app = getApp();
 var offlineSync = require('../../utils/offline-sync');
+var posOffline = require('../../utils/pos-offline');
 var TimeFormat = require('../../utils/time-format'); // QA2-15：UTC ISO → CST「MM-DD HH:mm」
 var skinBehavior = require('../../utils/skin-behavior');
 // P1 优化：展示层金额千分位（fmt.money）+ 价格异常判定（fmt.isAbnormalPrice）。
 // 注意：结算/金额计算仍用下方本地 money()（四舍五入到分），fmt 只生成 *Text 展示字段。
 var fmt = require('../../utils/format');
+var haptic = require('../../utils/haptic');
 
 // 金额四舍五入到分。加 Number.EPSILON 规避 JS 浮点边界值（1.005、2.675）被错位。
 function money(value) {
@@ -12,7 +14,7 @@ function money(value) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 function paymentLabel(method) {
-  return { cash: '现金', wechat: '微信', alipay: '支付宝', card: '银行卡', credit: '赊账' }[method] || method;
+  return { cash: '现金', wechat: '微信', alipay: '支付宝', card: '银行卡', credit: '赊账', combined: '组合支付' }[method] || method;
 }
 // 以「分」为整数单位比较金额，规避 0.01 容差累积导致的对账漂移。
 function centEquals(a, b) { return Math.round((Number(a || 0) + Number.EPSILON) * 100) === Math.round((Number(b || 0) + Number.EPSILON) * 100); }
@@ -20,6 +22,12 @@ function centEquals(a, b) { return Math.round((Number(a || 0) + Number.EPSILON) 
 function cstToday() {
   var now = new Date();
   var cst = new Date(now.getTime() + 8 * 3600 * 1000);
+  return cst.getUTCFullYear() + '-' + String(cst.getUTCMonth() + 1).padStart(2, '0') + '-' + String(cst.getUTCDate()).padStart(2, '0');
+}
+// 订单筛选用：CST 今日偏移 offsetDays 天的业务日（负数往前），与 cstToday 同口径换算。
+function cstDateStr(offsetDays) {
+  var now = new Date();
+  var cst = new Date(now.getTime() + 8 * 3600 * 1000 + offsetDays * 86400000);
   return cst.getUTCFullYear() + '-' + String(cst.getUTCMonth() + 1).padStart(2, '0') + '-' + String(cst.getUTCDate()).padStart(2, '0');
 }
 
@@ -47,6 +55,7 @@ Page({
     grossText: '0.00', discountText: '0.00', payableText: '0.00',
     // P1-3：商品搜索词 + 可售总数（products 只承载当前渲染的分页子集）
     productQuery: '', productTotal: 0,
+    productViewMode: 'grid', // 'grid' (宫格触控) | 'scroll' (横滑列表)
     // 支付
     paymentMethod: 'wechat',
     multiPay: false,  // 组合支付开关
@@ -56,16 +65,41 @@ Page({
       { key: 'alipay', label: '支付宝' }, { key: 'credit', label: '赊账' }
     ],
     // 订单列表
-    records: [], pendingCount: 0, settlement: null,
+    records: [], pendingCount: 0, failedCount: 0, settlement: null,
+    // 订单筛选：日期区间按 CST 业务日（后端 cst_day_bounds_utc 同口径），
+    // 客户名走服务端模糊匹配；orderFilterActive 决定是否合并本地离线单及拉取条数。
+    orderPeriod: 'all', orderStart: '', orderEnd: '', orderCustomerKw: '',
+    orderFilterActive: false,
     // 挂单
     heldOrders: [], showHeld: false,
+    // 顾客扫码自助单（待确认）：高峰免录入，摊主确认后进既有收款流程
+    customerOrders: [], showCustomerOrders: false, customerOrderCount: 0,
     // 退款弹窗
     showRefund: false, refundOrder: null, refundReason: '', refundReturnStock: true, refundSubmitting: false,
     refundPartial: false, refundItems: [], refundItemsLoading: false,
     // 网络/加载错误态（P2：网络/空态/错误反馈）
     loadError: false, networkOnline: true,
     // 赊账客户历史（P2：赊账客户名输入，最多 5 条，加「其他」共 6 条不超 wx.showActionSheet 上限）
-    recentCustomers: []
+    recentCustomers: [],
+    // 熟客集点（轻营销闭环）：收款选熟客 → 徽标 + 集满解锁「用点抵扣」立减
+    loyaltySettings: null,        // {spend_per_point, points_per_yuan, threshold}（未开启时为 null）
+    loyaltyCustomer: null,        // {name, points, ready, discount_available}
+    usePoints: false,
+    loyaltyDiscount: 0,
+    loyaltyDiscountText: '0.00',
+    cashReceived: 0,
+    cashChangeText: '0.00',
+    cashBreakdownText: '',
+    cashChangeDue: true,
+    frequentProducts: [],
+    showBackToTop: false,
+    undoState: { visible: false, title: '', countdown: 3 },
+    showFailedOrders: false, failedOrders: [],
+    bleConnected: false,
+    bleWeight: '0.00',
+    showScaleSimulator: false,
+    showReceiptModal: false,
+    receiptData: null
   },
 
   onLoad: function () {
@@ -93,15 +127,44 @@ Page({
     this._netListener = null;
     // P1-3：清掉搜索防抖计时器，避免卸载后 setData。
     if (this._searchTimer) { clearTimeout(this._searchTimer); this._searchTimer = null; }
+    if (this._orderKwTimer) { clearTimeout(this._orderKwTimer); this._orderKwTimer = null; }
+    // 撤销气泡 3 秒倒计时同样要清（对照 finance.js onUnload），避免页面销毁后仍在后台 setData
+    if (this._undoTimer) { clearInterval(this._undoTimer); this._undoTimer = null; }
+    // BUG-005：页面卸载时断开蓝牙秤并注销全局监听，避免回调叠加/泄漏
+    try { require('../../utils/ble-scale').disconnect(); } catch (e) {}
   },
 
   onShow: function () {
     this.applySkin(app.resolveSkin());
+    // 修复（MOD-63）：权限敏感入口按角色显隐——日结 close/reopen（daily_settle）
+    // 此前对无权限员工可见可点，点了才吃 403（退款入口走 openRefund 内部门）
+    this.setData({
+      canSettle: app.hasPermission && app.hasPermission('daily_settle'),
+    });
     this.loadData();
     this.loadRecentCustomers();   // P2：预加载赊账客户历史
-    this.loadSettlement();        // P1：回显今日日结状态，避免误覆盖
+    this.loadLoyaltySettings();   // 熟客集点规则回显（未配置/未开启静默降级）
+    // 修复（MOD-33）：后端 GET /pos/daily-settlement 挂 view_profit——
+    // cashier/stocker/purchaser 每次进收银台都被 403 弹「当前身份无此权限」，
+    // 按权限跳过请求（日结回显对该角色静默失效可接受）
+    if (app.hasPermission && app.hasPermission('view_profit')) {
+      this.loadSettlement();      // P1：回显今日日结状态，避免误覆盖
+    }
     this.syncPendingOrders();
     this.loadHeldOrders();
+    this.loadCustomerOrders();   // 顾客扫码自助单（待确认列表）
+  },
+
+  // 错误态文案引导「下拉重试」，配置与处理器必须成对
+  onPullDownRefresh: function () {
+    this.syncPendingOrders();
+    this.loadData().then(function () { wx.stopPullDownRefresh(); });
+  },
+
+  // 空态/错误态点按重试（空态区整体可点）：收银高峰下拉刷新不如直接点一下快；
+  // 非错误态（加载中/正常空态）点按不动作
+  retryLoad: function () {
+    if (this.data.loadError && !this.data.loading) this.loadData();
   },
 
   // ==================== 数据加载 ====================
@@ -109,9 +172,9 @@ Page({
   loadData: function () {
     var self = this;
     this.setData({ loading: true, loadError: false });
-    Promise.all([
+    return Promise.all([
       app.request({ url: '/inventory/current' }),
-      app.request({ url: '/pos/orders?limit=10' })
+      app.request({ url: this.fetchOrdersUrl() })
     ]).then(function (res) {
       var products = (res[0] || []).filter(function (item) { return Number(item.current_qty) > 0; }).map(function (item) {
         var price = item.sale_price;
@@ -134,7 +197,10 @@ Page({
       // P1-3：全量商品存实例字段（不进 setData），渲染层只拿「过滤后前 100 条」。
       self._allProducts = products;
       self._applyProductList();
+      self._updateFrequentProducts();
       self.setData({ records: self.mergePendingRecords(res[1] || []), loading: false, loadError: false });
+      // 商品数据就绪后再消费预订交接（失败时保留到下次进入，避免预订商品静默丢失）
+      self._consumePosPreset();
     }).catch(function (err) {
       // P2：区分网络错误与业务错误，避免把「无网络」误显示为「暂无库存」。
       var isNet = err && err.type === 'network_error';
@@ -143,6 +209,156 @@ Page({
       self.setData({ loading: false, loadError: true, records: self.mergePendingRecords([]) });
       wx.showToast({ title: isNet ? '网络异常，请检查网络后重试' : '加载商品失败', icon: 'none' });
     });
+  },
+
+  /**
+   * 消费「预订留货 → 收银台」一次性交接（app.globalData.posPreset）。
+   * preorders.settlePreorder 核销后写入；POS 是 tab 页无法带参，只能走 globalData。
+   * 仅在商品加载成功时调用；BUG-015：只在成功入车后置空，售罄/下架时保留到
+   * 下次进入，避免预订商品静默丢失（与 loadData:202 注释口径一致）。
+   */
+  _consumePosPreset: function () {
+    var preset = app.globalData.posPreset;
+    if (!preset || !preset.sku_id) return;
+    // 置空推迟到成功入车后；下面两个失败分支 return 时交接数据仍在。
+
+    var product = null;
+    (this._allProducts || []).forEach(function (p) {
+      if (!product && p.sku_id === preset.sku_id) product = p;
+    });
+    if (!product) {
+      wx.showToast({ title: '预订商品已售罄或下架，请手动添加', icon: 'none', duration: 2500 });
+      return;
+    }
+
+    var stock = Number(product.current_qty) || 0;
+    var qty = Number(preset.quantity) || 1;
+    if (qty > stock) {
+      qty = stock;
+      wx.showToast({ title: '库存只剩 ' + stock + product.unit + '，已按库存带入', icon: 'none', duration: 2500 });
+    }
+    if (qty <= 0) {
+      wx.showToast({ title: '预订商品暂无可售库存，请手动处理', icon: 'none', duration: 2500 });
+      return;
+    }
+
+    // 预定价优先（登记时与客约定），无预定价则按当日售价
+    var presetPrice = Number(preset.price);
+    var price = presetPrice > 0 ? presetPrice : product.sale_price;
+    // 购物车里可能已有同品（先给别的客人加过），按「原有数量 + 预订数量」累加而非覆盖
+    var priorQty = 0;
+    (this.data.cart || []).forEach(function (c) {
+      if (c.sku_id === preset.sku_id) priorQty = Number(c.quantity) || 0;
+    });
+    this.addToCart(product, price);
+
+    var cart = this.data.cart.slice();
+    var found = -1;
+    for (var i = 0; i < cart.length; i++) {
+      if (cart[i].sku_id === preset.sku_id) { found = i; break; }
+    }
+    if (found >= 0) {
+      var target = Math.min(money(priorQty + qty), stock);
+      if (cart[found].quantity !== target) {
+        cart[found].quantity = target;
+        this.updateCart(cart);
+      }
+    }
+    if (preset.customer_name) this._presetCustomerName = preset.customer_name;
+    // MOD-26：记住预订单 id——开单成功后才真正核销（fulfill），用户放弃开单
+    // 时预订单保持待取，不再出现「已取货但一单未开」的凭空闭环
+    if (preset.preorder_id) this._presetPreorderId = preset.preorder_id;
+    // BUG-015：确认成功入车后才消费一次性交接数据
+    app.globalData.posPreset = null;
+    wx.showToast({ title: '已带入预订：' + (preset.item_name || product.sku_name), icon: 'none' });
+  },
+
+  /** 开单成功后回写预订单核销；失败不阻塞开单（409=别端已核销，静默）。 */
+  _fulfillPreorderAfterSale: function () {
+    var pid = this._presetPreorderId;
+    if (!pid) return;
+    this._presetPreorderId = null;
+    this._fulfillPreorderById(pid);
+  },
+
+  /** 按预订单 id 核销（离线补传回调用：页面重建后实例字段已失，id 从队列单取）。 */
+  _fulfillPreorderById: function (pid) {
+    if (!pid) return;
+    app.request({ url: '/ops/preorders/' + pid + '/fulfill', method: 'POST', data: {} })
+      .catch(function (err) {
+        if (err && err.statusCode === 409) return; // 已在别端核销
+        wx.showToast({ title: '预订单核销失败，请在预订页手动确认', icon: 'none', duration: 3000 });
+      });
+  },
+
+  // ==================== 订单筛选 ====================
+
+  // 按当前筛选状态拼订单列表 URL。无筛选时 limit=10（保持「最近订单」轻量），
+  // 带筛选时放宽到 100（后端 sanitize_limit 上限），足够覆盖一次查账窗口。
+  fetchOrdersUrl: function () {
+    var params = ['limit=' + (this.data.orderFilterActive ? 100 : 10)];
+    if (this.data.orderStart) params.push('start=' + this.data.orderStart);
+    if (this.data.orderEnd) params.push('end=' + this.data.orderEnd);
+    var kw = (this.data.orderCustomerKw || '').trim();
+    if (kw) params.push('customer_name=' + encodeURIComponent(kw));
+    return '/pos/orders?' + params.join('&');
+  },
+
+  // 只刷新订单列表（筛选交互用），不动商品列表
+  loadOrders: function () {
+    var self = this;
+    // BUG-035：withMeta 透传后端分页信封，拿到 total 渲染「共 N 笔 / 仅显示前 L 笔」，
+    // 不再因 limit 封顶静默截断而无感知（对账盲区）。
+    app.request({ url: this.fetchOrdersUrl(), withMeta: true }).then(function (resp) {
+      var list = resp.data || [];
+      var meta = resp.meta || {};
+      var total = typeof meta.total === 'number' ? meta.total : null;
+      self.setData({
+        records: self.mergePendingRecords(list),
+        orderTotal: total,
+        orderHasMore: total != null && list.length < total,
+      });
+    }).catch(function () {
+      wx.showToast({ title: '订单加载失败', icon: 'none' });
+    });
+  },
+
+  setOrderPeriod: function (e) {
+    var p = e.currentTarget.dataset.period;
+    var today = cstToday();
+    var patch = { orderPeriod: p, orderStart: '', orderEnd: '' };
+    if (p === 'today') { patch.orderStart = today; patch.orderEnd = today; }
+    else if (p === '7d') { patch.orderStart = cstDateStr(-6); patch.orderEnd = today; }
+    else if (p === '30d') { patch.orderStart = cstDateStr(-29); patch.orderEnd = today; }
+    // chip 只管日期；客户名是独立条件，仍在则筛选保持激活
+    patch.orderFilterActive = !!(patch.orderStart || (this.data.orderCustomerKw || '').trim());
+    this.setData(patch, function () { this.loadOrders(); });
+  },
+
+  onOrderDateStart: function (e) { this._applyCustomRange({ orderStart: e.detail.value }); },
+  onOrderDateEnd: function (e) { this._applyCustomRange({ orderEnd: e.detail.value }); },
+  _applyCustomRange: function (patch) {
+    patch.orderPeriod = 'custom';
+    patch.orderFilterActive = true;
+    this.setData(patch, function () { this.loadOrders(); });
+  },
+
+  onOrderKwInput: function (e) {
+    var self = this;
+    var kw = (e.detail.value || '').trim();
+    this.setData({
+      orderCustomerKw: e.detail.value,
+      orderFilterActive: !!(kw || this.data.orderStart || this.data.orderEnd),
+    });
+    if (this._orderKwTimer) clearTimeout(this._orderKwTimer);
+    this._orderKwTimer = setTimeout(function () { self.loadOrders(); }, 300);
+  },
+
+  clearOrderFilter: function () {
+    this.setData(
+      { orderPeriod: 'all', orderStart: '', orderEnd: '', orderCustomerKw: '', orderFilterActive: false },
+      function () { this.loadOrders(); }
+    );
   },
 
   // ==================== 商品搜索 / 分页（P1-3） ====================
@@ -202,12 +418,152 @@ Page({
     });
   },
 
+  // ==================== 顾客扫码自助单 ====================
+  // 顾客扫码选单提交『待确认订单』（不扣库存不动资金），摊主在此一键确认：
+  // 确认 → 后端扣批次库存转 pending → 弹既有收款流程（/pos/orders/{id}/pay）；
+  // 拒绝 → 整单作废释放预占。日结 close 窗口内后端会 409 拦截（与挂单同口径）。
+
+  loadCustomerOrders: function () {
+    var self = this;
+    app.request({ url: '/pos/orders/customer-pending', silentError: true }).then(function (data) {
+      var list = (data || []).map(function (o) {
+        o.created_at_display = TimeFormat.cstTime(o.created_at);
+        o.itemsText = (o.items || []).map(function (it) {
+          return it.product_name + '×' + it.quantity + it.unit;
+        }).join('、');
+        return o;
+      });
+      self.setData({ customerOrders: list, customerOrderCount: list.length });
+    }).catch(function () {
+      // 静默降级：待确认列表是辅助入口，不阻塞收银主流程
+      self.setData({ customerOrders: [], customerOrderCount: 0 });
+    });
+  },
+
+  toggleCustomerOrders: function () {
+    haptic.light();
+    var next = !this.data.showCustomerOrders;
+    this.setData({ showCustomerOrders: next });
+    if (next) this.loadCustomerOrders();
+  },
+
+  /** 一键接单：选收款方式 → customer-confirm（扣库存转 pending）→ 既有 /pay 收款 */
+  confirmCustomerOrder: function (e) {
+    var orderId = e.currentTarget.dataset.id;
+    var self = this;
+    var order = this.data.customerOrders.find(function (o) { return o.order_id === orderId; });
+    if (!order) return;
+    wx.showActionSheet({
+      itemList: ['微信收款', '现金收款', '组合支付', '拒绝该单'],
+      success: function (r) {
+        if (r.tapIndex === 3) {
+          self._rejectCustomerOrder(order);
+          return;
+        }
+        var method = r.tapIndex === 0 ? 'wechat' : r.tapIndex === 1 ? 'cash' : 'combined';
+        self.setData({ submitting: true });
+        // 第一步：确认接单（扣批次库存 + 转 pending）
+        app.request({
+          url: '/pos/orders/' + orderId + '/customer-confirm', method: 'POST', data: {}
+        }).then(function () {
+          // 第二步：沿用既有收款流程（组合支付走多段选择，见 _resumeWithCombined）
+          if (method === 'combined') {
+            self.setData({ submitting: false });
+            self._customerOrderWithCombined(orderId, order);
+            return;
+          }
+          return app.request({
+            url: '/pos/orders/' + orderId + '/pay', method: 'POST',
+            data: { amount: Number(order.total_amount), method: method }
+          }).then(function () {
+            self.setData({ submitting: false });
+            wx.showToast({ title: '已收款 ¥' + order.total_amount, icon: 'success' });
+            self.loadCustomerOrders(); self.loadData();
+          });
+        }).catch(function (err) {
+          self.setData({ submitting: false });
+          self.loadCustomerOrders();  // 409（库存不足/日结锁）后列表状态可能已变
+          wx.showToast({ title: (err.body && err.body.detail) || '接单失败', icon: 'none' });
+        });
+      }
+    });
+  },
+
+  _rejectCustomerOrder: function (order) {
+    var self = this;
+    wx.showModal({
+      title: '拒绝该自助单',
+      content: '订单 ' + order.order_no + ' 将作废并通知顾客「摊主未接单」，确认拒绝？',
+      confirmColor: '#d93a2b',
+      success: function (r) {
+        if (!r.confirm) return;
+        app.request({
+          url: '/pos/orders/' + order.order_id + '/customer-reject', method: 'POST', data: {}
+        }).then(function () {
+          wx.showToast({ title: '已拒绝该单', icon: 'none' });
+          self.loadCustomerOrders(); self.loadData();
+        }).catch(function (err) {
+          wx.showToast({ title: (err.body && err.body.detail) || '拒绝失败', icon: 'none' });
+        });
+      }
+    });
+  },
+
+  /** 自助单组合支付：与挂单取单 _resumeWithCombined 同款分段选择，落到既有 /pay */
+  _customerOrderWithCombined: function (orderId, order) {
+    var self = this;
+    var total = money(order.total_amount);
+    var payments = [];
+    var methods = [
+      { key: 'wechat', label: '微信' }, { key: 'alipay', label: '支付宝' }, { key: 'cash', label: '现金' }
+    ];
+    function pickNext(remaining) {
+      if (centEquals(remaining, 0)) { submit(); return; }
+      wx.showActionSheet({
+        itemList: methods.map(function (m) { return m.label + '（剩 ¥' + remaining + '）'; }),
+        success: function (r) {
+          promptAmount(methods[r.tapIndex].key, remaining);
+        }
+      });
+    }
+    function promptAmount(method, remaining) {
+      wx.showModal({
+        title: methods.find(function (m) { return m.key === method; }).label + '金额',
+        editable: true, placeholderText: '最多 ¥' + remaining,
+        success: function (r) {
+          if (!r.confirm) return;
+          var amt = money(r.content);
+          if (!isFinite(Number(r.content)) || amt <= 0) { wx.showToast({ title: '金额必须大于0', icon: 'none' }); return; }
+          if (amt > remaining + Number.EPSILON) { wx.showToast({ title: '金额超过剩余 ¥' + remaining, icon: 'none' }); return; }
+          payments.push({ method: method, amount: amt });
+          pickNext(money(remaining - amt));
+        }
+      });
+    }
+    function submit() {
+      self.setData({ submitting: true });
+      app.request({
+        url: '/pos/orders/' + orderId + '/pay', method: 'POST',
+        data: { payments: payments, amount: total }
+      }).then(function () {
+        self.setData({ submitting: false });
+        wx.showToast({ title: '已收款 ¥' + total, icon: 'success' });
+        self.loadCustomerOrders(); self.loadData();
+      }).catch(function (err) {
+        self.setData({ submitting: false });
+        wx.showToast({ title: (err.body && err.body.detail) || '收款失败', icon: 'none' });
+      });
+    }
+    pickNext(total);
+  },
+
   // P1：回显今日日结状态。后端 GET /pos/daily-settlement/{date} 在未日结时返回 status=open 的实时统计，
   // 已日结时返回 status=closed。setData 后 WXML 按钮会切换为「重新日结」，避免误覆盖。
   loadSettlement: function () {
     var self = this;
     var today = cstToday();
-    app.request({ url: '/pos/daily-settlement/' + today }).then(function (data) {
+    // silentError：403/失败不弹全局 toast（辅助回显，静默降级）
+    app.request({ url: '/pos/daily-settlement/' + today, silentError: true }).then(function (data) {
       if (!data) return;
       // 已关闭则回填；status=open 时不预填 settlement，避免按钮文案歧义。
       if (data.status === 'closed') {
@@ -236,18 +592,174 @@ Page({
     }).catch(function () {});
   },
 
+  // ==================== 熟客集点（轻营销闭环） ====================
+  // 收款成功自动累点在后端完成；本页只做三件事：
+  //   ① 拉集点规则（未开启则整块隐藏）；② 选熟客查点数徽标；
+  //   ③ 集满解锁「用点抵扣」——抵扣额与后端 redeem_points_for_order 同口径。
+
+  loadLoyaltySettings: function () {
+    var self = this;
+    app.request({ url: '/loyalty/settings', silentError: true }).then(function (s) {
+      if (!s || !s.enabled) {
+        self.setData({ loyaltySettings: null, loyaltyCustomer: null, usePoints: false, loyaltyDiscount: 0, loyaltyDiscountText: '0.00' });
+        return;
+      }
+      self.setData({ loyaltySettings: { spend_per_point: s.spend_per_point, points_per_yuan: s.points_per_yuan, threshold: s.threshold } });
+    }).catch(function () { /* 集点是增值功能，失败静默 */ });
+  },
+
+  // 收款区「熟客集点」行：历史熟客快捷选 + 手输兜底（与赊账客户选择同交互）
+  openLoyaltyCustomer: function () {
+    var recents = this.data.recentCustomers || [];
+    var self = this;
+    if (recents.length > 0) {
+      wx.showActionSheet({
+        itemList: recents.concat(['其他（手输）']),
+        success: function (r) {
+          if (r.tapIndex < recents.length) { self._loadLoyaltyCustomer(recents[r.tapIndex]); return; }
+          self._promptLoyaltyManualName();
+        },
+        fail: function () { /* 用户取消 */ }
+      });
+    } else {
+      this._promptLoyaltyManualName();
+    }
+  },
+
+  _promptLoyaltyManualName: function () {
+    var self = this;
+    wx.showModal({
+      title: '熟客名称', editable: true, placeholderText: '例如：老陈',
+      success: function (r) {
+        if (r.confirm && String(r.content || '').trim()) self._loadLoyaltyCustomer(String(r.content).trim());
+      }
+    });
+  },
+
+  _loadLoyaltyCustomer: function (name) {
+    var self = this;
+    app.request({ url: '/loyalty/' + encodeURIComponent(name), silentError: true }).then(function (info) {
+      if (!info) { wx.showToast({ title: '集点查询失败', icon: 'none' }); return; }
+      self.setData({
+        loyaltyCustomer: {
+          name: info.customer_name || name,
+          points: Number(info.points) || 0,
+          ready: !!info.ready,
+          discount_available: Number(info.discount_available) || 0
+        }
+      });
+      if (!info.ready && self.data.usePoints) self.setData({ usePoints: false });
+      self._refreshTotals();
+      if (info.ready) wx.showToast({ title: '已集满，可用点抵扣', icon: 'none' });
+    }).catch(function () {
+      wx.showToast({ title: '集点查询失败', icon: 'none' });
+    });
+  },
+
+  removeLoyaltyCustomer: function () {
+    this.setData({ loyaltyCustomer: null, usePoints: false });
+    this._refreshTotals();
+    haptic.light();
+  },
+
+  // 用点抵扣开关：开 → 按当前应收收缩抵扣额；关 → 清零还原
+  toggleUsePoints: function () {
+    var data = this.data;
+    if (!data.loyaltyCustomer || !data.loyaltyCustomer.ready) {
+      wx.showToast({ title: '集满后才能用点抵扣', icon: 'none' });
+      return;
+    }
+    this.setData({ usePoints: !data.usePoints });
+    this._refreshTotals();
+    haptic.light();
+    if (this.data.usePoints && this.data.loyaltyDiscount < 1) {
+      // 点数够但本单金额太小（不足 1 元立减）：与后端 redeem 校验同口径先拦
+      this.setData({ usePoints: false });
+      this._refreshTotals();
+      wx.showToast({ title: '本单金额不足 1 元，暂不可抵扣', icon: 'none' });
+    }
+  },
+
+  // 当前可用的集点立减额（元）。与后端同口径：
+  //   立减 = min(floor(点数 / 每元点数), floor(优惠后应收 - 0.01))，至少 1 元才生效，
+  //   保证应收不会被打到 0（后端单笔支付金额必须大于 0）。
+  _recalcLoyaltyDiscount: function () {
+    var data = this.data;
+    if (!data.usePoints || !data.loyaltySettings || !data.loyaltyCustomer || !data.loyaltyCustomer.ready) return 0;
+    var perYuan = Number(data.loyaltySettings.points_per_yuan) || 0;
+    if (perYuan <= 0) return 0;
+    var afterManual = money(data.grossAmount - Math.min(data.discountAmount, data.grossAmount));
+    var headroom = Math.floor(money(afterManual - 0.01));
+    var byPoints = Math.floor(Number(data.loyaltyCustomer.points) / perYuan);
+    var d = Math.min(byPoints, Math.max(headroom, 0));
+    return d >= 1 ? d : 0;
+  },
+
+  // 汇总重算统一出口：应收 = 商品金额 - 整单优惠 - 集点抵扣（≥0）。
+  // updateCart / 抹零 / 改优惠 / 集点开关变化后都走这里，保证金额口径一处收敛。
+  _refreshTotals: function () {
+    var data = this.data;
+    var loyalty = this._recalcLoyaltyDiscount();
+    var discount = Math.min(data.discountAmount, data.grossAmount);
+    var payable = Math.max(money(data.grossAmount - discount - loyalty), 0);
+    this.setData({
+      loyaltyDiscount: loyalty,
+      loyaltyDiscountText: fmt.money(loyalty),
+      payableAmount: payable,
+      payableText: fmt.money(payable),
+    });
+    this._recalcCashChange(payable);
+    this._updatePaySplit();
+  },
+
   mergePendingRecords: function (serverRecords) {
-    var pending = wx.getStorageSync('pendingPosOrders') || [];
-    this.setData({ pendingCount: pending.filter(function (x) { return x.status === 'pending'; }).length });
+    var mid = app.getMerchantId() || null;
+    // 只展示当前商户的离线单（无归属旧单保留可见，便于发现和处理）：
+    // 换商户后把上一家的待传单混进本店订单列表会造成对账误读。
+    var pending = (wx.getStorageSync('pendingPosOrders') || []).filter(function (x) {
+      return !x.merchant_id || x.merchant_id === mid;
+    });
+    var stats = posOffline.counts(mid);
+    this.setData({ pendingCount: stats.pending, failedCount: stats.failed });
+    // 带筛选时本地离线单按同一条件过滤：离线单都是当天的，日期上只在
+    // 筛选区间覆盖今天时保留；客户名做同样的模糊匹配。
+    var f = this.data;
+    if (f.orderFilterActive) {
+      var kw = (f.orderCustomerKw || '').trim().toLowerCase();
+      var today = cstToday();
+      var todayInRange = (!f.orderStart || today >= f.orderStart) && (!f.orderEnd || today <= f.orderEnd);
+      pending = pending.filter(function (x) {
+        if (!todayInRange) return false;
+        if (kw && String(x.customer_name || '').toLowerCase().indexOf(kw) < 0) return false;
+        return true;
+      });
+    }
     // QA2-15：created_at（后端 UTC 串 / 本地 toISOString）统一转 CST「MM-DD HH:mm」再渲染
     var local = pending.map(function (x) {
-      return { order_id: x.client_id, order_no: '本地-' + x.client_id.slice(0, 8), total_amount: x.payable, status: x.status, created_at: x.created_at, created_at_display: TimeFormat.cstTime(x.created_at), payment_method: x.payment_method };
+      return { order_id: x.client_id, order_no: '本地-' + x.client_id.slice(0, 8), total_amount: x.payable, status: x.status, created_at: x.created_at, created_at_display: TimeFormat.cstTime(x.created_at), payment_method: x.payment_method, customer_name: x.customer_name };
     });
     (serverRecords || []).forEach(function (o) { o.created_at_display = TimeFormat.cstTime(o.created_at); });
     return local.concat(serverRecords || []);
   },
 
-  // ==================== 购物车 ====================
+  // ==================== 购物车与视图 ====================
+
+  switchProductView: function (e) {
+    var mode = e.currentTarget.dataset.mode;
+    if (mode && mode !== this.data.productViewMode) {
+      haptic.light();
+      this.setData({ productViewMode: mode });
+    }
+  },
+
+  scrollToCart: function () {
+    haptic.light();
+    wx.pageScrollTo({
+      selector: '.cart',
+      duration: 300,
+      fail: function () {}
+    });
+  },
 
   addProduct: function (e) {
     var index = Number(e.currentTarget.dataset.index);
@@ -307,6 +819,7 @@ Page({
       cart.push({ product_id: product.product_id, sku_id: product.sku_id, product_name: product.sku_name || product.product_name, quantity: initQty, max_qty: product.current_qty, unit: product.unit, unit_price: money(price), avg_cost: product.avg_cost });
     }
     this.updateCart(cart);
+    haptic.light();
   },
 
   changeQty: function (e) {
@@ -316,9 +829,18 @@ Page({
     if (!cart[index]) return;
     var nextQty = money(cart[index].quantity + delta);
     if (nextQty > Number(cart[index].max_qty) + Number.EPSILON) { wx.showToast({ title: '不能超过当前库存 ' + cart[index].max_qty + cart[index].unit, icon: 'none' }); return; }
+    var oldCart = this.data.cart.slice();
+    var removedItem = cart[index];
     cart[index].quantity = nextQty;
-    if (cart[index].quantity <= 0) cart.splice(index, 1);
+    if (cart[index].quantity <= 0) {
+      cart.splice(index, 1);
+      var self = this;
+      this._triggerUndo(removedItem.product_name, function () {
+        self.updateCart(oldCart);
+      });
+    }
     this.updateCart(cart);
+    haptic.light();
   },
 
   editQty: function (e) {
@@ -344,12 +866,304 @@ Page({
       gross += item.line_total;
     });
     var discount = Math.min(this.data.discountAmount, gross);
-    var grossR = money(gross), discountR = money(discount), payableR = money(gross - discount);
+    var grossR = money(gross), discountR = money(discount);
     this.setData({
-      cart: cart, grossAmount: grossR, discountAmount: discountR, payableAmount: payableR,
-      grossText: fmt.money(grossR), discountText: fmt.money(discountR), payableText: fmt.money(payableR)
+      cart: cart, grossAmount: grossR, discountAmount: discountR,
+      grossText: fmt.money(grossR), discountText: fmt.money(discountR)
     });
-    this._updatePaySplit();
+    // 应收 = 商品金额 - 整单优惠 - 集点抵扣，统一在 _refreshTotals 收敛
+    this._refreshTotals();
+  },
+
+  quickMaling: function (e) {
+    var type = e.currentTarget.dataset.type;
+    var gross = this.data.grossAmount;
+    var currentPayable = this.data.payableAmount;
+    if (currentPayable <= 0) return;
+    var target = currentPayable;
+    if (type === 'fen') {
+      target = Math.floor(currentPayable * 10) / 10;
+    } else if (type === 'jiao') {
+      target = Math.floor(currentPayable);
+    }
+    if (target < 0) target = 0;
+    // 抹零只调「整单优惠」：目标应收已含集点抵扣，扣除后才是人工优惠部分
+    var newDiscount = money(gross - target - this.data.loyaltyDiscount);
+    if (newDiscount < 0) newDiscount = 0;
+    this.setData({
+      discountAmount: newDiscount,
+      discountText: fmt.money(newDiscount),
+    });
+    this._refreshTotals();
+    haptic.light();
+    wx.showToast({ title: '已抹零至 ¥' + fmt.money(this.data.payableAmount), icon: 'none' });
+  },
+
+  resetMaling: function () {
+    // 重置只清「整单优惠」，集点抵扣保持（点数是熟客资产，不随抹零清空）
+    this.setData({
+      discountAmount: 0,
+      discountText: '0.00',
+    });
+    this._refreshTotals();
+    haptic.light();
+  },
+
+  // ── 现金找零速算器与配钞算法 ──
+  setCashReceived: function (e) {
+    var raw = e.currentTarget.dataset.val;
+    var val = raw === 'exact' ? Number(this.data.payableAmount) : (Number(raw) || 0);
+    this.setData({ cashReceived: val });
+    this._recalcCashChange(this.data.payableAmount, val);
+    try { var haptic = require('../../utils/haptic'); haptic.light(); } catch (err) {}
+  },
+
+  setCashCustom: function () {
+    var self = this;
+    wx.showModal({
+      title: '自定实收现金额',
+      editable: true,
+      placeholderText: '请输入顾客付的现金额',
+      content: String(self.data.cashReceived || ''),
+      success: function (r) {
+        if (r.confirm) {
+          var val = Number(r.content) || 0;
+          if (val > 0) {
+            self.setData({ cashReceived: val });
+            self._recalcCashChange(self.data.payableAmount, val);
+          }
+        }
+      }
+    });
+  },
+
+  clearCashReceived: function () {
+    this.setData({ cashReceived: 0, cashChangeText: '0.00', cashBreakdownText: '' });
+    try { var haptic = require('../../utils/haptic'); haptic.light(); } catch (err) {}
+  },
+
+  _recalcCashChange: function (payable, received) {
+    var rec = received !== undefined ? received : this.data.cashReceived;
+    if (!rec) {
+      this.setData({ cashChangeText: '0.00', cashBreakdownText: '' });
+      return;
+    }
+    var payableAmt = Number(payable) || 0;
+    var diff = Math.round((rec - payableAmt) * 100) / 100;
+    var absDiff = Math.abs(diff);
+
+    // 零钱配钞速算器算法
+    var breakdown = [];
+    if (diff > 0) {
+      var rem = diff;
+      var notes = [
+        { lab: '50元', v: 50, unit: '张' },
+        { lab: '20元', v: 20, unit: '张' },
+        { lab: '10元', v: 10, unit: '张' },
+        { lab: '5元', v: 5, unit: '张' },
+        { lab: '1元', v: 1, unit: '枚' },
+        { lab: '5角', v: 0.5, unit: '枚' },
+        { lab: '1角', v: 0.1, unit: '枚' },
+      ];
+      notes.forEach(function (n) {
+        var count = Math.floor(rem / n.v);
+        if (count > 0) {
+          breakdown.push(n.lab + '×' + count + n.unit);
+          rem = Math.round((rem - count * n.v) * 100) / 100;
+        }
+      });
+    }
+
+    this.setData({
+      cashChangeText: fmt.money(absDiff),
+      cashChangeDue: diff >= 0,
+      cashBreakdownText: breakdown.length > 0 ? ('建议找零配钞：' + breakdown.join(' + ')) : '',
+    });
+  },
+
+  // ── 3秒 Undo 撤销后悔药 ──
+  _triggerUndo: function (title, restoreFn) {
+    var self = this;
+    if (this._undoTimer) {
+      clearInterval(this._undoTimer);
+      this._undoTimer = null;
+    }
+    this._restoreCallback = restoreFn;
+    this.setData({
+      undoState: {
+        visible: true,
+        title: title,
+        countdown: 3,
+      }
+    });
+    var count = 3;
+    this._undoTimer = setInterval(function () {
+      count--;
+      if (count <= 0) {
+        clearInterval(self._undoTimer);
+        self._undoTimer = null;
+        self.setData({ 'undoState.visible': false });
+        self._restoreCallback = null;
+      } else {
+        self.setData({ 'undoState.countdown': count });
+      }
+    }, 1000);
+  },
+
+  executeUndo: function () {
+    if (this._undoTimer) {
+      clearInterval(this._undoTimer);
+      this._undoTimer = null;
+    }
+    if (typeof this._restoreCallback === 'function') {
+      this._restoreCallback();
+      this._restoreCallback = null;
+      try { var haptic = require('../../utils/haptic'); haptic.medium(); } catch (e) {}
+      wx.showToast({ title: '已成功撤销恢复', icon: 'success' });
+    }
+    this.setData({ 'undoState.visible': false });
+  },
+
+  // ── 长列表悬浮回顶 ──
+  onPageScroll: function (e) {
+    var show = e.scrollTop > 350;
+    if (show !== this.data.showBackToTop) {
+      this.setData({ showBackToTop: show });
+    }
+  },
+
+  scrollToTop: function () {
+    wx.pageScrollTo({ scrollTop: 0, duration: 250 });
+    try { var haptic = require('../../utils/haptic'); haptic.selection(); } catch (e) {}
+  },
+
+  // ── 高频常售商品热词置顶 ──
+  _updateFrequentProducts: function () {
+    var all = this._allProducts || this.data.products || [];
+    var freqMap = wx.getStorageSync('pos_freq_counts') || {};
+    var scored = all.map(function (p) {
+      var id = String(p.product_id || p.sku_id);
+      return { product: p, count: freqMap[id] || 0 };
+    });
+    scored.sort(function (a, b) { return b.count - a.count; });
+    var top5 = scored.filter(function (x) { return x.count > 0; }).slice(0, 6).map(function (x) { return x.product; });
+    if (!top5.length && all.length > 0) {
+      top5 = all.slice(0, 4);
+    }
+    this.setData({ frequentProducts: top5 });
+  },
+
+  _recordProductTap: function (product) {
+    if (!product) return;
+    var id = String(product.product_id || product.sku_id);
+    var freqMap = wx.getStorageSync('pos_freq_counts') || {};
+    freqMap[id] = (freqMap[id] || 0) + 1;
+    wx.setStorageSync('pos_freq_counts', freqMap);
+    this._updateFrequentProducts();
+  },
+
+  addFrequentProduct: function (e) {
+    var id = e.currentTarget.dataset.id;
+    var all = this._allProducts || this.data.products || [];
+    var found = all.find(function (p) { return String(p.product_id || p.sku_id) === String(id); });
+    if (found) {
+      this.addToCart(found, found.sale_price || found.price);
+      this._recordProductTap(found);
+    }
+  },
+
+  copyCreditReminder: function (e) {
+    var item = e.currentTarget.dataset.order;
+    if (!item) return;
+    var stall = app.globalData.merchantName || '千摊小铺';
+    var customer = item.customer_name || '客户';
+    var text = '【' + stall + ' 经营对账单】\n尊敬的 ' + customer + '：\n您于 ' + (item.created_at_display || '近期') + ' 在本铺有 1 笔赊账消费，单号 ' + item.order_no + '，金额 ¥' + item.total_amount + '。\n如有疑问请随时核对，祝您生活愉快！';
+    wx.setClipboardData({
+      data: text,
+      success: function () {
+        haptic.medium();
+        wx.showToast({ title: '对账单已复制，可发微信', icon: 'success' });
+      }
+    });
+  },
+
+  toggleBleScale: function () {
+    var self = this;
+    var BleScale = require('../../utils/ble-scale');
+    if (this.data.bleConnected) {
+      BleScale.disconnect();
+      this.setData({ bleConnected: false, bleWeight: '0.00' });
+      wx.showToast({ title: '蓝牙秤已断开', icon: 'none' });
+    } else {
+      wx.showLoading({ title: '搜索蓝牙计价秤…' });
+      BleScale.connect({
+        onWeight: function (weight) {
+          self.setData({ bleWeight: weight });
+          var cart = self.data.cart;
+          if (cart.length === 1 && Number(weight) > 0) {
+            var qty = Number(weight);
+            // 与 addToCart/changeQty 同口径：称重值不得超过当前库存，防止绕过库存上限超卖
+            var maxQty = Number(cart[0].max_qty);
+            if (qty > maxQty + Number.EPSILON) {
+              qty = money(maxQty);
+              // 秤持续推送读数，仅在首次触顶时提示一次，避免 toast 刷屏
+              if (Number(cart[0].quantity) < maxQty - Number.EPSILON) {
+                wx.hideLoading();
+                wx.showToast({ title: '已按库存上限 ' + cart[0].max_qty + cart[0].unit + ' 计', icon: 'none' });
+              }
+            }
+            cart[0].quantity = qty;
+            self.updateCart(cart);
+          }
+        },
+        onConnected: function () {
+          wx.hideLoading();
+          self.setData({ bleConnected: true });
+          haptic.medium();
+          wx.showToast({ title: '蓝牙秤连接成功', icon: 'success' });
+        },
+        onError: function (err) {
+          wx.hideLoading();
+          wx.showToast({ title: err || '请开启蓝牙或确认秤已开机', icon: 'none' });
+        }
+      });
+    }
+  },
+
+  openScaleSimulator: function () {
+    this.setData({ showScaleSimulator: true });
+  },
+  closeScaleSimulator: function () {
+    this.setData({ showScaleSimulator: false });
+  },
+  simulateScaleWeight: function (e) {
+    var weight = String(e.currentTarget.dataset.weight || '0.00');
+    var haptic = require('../../utils/haptic');
+    haptic.medium();
+    this.setData({
+      bleConnected: true,
+      bleWeight: weight,
+      showScaleSimulator: false
+    });
+    var cart = this.data.cart;
+    if (cart.length > 0 && Number(weight) > 0) {
+      var targetIdx = cart.length - 1;
+      var qty = Number(weight);
+      // 与 addToCart/editQty 同口径：模拟秤读数同样不得超过当前库存
+      var maxQty = Number(cart[targetIdx].max_qty);
+      var clamped = qty > maxQty + Number.EPSILON;
+      if (clamped) qty = money(maxQty);
+      cart[targetIdx].quantity = qty;
+      this.updateCart(cart);
+      wx.showToast({
+        title: clamped
+          ? '超过库存，已按上限 ' + cart[targetIdx].max_qty + cart[targetIdx].unit + ' 计'
+          : '已自动称重「' + cart[targetIdx].product_name + '」' + weight + '斤',
+        icon: 'none'
+      });
+    } else {
+      wx.showToast({ title: '秤盘重量: ' + weight + ' 斤', icon: 'none' });
+    }
   },
 
   editDiscount: function () {
@@ -357,9 +1171,8 @@ Page({
     wx.showModal({ title: '整单优惠', editable: true, content: String(this.data.discountAmount), placeholderText: '输入优惠金额', success: function (r) {
       var value = money(r.content);
       if (r.confirm && value >= 0 && value <= self.data.grossAmount) {
-        var payable = money(self.data.grossAmount - value);
-        self.setData({ discountAmount: value, payableAmount: payable, discountText: fmt.money(value), payableText: fmt.money(payable) });
-        self._updatePaySplit();
+        self.setData({ discountAmount: value, discountText: fmt.money(value) });
+        self._refreshTotals();
       }
       else if (r.confirm) wx.showToast({ title: '优惠金额不合法', icon: 'none' });
     }});
@@ -423,38 +1236,81 @@ Page({
       ? (Number(this.data.paySplit.credit || 0) > 0)
       : this.data.paymentMethod === 'credit';
     if (isCredit) {
+      // 熟客集点：赊账单没有真实收款，抵扣态在此清掉（后端 schema 层同样拒绝）
+      if (this.data.usePoints) {
+        this.setData({ usePoints: false });
+        this._refreshTotals();
+        wx.showToast({ title: '赊账订单不支持用点抵扣，已取消', icon: 'none' });
+      }
       // P2：先展示历史客户快捷选择，降低同名异写造成的对账噪音。
-      this._promptCustomerName(function (name) { self.doCheckout(name); });
+      // R28：选中客户后先查信用档案（额度/停赊），超限只提醒、老板可现场放行。
+      this._promptCustomerName(function (name) { self._checkCreditThenCheckout(name); });
     } else {
       this.doCheckout('');
     }
+  },
+
+  _checkCreditThenCheckout: function (customerName) {
+    var self = this;
+    if (!customerName) { this.doCheckout(''); return; }
+    // 组合支付时只有「赊账」部分计入额度；整单赊账则用应收金额
+    var amount = this.data.multiPay
+      ? (Number(this.data.paySplit.credit) || 0)
+      : this.data.payableAmount;
+    if (!(amount > 0)) { this.doCheckout(customerName); return; }
+    app.request({
+      url: '/ops/customers/check-credit', method: 'POST',
+      data: { customer_name: customerName, amount: amount },
+      silentError: true,
+    }).then(function (res) {
+      if (!res || res.allowed) { self.doCheckout(customerName); return; }
+      var lines = [(res.reason || '该客户暂不符合赊账条件') + '。'];
+      if (res.credit_limit != null) {
+        lines.push('当前欠款 ¥' + fmt.money(res.current_balance || 0) + ' · 额度 ¥' + fmt.money(res.credit_limit));
+      }
+      lines.push('仍要赊这笔吗？');
+      wx.showModal({
+        title: '赊账提醒',
+        content: lines.join('\n'),
+        confirmText: '仍要赊账',
+        cancelText: '取消',
+        success: function (r) { if (r.confirm) self.doCheckout(customerName); },
+      });
+    }).catch(function () {
+      // 信用校验失败（离线/接口异常）不阻塞开单，收银优先
+      self.doCheckout(customerName);
+    });
   },
 
   // P2：客户名输入——优先用 ActionSheet 展示历史客户，选「其他」再走手输。
   _promptCustomerName: function (cb) {
     var recents = this.data.recentCustomers || [];
     var self = this;
+    // 预订带入的客户名只服务当前这一单，取用即清，避免下一单误填
+    var presetName = this._presetCustomerName || '';
+    this._presetCustomerName = '';
     if (recents.length > 0) {
       wx.showActionSheet({
         itemList: recents.concat(['其他（手输）']),
         success: function (r) {
           if (r.tapIndex < recents.length) { cb(recents[r.tapIndex]); return; }
           // 选「其他」：进入手输流程
-          self._promptManualCustomerName(cb);
+          self._promptManualCustomerName(cb, presetName);
         },
         fail: function () {
           // 用户取消 ActionSheet 时回退到手输，避免阻塞赊账开单。
-          self._promptManualCustomerName(cb);
+          self._promptManualCustomerName(cb, presetName);
         }
       });
     } else {
-      self._promptManualCustomerName(cb);
+      self._promptManualCustomerName(cb, presetName);
     }
   },
 
-  _promptManualCustomerName: function (cb) {
+  _promptManualCustomerName: function (cb, presetName) {
     wx.showModal({
       title: '赊账客户', editable: true, placeholderText: '例如：张记饭店',
+      content: presetName || '',
       success: function (r) {
         if (r.confirm && String(r.content || '').trim()) cb(String(r.content).trim());
       }
@@ -476,13 +1332,31 @@ Page({
       }
     }
 
+    // 熟客集点：选了熟客则随单带客户名（收款成功后端自动累点）；
+    // 开「用点抵扣」且立减额 ≥1 元时置 deduct_points（赊账单入口已清抵扣态，
+    // 抵扣额与后端 redeem_points_for_order 同口径，随 client_id 幂等可安全补传）。
+    var deductPoints = false;
+    if (this.data.loyaltyCustomer) {
+      customerName = customerName || this.data.loyaltyCustomer.name;
+      if (this.data.usePoints && this.data.loyaltyDiscount >= 1) deductPoints = true;
+    }
+
     var order = {
       client_id: offlineSync.uuidv4(), created_at: new Date().toISOString(), status: 'pending', retries: 0,
+      // H-M02（QA 2026-10-10）：离线单必须归属商户 —— 换商户登录后
+      // syncPendingOrders 只发当前商户的离线单，杜绝「A 摊离线账写进 B 摊账本」。
+      merchant_id: app.getMerchantId() || null,
       // P2-4：组合支付语义标识改为 'combined'（后端已支持；支付明细仍逐笔记 payments）
       payment_method: this.data.multiPay ? 'combined' : this.data.paymentMethod,
       customer_name: customerName,
       discount_amount: this.data.discountAmount, gross: this.data.grossAmount, payable: payable,
-      items: this.data.cart.map(function (item) { return { product_id: item.product_id, sku_id: item.sku_id || null, quantity: item.quantity, unit: item.unit, unit_price: item.unit_price }; })
+      items: this.data.cart.map(function (item) { return { product_id: item.product_id, sku_id: item.sku_id || null, quantity: item.quantity, unit: item.unit, unit_price: item.unit_price }; }),
+      // 预订带入的预订单 id：随离线队列持久化（buildPayload 白名单不外发后端），
+      // 断网开单后即使页面重建（reLaunch/重进），补传成功仍能回写核销——
+      // 修复 2026-11-04：原先只存实例字段，页面销毁后离线单同步成功也无人核销
+      preorder_id: this._presetPreorderId || null,
+      // 熟客集点抵扣标记：随离线队列持久化（buildPayload 白名单外发后端）
+      deduct_points: deductPoints
     };
 
     // Build payment payload
@@ -500,67 +1374,190 @@ Page({
     var payload = {
       client_id: order.client_id, payment_method: order.payment_method,
       customer_name: order.customer_name || null,
-      discount_amount: order.discount_amount, items: order.items
+      discount_amount: order.discount_amount, items: order.items,
+      deduct_points: order.deduct_points === true
     };
     if (order.payments) payload.payments = order.payments;
 
-    app.request({ url: '/pos/orders', method: 'POST', data: payload }).then(function () {
-      self.setData({ submitting: false, cart: [], grossAmount: 0, discountAmount: 0, payableAmount: 0, grossText: '0.00', discountText: '0.00', payableText: '0.00', multiPay: false, paySplit: {} });
+    app.request({ url: '/pos/orders', method: 'POST', data: payload }).then(function (data) {
+      // 集点回执：后端返回 {earned, points} / {redeemed_points, points_discount, points}
+      var loyaltyInfo = data && data.loyalty ? data.loyalty : null;
+      var loyaltyText = '';
+      if (loyaltyInfo) {
+        var parts = [];
+        if (loyaltyInfo.redeemed_points) parts.push('用 ' + loyaltyInfo.redeemed_points + ' 点立减 ¥' + fmt.money(loyaltyInfo.points_discount || 0));
+        if (loyaltyInfo.earned) parts.push('本次 +' + loyaltyInfo.earned + ' 点');
+        if (loyaltyInfo.points != null) parts.push('余 ' + loyaltyInfo.points + ' 点');
+        loyaltyText = parts.join(' · ');
+      }
+      var receipt = {
+        order_no: 'ORD-' + (order.client_id ? order.client_id.slice(0, 8).toUpperCase() : Date.now()),
+        time: new Date().toLocaleTimeString('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        stall: (app.globalData && app.globalData.merchantName) || '千摊智脑 · 智慧生鲜示范摊',
+        customer: customerName || '散客',
+        payment: order.payment_method === 'wechat' ? '微信支付' : order.payment_method === 'cash' ? '现金支付' : order.payment_method === 'credit' ? '客户赊账' : order.payment_method === 'combined' ? '组合支付' : '扫码收银',
+        items: self.data.cart.map(function (it) {
+          return {
+            name: it.product_name || it.sku_name || '优质生鲜品',
+            qty: it.quantity,
+            unit: it.unit || '斤',
+            price: it.unit_price,
+            total: (Number(it.quantity) * Number(it.unit_price)).toFixed(2)
+          };
+        }),
+        gross: self.data.grossAmount,
+        discount: self.data.discountAmount,
+        payable: payable,
+        loyaltyText: loyaltyText,
+        // 订单暂无真实溯源链路：不再伪造随机溯源码与「检测合格」结论，
+        // 小票溯源条（wxml receipt-stamp-wrap）仅在存在真实 traceCode 时渲染
+        traceCode: '',
+        inspectStatus: ''
+      };
+      self.setData({
+        submitting: false,
+        cart: [],
+        grossAmount: 0,
+        discountAmount: 0,
+        payableAmount: 0,
+        grossText: '0.00',
+        discountText: '0.00',
+        payableText: '0.00',
+        multiPay: false,
+        paySplit: {},
+        // 熟客集点态随单清空：徽标/抵扣不残留到下一单
+        loyaltyCustomer: null,
+        usePoints: false,
+        loyaltyDiscount: 0,
+        loyaltyDiscountText: '0.00',
+        receiptData: receipt,
+        showReceiptModal: true
+      });
       wx.showToast({ title: '¥' + order.payable + ' 已入账', icon: 'none' });
+      haptic.medium();
+      self._fulfillPreorderAfterSale(); // MOD-26：开单成功才核销预订单
       self.loadData();
     }).catch(function (err) {
       self.setData({ submitting: false });
       if (err && err.type === 'network_error') {
-        // Offline: queue locally
-        var pending = wx.getStorageSync('pendingPosOrders') || [];
-        pending.unshift(order);
-        wx.setStorageSync('pendingPosOrders', pending);
-        self.setData({ cart: [], grossAmount: 0, discountAmount: 0, payableAmount: 0, grossText: '0.00', discountText: '0.00', payableText: '0.00', multiPay: false, paySplit: {}, pendingCount: self.data.pendingCount + 1 });
-        wx.showToast({ title: '离线保存，网络恢复后自动入账', icon: 'none' });
-        self.loadData();
+        // Offline: queue locally（统一走 pos-offline：client_id 去重 + MAX_ITEMS 容量上限，
+        // 不再裸写 storage——超 1MB 抛错会变成无提示的未处理异常）
+        var enq = posOffline.enqueue(order);
+        self.setData({ cart: [], grossAmount: 0, discountAmount: 0, payableAmount: 0, grossText: '0.00', discountText: '0.00', payableText: '0.00', multiPay: false, paySplit: {}, pendingCount: self.data.pendingCount + 1, loyaltyCustomer: null, usePoints: false, loyaltyDiscount: 0, loyaltyDiscountText: '0.00' });
+        wx.showToast({
+          title: enq.dropped > 0
+            ? '离线保存（队列已满，最旧 ' + enq.dropped + ' 单被移除）'
+            : '离线保存，网络恢复后自动入账',
+          icon: 'none'
+        });
+        haptic.medium();
+      self.loadData();
       } else {
         wx.showToast({ title: (err.body && err.body.detail) || '入账失败', icon: 'none' });
       }
     });
   },
 
+  // 补传统一走 utils/pos-offline：个人中心点「同步」也走同一条队列与流程。
+  // 无归属旧单的标记、业务失败落 failed、断网停止等语义都收在工具层。
   syncPendingOrders: function () {
     var self = this;
     if (this._syncingPos) return;
-    var pending = wx.getStorageSync('pendingPosOrders') || [];
-    var targets = pending.filter(function (x) { return x.status === 'pending'; });
-    if (!targets.length) return;
     this._syncingPos = true;
-    var chain = Promise.resolve();
-    targets.forEach(function (order) {
-      chain = chain.then(function () {
-        var payload = {
-          client_id: order.client_id, payment_method: order.payment_method, customer_name: order.customer_name || null,
-          discount_amount: order.discount_amount, items: order.items
-        };
-        if (order.payments) payload.payments = order.payments;
-        return app.request({ url: '/pos/orders', method: 'POST', data: payload }).then(function () {
-          var list = wx.getStorageSync('pendingPosOrders') || [];
-          list = list.filter(function (x) { return x.client_id !== order.client_id; });
-          wx.setStorageSync('pendingPosOrders', list);
-          wx.showToast({ title: '离线订单已入账 ¥' + order.payable, icon: 'none' });
-        }).catch(function (err) {
-          if (err && err.type !== 'network_error') {
-            var list = wx.getStorageSync('pendingPosOrders') || [];
-            list.forEach(function (x) { if (x.client_id === order.client_id) { x.status = 'failed'; x.error = (err.body && (err.body.detail || err.body.message)) || '入账失败'; } });
-            wx.setStorageSync('pendingPosOrders', list);
-          }
-        });
-      });
+    posOffline.sync({
+      merchantId: app.getMerchantId() || null,
+      request: function (options) { return app.request(options); },
+      onSynced: function (order) {
+        wx.showToast({ title: '离线订单已入账 ¥' + order.payable, icon: 'none' });
+        // 预订带入的离线单：preorder_id 随队列持久化，页面重建后仍能回写核销
+        if (order && order.preorder_id) {
+          // BUG-036：离线补传已按队列 preorder_id 核销，清掉实例字段，
+          // 避免 .then 里 _fulfillPreorderAfterSale 再发一次（409 静默但冗余）
+          if (order.preorder_id === self._presetPreorderId) self._presetPreorderId = null;
+          self._fulfillPreorderById(order.preorder_id);
+        }
+      },
+    }).then(function () {
+      self._syncingPos = false;
+      // MOD-26：在线场景兜底（同页实例内字段还在时按实例字段核销）
+      self._fulfillPreorderAfterSale();
+      self.loadData();
+    }).catch(function () {
+      self._syncingPos = false;
+      self.loadData();
     });
-    chain.then(function () { self._syncingPos = false; self.loadData(); }).catch(function () { self._syncingPos = false; });
   },
 
   retryFailed: function () {
-    var list = wx.getStorageSync('pendingPosOrders') || [];
-    list.forEach(function (x) { if (x.status === 'failed') x.status = 'pending'; });
-    wx.setStorageSync('pendingPosOrders', list);
+    // BUG-026：收口到 pos-offline 封装（storage 读写带 try/catch 兜底），
+    // 且只处理当前商户，不再把其它商户的 failed 单无谓改成 pending。
+    posOffline.retryAllFailed(app.getMerchantId() || null);
     this.syncPendingOrders();
+  },
+
+  // ── 同步失败离线单：查看原因 / 单笔重试 / 删除坏单 ──
+  _refreshFailedOrders: function () {
+    var mid = app.getMerchantId() || null;
+    var list = posOffline.listFailed(mid).map(function (x) {
+      return {
+        client_id: x.client_id,
+        order_no: '本地-' + String(x.client_id || '').slice(0, 8),
+        payableText: fmt.money(x.payable || 0),
+        payment: paymentLabel(x.payment_method),
+        error: x.error || '未知原因',
+      };
+    });
+    this.setData({ failedOrders: list });
+    return list.length;
+  },
+
+  openFailedOrders: function () {
+    if (!this._refreshFailedOrders()) {
+      wx.showToast({ title: '没有同步失败的订单', icon: 'none' });
+      return;
+    }
+    this.setData({ showFailedOrders: true });
+  },
+
+  closeFailedOrders: function () { this.setData({ showFailedOrders: false }); },
+
+  retryOneFailed: function (e) {
+    var id = e.currentTarget.dataset.id;
+    posOffline.retryOne(id);
+    this.setData({ showFailedOrders: false });
+    this.syncPendingOrders();
+  },
+
+  deleteFailedOrder: function (e) {
+    var id = e.currentTarget.dataset.id;
+    var self = this;
+    wx.showModal({
+      title: '删除这笔离线单？',
+      content: '删除后不会入账，也无法恢复。',
+      confirmText: '删除', confirmColor: '#d93a2b',
+      success: function (r) {
+        if (!r.confirm) return;
+        posOffline.removeOne(id);
+        if (!self._refreshFailedOrders()) self.setData({ showFailedOrders: false });
+        self.loadData();
+      },
+    });
+  },
+
+  deleteAllFailed: function () {
+    var self = this;
+    var mid = app.getMerchantId() || null;
+    wx.showModal({
+      title: '删除全部失败离线单？',
+      content: '删除后这些订单不会入账，也无法恢复。',
+      confirmText: '全部删除', confirmColor: '#d93a2b',
+      success: function (r) {
+        if (!r.confirm) return;
+        posOffline.removeAllFailed(mid);
+        self.setData({ showFailedOrders: false, failedOrders: [] });
+        self.loadData();
+      },
+    });
   },
 
   // ==================== 挂单 ====================
@@ -708,11 +1705,24 @@ Page({
   // ==================== 退款 ====================
 
   openRefund: function (e) {
+    // 修复（MOD-63）：无 order_refund 权限的员工点退款入口直接拦截（此前依赖
+    // 提交后 403 toast）
+    if (app.hasPermission && !app.hasPermission('order_refund')) {
+      wx.showToast({ title: '当前身份无退款权限', icon: 'none' });
+      return;
+    }
     var orderId = e.currentTarget.dataset.id;
     var order = this.data.records.find(function (r) { return r.order_id === orderId; });
     if (!order) return;
-    if (order.status === 'held' || order.status === 'pending' || order.status === 'cancelled') {
-      wx.showToast({ title: '当前状态不可退款', icon: 'none' }); return;
+    // 修复（MOD-34②）：failed（同步失败的本地单）没有服务端订单 id，退款请求
+    // 用本地 client_id 必 404「订单不存在」——在打开弹窗前拦截，不让用户填完
+    // 退款原因后才失败
+    if (order.status === 'held' || order.status === 'pending' || order.status === 'cancelled' || order.status === 'failed') {
+      wx.showToast({
+        title: order.status === 'failed' ? '该单尚未同步成功，请先同步后再退款' : '当前状态不可退款',
+        icon: 'none'
+      });
+      return;
     }
     // P2：进入退款弹窗时立即置 loading，避免用户在没加载到明细时提交整单退款。
     this.setData({
@@ -795,6 +1805,7 @@ Page({
     app.request({ url: '/pos/orders/' + order.order_id + '/refund', method: 'POST', data: payload }).then(function (data) {
       self.setData({ refundSubmitting: false, showRefund: false, refundOrder: null, refundPartial: false, refundItems: [] });
       wx.showToast({ title: '已退款 ¥' + data.refunded_amount, icon: 'none' });
+      haptic.medium();
       self.loadData();
     }).catch(function (err) {
       self.setData({ refundSubmitting: false });
@@ -864,6 +1875,66 @@ Page({
           var detail = (err && err.body && err.body.detail) || '日结失败，请重试';
           wx.showToast({ title: detail, icon: 'none', duration: 2500 });
         });
+      }
+    });
+  },
+
+  viewOrderReceipt: function (e) {
+    var item = e.currentTarget.dataset.order;
+    if (!item) return;
+    var receipt = {
+      order_no: item.order_no || ('ORD-' + (item.order_id ? item.order_id.slice(0, 8).toUpperCase() : '20261023')),
+      time: item.created_at_display || '今日',
+      stall: (app.globalData && app.globalData.merchantName) || '千摊智脑 · 智慧生鲜示范摊',
+      customer: item.customer_name || '散客',
+      payment: item.status === 'credit' ? '客户赊账' : (item.payment_method === 'cash' ? '现金支付' : item.payment_method === 'combined' ? '组合支付' : '微信支付'),
+      items: (item.items && item.items.length) ? item.items.map(function (it) {
+        return {
+          name: it.product_name || '生鲜品',
+          qty: it.quantity || 1,
+          unit: it.unit || '斤',
+          total: Number(it.line_total || it.unit_price || item.total_amount).toFixed(2)
+        };
+      }) : [
+        { name: '生鲜果蔬合单', qty: 1, unit: '批', total: Number(item.total_amount).toFixed(2) }
+      ],
+      gross: item.total_amount,
+      discount: item.discount_amount || 0,
+      payable: item.total_amount,
+      // 订单无真实溯源链路时不展示溯源码（伪造码+「快检合格」属虚假合规陈述）
+      traceCode: '',
+      inspectStatus: ''
+    };
+    this.setData({ receiptData: receipt, showReceiptModal: true });
+    haptic.light();
+  },
+
+  closeReceiptModal: function () {
+    this.setData({ showReceiptModal: false });
+  },
+
+  copyReceiptText: function () {
+    var r = this.data.receiptData;
+    if (!r) return;
+    var lines = [
+      '====== ' + r.stall + ' ======',
+      '凭证单号：' + r.order_no,
+      '下单时间：' + r.time,
+      '支付方式：' + r.payment,
+      '------------------------------'
+    ];
+    r.items.forEach(function (it) {
+      lines.push(it.name + '  ' + it.qty + (it.unit || '') + '  小计 ¥' + it.total);
+    });
+    lines.push('------------------------------');
+    if (r.discount > 0) lines.push('整单优惠/抹零：-¥' + r.discount);
+    lines.push('【实收金额】：¥' + r.payable);
+    if (r.traceCode) lines.push('食品安全溯源码：' + r.traceCode);
+    lines.push('感谢惠顾，千摊智脑智慧农贸系统保障食品安全！');
+    wx.setClipboardData({
+      data: lines.join('\n'),
+      success: function () {
+        wx.showToast({ title: '小票已复制，可发微信', icon: 'success' });
       }
     });
   }

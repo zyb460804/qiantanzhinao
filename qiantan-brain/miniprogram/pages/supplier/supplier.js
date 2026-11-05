@@ -1,6 +1,9 @@
-/** 供应商管理 — 档案·评分·关联商品·黑名单 */
+/** 供应商管理 — 列表·新增/编辑·比价
+ *  详情类内容（基本信息/质量评分/关联商品/往来账·对账单/微信订货函/黑名单/停用）
+ *  已下沉至二级页 pages/supplier-detail/supplier-detail（方法逐字搬迁） */
 var app = getApp();
 var skinBehavior = require('../../utils/skin-behavior');
+var PermissionGate = require('../../utils/permission-gate');
 
 function money(v) { return Math.round(Number(v || 0) * 100) / 100; }
 
@@ -35,23 +38,12 @@ Page({
 
     // 统计
     totalCount: 0, avgScore: 0, blacklistedCount: 0,
-
-    // 展开的供应商详情
-    expandedId: '', expandedDetail: null, expandedProducts: [],
+    // 履约看板（真实聚合：on_time_rate/quality_issue_rate/composite_score）
+    perfOnTime: '—', perfQuality: '—', goldCount: 0,
 
     // 新增/编辑表单
     showForm: false, editId: '', form: {},
     formErrors: {},
-
-    // 商品关联表单
-    showProdForm: false, prodForm: { supplier_id: '', sku_id: '', last_price: '', min_order_qty: '' },
-    prodFormSuppliers: [], allSkus: [], skuSearchKeyword: '', filteredSkus: [],
-
-    // 评分中
-    scoringId: '',
-
-    // 黑名单确认
-    showBlacklistConfirm: false, blacklistTarget: null,
 
     // 供应商比价
     showCompare: false,
@@ -67,8 +59,16 @@ Page({
   },
 
   onShow: function () {
+    // MOD-13②：查看门禁放宽——supplier_payment 语义是「付供应商款」，
+    // 会把仅持 purchase_confirm 的采购员整体挡在门外；付款等写操作由后端权限兜底
+    if (!PermissionGate.guard(['supplier_payment', 'purchase_confirm', 'change_price'])) return;
     this.applySkinClass(app.resolveSkin());
     this.loadSuppliers(false);
+  },
+
+  onUnload: function () {
+    // 清掉搜索防抖计时器，避免卸载后仍 setData
+    if (this._searchTimer) { clearTimeout(this._searchTimer); this._searchTimer = null; }
   },
 
   onPullDownRefresh: function () {
@@ -136,11 +136,29 @@ Page({
         ? Math.round(scoredList.reduce(function (sum, s) { return sum + s.composite_score; }, 0) / scoredList.length)
         : 0;
 
+      // 修复（MOD-16）：履约看板改为基于后端真实履约指标聚合
+      // （on_time_rate/quality_issue_rate，catalog.py 逐供应商下发），不再写死
+      // 98.6%/96.2%/¥18,500。聚合口径为「已加载供应商」。
+      var rated = merged.filter(function (s) { return s.on_time_rate != null || s.quality_issue_rate != null; });
+      var perfOnTime = '—';
+      var perfQuality = '—';
+      if (rated.length > 0) {
+        var onTimeSum = 0, onTimeN = 0, qualSum = 0, qualN = 0;
+        rated.forEach(function (s) {
+          if (s.on_time_rate != null) { onTimeSum += Number(s.on_time_rate) || 0; onTimeN += 1; }
+          if (s.quality_issue_rate != null) { qualSum += Number(s.quality_issue_rate) || 0; qualN += 1; }
+        });
+        if (onTimeN) perfOnTime = (onTimeSum / onTimeN).toFixed(1) + '%';
+        if (qualN) perfQuality = Math.max(0, 100 - qualSum / qualN).toFixed(1) + '%';
+      }
+      var goldCount = scoredList.filter(function (s) { return s.composite_score >= 85; }).length;
+
       self.setData({
         suppliers: merged, supplierTotal: totalCount,
         supplierOffset: offset + items.length,
         totalCount: totalCount, avgScore: avgScore,
         blacklistedCount: blacklistedCount,
+        perfOnTime: perfOnTime, perfQuality: perfQuality, goldCount: goldCount,
         loading: false, loadingMore: false, loadError: false
       });
     }).catch(function () {
@@ -173,41 +191,12 @@ Page({
     this.loadSuppliers(false);
   },
 
-  // ── 展开/折叠 ────────────────────────────────────────
+  // ── 进入详情页 ────────────────────────────────────────
 
-  toggleExpand: function (e) {
+  goDetail: function (e) {
     var id = e.currentTarget.dataset.id;
-    var current = this.data.expandedId;
-    if (current === id) {
-      this.setData({ expandedId: '', expandedProducts: [], expandedDetail: null });
-    } else {
-      this.setData({ expandedId: id, expandedProducts: [], expandedDetail: null });
-      this._loadSupplierDetail(id);
-      this._loadSupplierProducts(id);
-    }
-  },
-
-  _loadSupplierDetail: function (supplierId) {
-    var self = this;
-    app.request({ url: '/catalog/suppliers/' + supplierId }).then(function (data) {
-      var d = data || {};
-      self.setData({ expandedDetail: {
-        composite_score: d.composite_score,
-        shortage_rate: d.shortage_rate,
-        return_rate: d.return_rate,
-        quality_issue_rate: d.quality_issue_rate,
-        on_time_rate: d.on_time_rate,
-        total_orders: d.total_orders || 0,
-        current_balance: money(d.current_balance),
-      }});
-    }).catch(function () {});
-  },
-
-  _loadSupplierProducts: function (supplierId) {
-    var self = this;
-    app.request({ url: '/catalog/suppliers/' + supplierId + '/products' }).then(function (data) {
-      self.setData({ expandedProducts: data || [] });
-    }).catch(function () {});
+    if (!id) return;
+    wx.navigateTo({ url: '/pages/supplier-detail/supplier-detail?id=' + id });
   },
 
   // ── 新增/编辑表单 ────────────────────────────────────
@@ -252,6 +241,7 @@ Page({
 
   saveSupplier: function () {
     var self = this, f = this.data.form;
+    if (this.data.submitting) return;
     var errors = {};
 
     if (!f.name || !f.name.trim()) {
@@ -301,190 +291,6 @@ Page({
     }).catch(function (err) {
       self.setData({ submitting: false });
       wx.showToast({ title: (err.body && err.body.detail) || '保存失败', icon: 'none' });
-    });
-  },
-
-  // ── 停用/删除 ────────────────────────────────────────
-
-  deactivateSupplier: function (e) {
-    var id = e.currentTarget.dataset.id;
-    var name = e.currentTarget.dataset.name;
-    var self = this;
-    wx.showModal({
-      title: '停用供应商',
-      content: '确认停用「' + name + '」？停用后不会出现在采购等选择列表中。',
-      confirmText: '确认停用',
-      confirmColor: '#d93a2b',
-      success: function (r) {
-        if (!r.confirm) return;
-        app.request({ url: '/catalog/suppliers/' + id, method: 'DELETE' }).then(function () {
-          wx.showToast({ title: '已停用', icon: 'none' });
-          self.setData({ expandedId: '' });
-          self.loadSuppliers();
-        }).catch(function () {
-          wx.showToast({ title: '停用失败', icon: 'none' });
-        });
-      }
-    });
-  },
-
-  // ── 黑名单 ────────────────────────────────────────────
-
-  toggleBlacklist: function (e) {
-    var id = e.currentTarget.dataset.id;
-    var s = this.data.suppliers.find(function (x) { return x.supplier_id === id; });
-    if (!s) return;
-    this.setData({
-      showBlacklistConfirm: true,
-      blacklistTarget: { id: id, name: s.name, is_blacklisted: s.is_blacklisted }
-    });
-  },
-
-  confirmBlacklist: function () {
-    var t = this.data.blacklistTarget;
-    if (!t) return;
-    var self = this;
-    var newVal = !t.is_blacklisted;
-    app.request({
-      url: '/catalog/suppliers/' + t.id, method: 'PUT',
-      data: { is_blacklisted: newVal }
-    }).then(function () {
-      self.setData({ showBlacklistConfirm: false, blacklistTarget: null });
-      wx.showToast({ title: newVal ? '已加入黑名单' : '已移出黑名单', icon: 'success' });
-      self.loadSuppliers();
-    }).catch(function () {
-      self.setData({ showBlacklistConfirm: false, blacklistTarget: null });
-      wx.showToast({ title: '操作失败', icon: 'none' });
-    });
-  },
-
-  cancelBlacklist: function () {
-    this.setData({ showBlacklistConfirm: false, blacklistTarget: null });
-  },
-
-  // ── 评分 ──────────────────────────────────────────────
-
-  recalculateScore: function (e) {
-    var id = e.currentTarget.dataset.id;
-    var self = this;
-    this.setData({ scoringId: id });
-    app.request({ url: '/catalog/suppliers/' + id + '/recalculate-score', method: 'POST', data: {} }).then(function (data) {
-      self.setData({ scoringId: '' });
-      var score = data && data.composite_score;
-      wx.showToast({
-        title: score != null ? '综合评分 ' + score.toFixed(1) : '暂无采购记录',
-        icon: score != null ? 'success' : 'none'
-      });
-      self.loadSuppliers();
-      // refresh expanded detail
-      if (self.data.expandedId === id) {
-        self._loadSupplierDetail(id);
-      }
-    }).catch(function (err) {
-      self.setData({ scoringId: '' });
-      wx.showToast({ title: (err.body && err.body.detail) || '评分失败', icon: 'none' });
-    });
-  },
-
-  // ── 商品关联 ──────────────────────────────────────────
-
-  openProdForm: function (e) {
-    var supplierId = e ? e.currentTarget.dataset.id : this.data.expandedId;
-    var self = this;
-    this.setData({
-      showProdForm: true,
-      prodForm: { supplier_id: supplierId, sku_id: '', last_price: '', min_order_qty: '' },
-      skuSearchKeyword: '', filteredSkus: [], allSkus: [],
-    });
-    // 初始加载全部 SKU（N8 分页生效后由 fetchAllSkus 按页拉全量），搜索走本地过滤
-    this._fetchSkus('');
-  },
-
-  // SKU 检索，带 300ms 防抖。N8 适配：列表接口分页生效（旧 limit/keyword
-  // 参数本就被后端忽略），改为按页拉全量 + 本地关键字过滤，搜索框恢复可用。
-  _fetchSkus: function (keyword) {
-    var self = this;
-    if (this._skuSearchTimer) clearTimeout(this._skuSearchTimer);
-    this._skuSearchTimer = setTimeout(function () {
-      app.fetchAllSkus().then(function (data) {
-        var skus = (data || []).map(function (s) {
-          return { sku_id: s.sku_id, name: s.name, _initial: (s.name || '商').slice(0, 1) };
-        });
-        var kw = (keyword || '').toLowerCase();
-        var filtered = kw ? skus.filter(function (s) {
-          return (s.name || '').toLowerCase().indexOf(kw) !== -1;
-        }) : skus;
-        self.setData({ allSkus: skus, filteredSkus: filtered });
-      }).catch(function () {});
-    }, 300);
-  },
-
-  closeProdForm: function () {
-    this.setData({ showProdForm: false });
-  },
-
-  onProdField: function (e) {
-    var f = e.currentTarget.dataset.field;
-    var form = this.data.prodForm;
-    form[f] = e.detail.value;
-    this.setData({ prodForm: form });
-  },
-
-  onSkuSearch: function (e) {
-    var kw = (e.detail.value || '').trim();
-    this.setData({ skuSearchKeyword: kw });
-    // 服务端增量搜索，避免本地全量过滤造成的卡顿
-    this._fetchSkus(kw);
-  },
-
-  pickSku: function (e) {
-    var form = this.data.prodForm;
-    form.sku_id = e.currentTarget.dataset.id;
-    form._skuName = e.currentTarget.dataset.name;
-    this.setData({ prodForm: form });
-  },
-
-  saveProd: function () {
-    var self = this, f = this.data.prodForm;
-    if (!f.supplier_id) { wx.showToast({ title: '供应商ID缺失', icon: 'none' }); return; }
-    if (!f.sku_id) { wx.showToast({ title: '请选择商品', icon: 'none' }); return; }
-    var lastPrice = f.last_price === '' ? null : Number(f.last_price);
-    var minQty = f.min_order_qty === '' ? null : Number(f.min_order_qty);
-    if ((lastPrice !== null && (!isFinite(lastPrice) || lastPrice < 0)) ||
-        (minQty !== null && (!isFinite(minQty) || minQty <= 0))) {
-      wx.showToast({ title: '价格不能为负，起订量必须大于0', icon: 'none' }); return;
-    }
-    var payload = {
-      sku_id: f.sku_id,
-      last_price: lastPrice,
-      min_order_qty: minQty,
-    };
-    app.request({
-      url: '/catalog/suppliers/' + f.supplier_id + '/products', method: 'POST', data: payload
-    }).then(function () {
-      self.setData({ showProdForm: false });
-      wx.showToast({ title: '已关联', icon: 'success' });
-      self._loadSupplierProducts(f.supplier_id);
-    }).catch(function () {
-      wx.showToast({ title: '关联失败', icon: 'none' });
-    });
-  },
-
-  removeProd: function (e) {
-    var id = e.currentTarget.dataset.id;
-    var supplierId = this.data.expandedId;
-    var self = this;
-    wx.showModal({
-      title: '解除关联',
-      content: '确认解除该商品与供应商的关联？',
-      success: function (r) {
-        if (!r.confirm) return;
-        app.request({ url: '/catalog/supplier-products/' + id, method: 'DELETE' }).then(function () {
-          self._loadSupplierProducts(supplierId);
-        }).catch(function () {
-          wx.showToast({ title: '解除失败', icon: 'none' });
-        });
-      }
     });
   },
 
@@ -651,15 +457,6 @@ Page({
   },
 
   // ── 导航 ──────────────────────────────────────────────
-
-  viewStatement: function (e) {
-    var id = e.currentTarget.dataset.id;
-    wx.navigateTo({ url: '/pages/purchase/purchase?statement=' + id });
-  },
-
-  goPurchase: function () {
-    wx.navigateTo({ url: '/pages/purchase/purchase' });
-  },
 
   goHome: function () {
     wx.switchTab({ url: '/pages/index/index' });

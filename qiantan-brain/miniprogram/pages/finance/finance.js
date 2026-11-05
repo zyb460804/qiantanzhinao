@@ -1,5 +1,6 @@
 /** 财务 v3.2 — 费用、月报、发票与支付渠道对账 */
 var app = getApp();
+var PermissionGate = require('../../utils/permission-gate');
 
 function localDate(d) {
   d = d || new Date();
@@ -15,49 +16,109 @@ Page({
     // 费用
     expenses: [], showExpForm: false,
     expForm: { category: 'rent', amount: '', description: '', expense_date: '', payment_method: 'cash' },
+    evaluatedAmountText: '',
     expFilterPeriod: 'current', expFilterCategory: 'all',
+    expCustomStart: localDate(), expCustomEnd: localDate(),
+    hideZeroNoise: true, onlyLargeAmount: false,
+    noiseCount: 0, rawExpensesCount: 0, filteredExpensesTotalText: '0.00',
+    undoState: { visible: false, title: '', countdown: 3 },
+    showBackToTop: false,
     // 月报
     month: localMonth(), monthlyReport: null, reportLoading: false,
     financeBars: [],
     // 发票
     invoices: [], showInvForm: false, expenseSubmitting: false, invoiceSubmitting: false,
     invForm: { invoice_number: '', supplier_name: '', amount: '', invoice_date: '' },
+    invPeriod: 'all',
     // 支付对账
     reconDate: localDate(), reconChannel: 'wechat', reconLoading: false, reconUploading: false,
     reconTasks: [], reconResult: null, reconDifferences: [], selectedReconTaskId: '',
+    reconPeriod: 'all',
     // 帮工分账（T3）：权限 view_profit（owner/manager），无权限整块隐藏
     // finTabs 预置全量避免首帧闪空，onShow 按身份重建
+    // v5 轻量重组（2026-10-24）：查钱三件套（费用/月报/对账）在前，工具（钱箱/发票/分账/导出）在后；
+    // 文案精简防 7 tab 在窄屏挤压
     finTabs: [
-      { k: 'expenses', l: '费用' }, { k: 'report', l: '月报' }, { k: 'invoices', l: '发票' },
-      { k: 'recon', l: '对账' }, { k: 'shares', l: '分账' }, { k: 'export', l: '导出' },
+      { k: 'expenses', l: '费用' }, { k: 'report', l: '月报' }, { k: 'recon', l: '对账' },
+      { k: 'cashdrawer', l: '钱箱' }, { k: 'invoices', l: '发票' }, { k: 'shares', l: '分账' }, { k: 'export', l: '导出' },
     ],
     canViewShares: true,
     sharesDate: localDate(), shares: [], sharesTotal: 0, sharesCount: 0, hasPercentShare: false,
     sharesLoading: false, sharesLoaded: false, sharesError: false,
     showShareForm: false, shareSubmitting: false, staffOptions: [],
     shareForm: { staff_name: '', staff_id: null, basis: 'fixed', amount: '', note: '' },
+
+    // 现金钱箱点钞盘点器
+    cashDenominations: [
+      { key: 'd100', label: '100元', value: 100, count: 5, type: 'note' },
+      { key: 'd50',  label: '50元',  value: 50,  count: 4, type: 'note' },
+      { key: 'd20',  label: '20元',  value: 20,  count: 8, type: 'note' },
+      { key: 'd10',  label: '10元',  value: 10,  count: 12, type: 'note' },
+      { key: 'd5',   label: '5元',   value: 5,   count: 10, type: 'note' },
+      { key: 'd1',   label: '1元',   value: 1,   count: 25, type: 'coin' },
+      { key: 'd05',  label: '5角',   value: 0.5, count: 14, type: 'coin' },
+      { key: 'd01',  label: '1角',   value: 0.1, count: 10, type: 'coin' },
+    ],
+    floatCash: 200.0, // 备用找零金（摊主可在钱箱页点按修改）
+    systemCashExpected: 0, // 系统记录的今日现金收入：进钱箱 tab 实时拉取日结接口，不再写死演示值
+    systemCashExpectedLoaded: false, // 应收现金是否取数成功（失败时禁用账实比对，防假基数交割）
+    totalActualCash: 0,
+    netCashToBank: 0,
+    cashDiscrepancy: 0,
+    showCashAuditModal: false,
+    cashAuditVoucherText: '',
   },
 
   onShow: function () {
+    // 财务任一权限即可进入（费用/日结/导出）；无权限员工直接回退
+    if (!PermissionGate.guard(['view_profit', 'daily_settle', 'export_data'])) return;
     var skin = app.resolveSkin();
     // 分账权限：owner 全权；员工身份按 currentStaff.permissions 判 view_profit
     var canShares = app.hasPermission('view_profit');
+    var finTabs = this._buildTabs(canShares);
     var patch = {
       skin: 'skin-' + skin, skinLabel: app.getSkinLabel(skin), month: this.data.month || localMonth(),
-      canViewShares: canShares, finTabs: this._buildTabs(canShares), sharesDate: localDate(),
+      uiDark: app.globalData.theme === 'dark',
+      elderMode: !!app.globalData.elderMode,
+      canViewShares: canShares, finTabs: finTabs, sharesDate: localDate(),
     };
-    // 身份切换后权限被收回时，停在分账 tab 会看到空白 → 回退费用
-    if (!canShares && this.data.tab === 'shares') patch.tab = 'expenses';
+    // MOD-13①：当前 tab 不在本次权限构建的 tab 集合内（身份切换/权限被收回/
+    // 仅持 export_data 的默认 tab）→ 回退到第一个可用 tab，避免整屏 403
+    var curTab = this.data.tab;
+    var tabAvailable = finTabs.some(function (t) { return t.k === curTab; });
+    if (!tabAvailable && finTabs.length) patch.tab = finTabs[0].k;
     this.setData(patch);
     this.loadTab();
+    // hero「本月净利」不该只在月报 tab 有数：进页预取一次（view_profit 门内才拉，避免员工 403 弹错）
+    if (canShares && this.data.tab !== 'report' && !this.data.reportLoaded) this.loadReport();
+    // hero「归档发票」同理：发票计数无权限门，进页预取一次
+    if (this.data.tab !== 'invoices' && !this.data.invoicesLoaded) this.loadInvoices();
   },
 
-  // 财务 tab 列表按权限构建：无 view_profit 时不出现「分账」入口
+  onUnload: function () {
+    // 撤销倒计时是页内计时器，卸载后继续跑会对已销毁页面 setData；
+    // 此时用户已看不到撤销条，按「等待期满」语义立即提交删除，避免删单静默丢失。
+    if (this._undoTimer) {
+      clearInterval(this._undoTimer);
+      this._undoTimer = null;
+    }
+    if (this._pendingDeleteId) {
+      this._flushPendingDelete();
+    }
+  },
+
+  // 财务 tab 列表按权限构建：无 view_profit 时不出现「费用/月报/分账」入口，
+  // 无 daily_settle 时不出现「对账」——这三 tab 后端挂对应权限，进了只吃 403
+  // （MOD-13①：仅持 export_data 的 market_admin 此前在费用/月报 tab 恒 403 无限循环）
   _buildTabs: function (canShares) {
-    var tabs = [
-      { k: 'expenses', l: '费用' }, { k: 'report', l: '月报' }, { k: 'invoices', l: '发票' },
-      { k: 'recon', l: '对账' },
-    ];
+    var canProfit = app.hasPermission('view_profit');
+    var canSettle = app.hasPermission('daily_settle');
+    var tabs = [];
+    if (canProfit) tabs.push({ k: 'expenses', l: '费用' });
+    if (canProfit) tabs.push({ k: 'report', l: '月报' });
+    if (canSettle) tabs.push({ k: 'recon', l: '对账' });
+    tabs.push({ k: 'cashdrawer', l: '钱箱' });
+    tabs.push({ k: 'invoices', l: '发票' });
     if (canShares) tabs.push({ k: 'shares', l: '分账' });
     tabs.push({ k: 'export', l: '导出' });
     return tabs;
@@ -66,6 +127,123 @@ Page({
   switchTab: function (e) {
     this.setData({ tab: e.currentTarget.dataset.tab });
     this.loadTab();
+  },
+
+  // ── 现金钱箱点钞盘点器 ──
+  calcCashTotals: function () {
+    var denoms = this.data.cashDenominations;
+    var totalActual = 0;
+    denoms.forEach(function (d) {
+      totalActual += (d.value * (d.count || 0));
+    });
+    totalActual = Math.round(totalActual * 100) / 100;
+    var floatCash = Number(this.data.floatCash) || 0;
+    var netCash = Math.round((totalActual - floatCash) * 100) / 100;
+    var expected = Number(this.data.systemCashExpected) || 0;
+    var discrepancy = Math.round((netCash - expected) * 100) / 100;
+
+    this.setData({
+      totalActualCash: totalActual.toFixed(2),
+      netCashToBank: netCash.toFixed(2),
+      cashDiscrepancy: discrepancy.toFixed(2)
+    });
+  },
+
+  onDenomStep: function (e) {
+    var key = e.currentTarget.dataset.key;
+    var step = Number(e.currentTarget.dataset.step) || 1;
+    var denoms = this.data.cashDenominations.slice();
+    var target = denoms.find(function (d) { return d.key === key; });
+    if (target) {
+      target.count = Math.max(0, (target.count || 0) + step);
+      this.setData({ cashDenominations: denoms });
+      this.calcCashTotals();
+      try { var haptic = require('../../utils/haptic'); haptic.selection(); } catch (e) {}
+    }
+  },
+
+  onResetCashCounts: function () {
+    var denoms = this.data.cashDenominations.map(function (d) {
+      return Object.assign({}, d, { count: 0 });
+    });
+    this.setData({ cashDenominations: denoms });
+    this.calcCashTotals();
+    try { var haptic = require('../../utils/haptic'); haptic.selection(); } catch (e) {}
+    wx.showToast({ title: '已清零', icon: 'none' });
+  },
+
+  onFillDemoCashCounts: function () {
+    var denoms = [
+      { key: 'd100', label: '100元', value: 100, count: 5, type: 'note' },
+      { key: 'd50',  label: '50元',  value: 50,  count: 4, type: 'note' },
+      { key: 'd20',  label: '20元',  value: 20,  count: 8, type: 'note' },
+      { key: 'd10',  label: '10元',  value: 10,  count: 12, type: 'note' },
+      { key: 'd5',   label: '5元',   value: 5,   count: 10, type: 'note' },
+      { key: 'd1',   label: '1元',   value: 1,   count: 25, type: 'coin' },
+      { key: 'd05',  label: '5角',   value: 0.5, count: 14, type: 'coin' },
+      { key: 'd01',  label: '1角',   value: 0.1, count: 10, type: 'coin' },
+    ];
+    this.setData({ cashDenominations: denoms });
+    this.calcCashTotals();
+    try { var haptic = require('../../utils/haptic'); haptic.success(); } catch (e) {}
+    wx.showToast({ title: '已填入示范盘点', icon: 'success' });
+  },
+
+  openCashAuditModal: function () {
+    // 应收现金未取到（接口失败/无权限）时不生成交割单——交割单差异行若按 0 基数
+    // 计算「账实相符」会误导摊主按假数交割
+    if (!this.data.systemCashExpectedLoaded) {
+      wx.showToast({ title: '系统应收现金未获取，无法核算差异', icon: 'none' });
+      return;
+    }
+    try { var haptic = require('../../utils/haptic'); haptic.success(); } catch (e) {}
+    var denoms = this.data.cashDenominations;
+    var merchant = (app.globalData && app.globalData.merchantName) || '千摊智脑示范生鲜摊';
+    var d = new Date();
+    var timeStr = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate() + ' ' + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes();
+
+    var lines = [
+      '🧾【' + merchant + ' · 晚市钱箱现金盘点审计交割单】',
+      '盘点时间：' + timeStr,
+      '--------------------------------',
+      '【实物现钞清点明细】'
+    ];
+    denoms.forEach(function (dm) {
+      if (dm.count > 0) {
+        lines.push('  • ' + dm.label + ' × ' + dm.count + ' 张/枚 = ¥' + (dm.value * dm.count).toFixed(2));
+      }
+    });
+    lines.push('--------------------------------');
+    lines.push('钱箱实存总计：¥' + this.data.totalActualCash);
+    lines.push('留存找零备用金：¥' + Number(this.data.floatCash).toFixed(2));
+    lines.push('今日应缴净现金：¥' + this.data.netCashToBank);
+    lines.push('系统应收现金流水：¥' + Number(this.data.systemCashExpected).toFixed(2));
+    var disc = Number(this.data.cashDiscrepancy);
+    var discText = disc === 0 ? '✓ 账实完全相符 (0 误差)' : disc > 0 ? ('+¥' + disc.toFixed(2) + ' (盘盈)') : ('-¥' + Math.abs(disc).toFixed(2) + ' (盘亏)');
+    lines.push('盘点差异核算：' + discText);
+    lines.push('--------------------------------');
+    lines.push('交接确认：盘点人已核验，现钞如数锁入保险箱。');
+
+    this.setData({
+      showCashAuditModal: true,
+      cashAuditVoucherText: lines.join('\n')
+    });
+  },
+
+  closeCashAuditModal: function () {
+    this.setData({ showCashAuditModal: false });
+  },
+
+  copyCashAuditText: function () {
+    var self = this;
+    try { var haptic = require('../../utils/haptic'); haptic.success(); } catch (e) {}
+    wx.setClipboardData({
+      data: this.data.cashAuditVoucherText,
+      success: function () {
+        wx.showToast({ title: '审计单已复制', icon: 'success' });
+        self.setData({ showCashAuditModal: false });
+      }
+    });
   },
 
   // ── 数据导出：财务页直接导出费用/发票/对账，不再跳经营管理页 ──
@@ -122,26 +300,79 @@ Page({
   loadTab: function () {
     if (this.data.tab === 'expenses') this.loadExpenses();
     else if (this.data.tab === 'report') this.loadReport();
+    else if (this.data.tab === 'cashdrawer') { this.calcCashTotals(); this.loadCashExpected(); }
     else if (this.data.tab === 'invoices') this.loadInvoices();
     else if (this.data.tab === 'recon') this.loadReconciliation();
     else if (this.data.tab === 'shares') this.loadShares();
   },
 
-  // ── 费用 ──
+  // 钱箱「今日系统现金应收」真实取数：GET /pos/daily-settlement/{today}.cash_amount。
+  // 原实现写死 865.0 演示值，摊主据此交割会掩盖真实账实差异。
+  // silentError：仅持 daily_settle/export_data 的员工无 view_profit 会 403，不弹全局提示。
+  loadCashExpected: function () {
+    var self = this;
+    app.request({ url: '/pos/daily-settlement/' + localDate(), silentError: true })
+      .then(function (d) {
+        var cash = d && d.cash_amount != null ? Number(d.cash_amount) : 0;
+        self.setData({ systemCashExpected: cash.toFixed(2), systemCashExpectedLoaded: true });
+        self.calcCashTotals();
+      })
+      .catch(function () {
+        // 取数失败：置 0 并标记未加载，账实比对/交割单据此禁用而非拿假基数计算
+        self.setData({ systemCashExpected: '0.00', systemCashExpectedLoaded: false });
+        self.calcCashTotals();
+      });
+  },
+
+  // 备用找零金编辑入口：floatCash 参与差额核算，必须可由摊主按实际留存修改
+  editFloatCash: function () {
+    var self = this;
+    wx.showModal({
+      title: '设置留存找零金',
+      editable: true,
+      placeholderText: '请输入金额（元）',
+      content: String(this.data.floatCash || ''),
+      success: function (res) {
+        if (!res.confirm) return;
+        var v = Number((res.content || '').trim());
+        if (!isFinite(v) || v < 0 || v > 100000) { wx.showToast({ title: '请输入 0~100000 的金额', icon: 'none' }); return; }
+        self.setData({ floatCash: v });
+        self.calcCashTotals();
+      }
+    });
+  },
+
+  // ── 费用（支持时间快捷预设、自定义区间、过滤杂音与倒序线索） ──
   loadExpenses: function () {
     var self = this, today = new Date();
     var year = today.getFullYear();
     var month = today.getMonth();
-    var start;
-    var end;
+    var start, end;
     var period = this.data.expFilterPeriod;
-    if (period === 'last') {
+
+    if (period === 'today') {
+      start = today;
+      end = today;
+    } else if (period === 'yesterday') {
+      var yday = new Date(today.getTime() - 86400000);
+      start = yday;
+      end = yday;
+    } else if (period === 'week') {
+      var weekAgo = new Date(today.getTime() - 6 * 86400000);
+      start = weekAgo;
+      end = today;
+    } else if (period === 'last') {
       start = new Date(year, month - 1, 1);
       end = new Date(year, month, 0);
     } else if (period === '3months') {
       start = new Date(year, month - 2, 1);
       end = today;
-    } else {
+    } else if (period === 'custom') {
+      var sStr = this.data.expCustomStart || localDate(today);
+      var eStr = this.data.expCustomEnd || localDate(today);
+      start = new Date(sStr.replace(/-/g, '/'));
+      end = new Date(eStr.replace(/-/g, '/'));
+    } else { // 'current' 本月
       start = new Date(year, month, 1);
       end = today;
     }
@@ -151,44 +382,191 @@ Page({
       url: '/expenses',
       data: { start: localDate(start), end: localDate(end) },
     }).then(function (data) {
-      var list = data || [];
+      var rawList = data || [];
+      var todayStr = localDate();
+      var ydayStr = localDate(new Date(Date.now() - 86400000));
+
+      // 倒序线索：最新日期与最新记录置顶
+      rawList.sort(function (a, b) {
+        var dDiff = (b.expense_date || '').localeCompare(a.expense_date || '');
+        if (dDiff !== 0) return dDiff;
+        return (Number(b.id) || 0) - (Number(a.id) || 0);
+      });
+
       var cat = self.data.expFilterCategory;
-      if (cat !== 'all') list = list.filter(function (e) { return e.category === cat; });
-      self.setData({ expenses: list, loading: false, expensesLoaded: true, loadError: false });
+      var hideZero = self.data.hideZeroNoise;
+      var onlyLarge = self.data.onlyLargeAmount;
+
+      var filtered = rawList.filter(function (e) {
+        var amt = Number(e.amount) || 0;
+        // 类别筛选
+        if (cat !== 'all' && e.category !== cat) return false;
+        // 过滤0元与微额杂音
+        if (hideZero && amt <= 0) return false;
+        // 仅看大额
+        if (onlyLarge && amt < 100) return false;
+        return true;
+      });
+
+      var noiseCount = rawList.length - filtered.length;
+      var totalSum = 0;
+
+      // 丰富展示字段与倒序时间线索
+      var processed = filtered.map(function (item) {
+        var copy = {};
+        Object.keys(item).forEach(function (k) { copy[k] = item[k]; });
+        var amt = Number(copy.amount) || 0;
+        totalSum += amt;
+        copy.amountText = amt.toFixed(2);
+
+        // 倒序时间徽章线索
+        var d = copy.expense_date || '';
+        if (d === todayStr) {
+          copy.timeClue = '今日';
+          copy.timeClueTone = 'today';
+        } else if (d === ydayStr) {
+          copy.timeClue = '昨日';
+          copy.timeClueTone = 'yesterday';
+        } else if (d) {
+          copy.timeClue = d.slice(5); // '10-23'
+          copy.timeClueTone = 'earlier';
+        } else {
+          copy.timeClue = '未设';
+          copy.timeClueTone = 'none';
+        }
+
+        // 类别图标映射
+        var iconMap = {
+          rent: '🏠',
+          utility: '⚡',
+          labor: '👷',
+          fee: '💳',
+          other: '📦'
+        };
+        copy.categoryGlyph = iconMap[copy.category] || '📦';
+        copy.categoryLabel = copy.category === 'rent' ? '租金' :
+          copy.category === 'utility' ? '水电' :
+          copy.category === 'labor' ? '人工' :
+          copy.category === 'fee' ? '手续费' : '其他';
+
+        return copy;
+      });
+
+      self.setData({
+        expenses: processed,
+        rawExpensesCount: rawList.length,
+        noiseCount: noiseCount,
+        filteredExpensesTotalText: totalSum.toFixed(2),
+        loading: false,
+        expensesLoaded: true,
+        loadError: false,
+      });
     }).catch(function () {
       self.setData({ expenses: [], loading: false, expensesLoaded: false, loadError: true });
       wx.showToast({ title: '费用加载失败', icon: 'none' });
     });
   },
 
-  changeExpPeriod: function (e) { this.setData({ expFilterPeriod: e.currentTarget.dataset.period }); this.loadExpenses(); },
-  changeExpCat: function (e) { this.setData({ expFilterCategory: e.currentTarget.dataset.cat }); this.loadExpenses(); },
+  changeExpPeriod: function (e) {
+    this.setData({ expFilterPeriod: e.currentTarget.dataset.period });
+    this.loadExpenses();
+  },
+  changeExpCat: function (e) {
+    this.setData({ expFilterCategory: e.currentTarget.dataset.cat });
+    this.loadExpenses();
+  },
+  changeExpCustomStart: function (e) {
+    this.setData({ expCustomStart: e.detail.value, expFilterPeriod: 'custom' });
+    this.loadExpenses();
+  },
+  changeExpCustomEnd: function (e) {
+    this.setData({ expCustomEnd: e.detail.value, expFilterPeriod: 'custom' });
+    this.loadExpenses();
+  },
+  toggleHideZeroNoise: function () {
+    this.setData({ hideZeroNoise: !this.data.hideZeroNoise });
+    this.loadExpenses();
+  },
+  toggleOnlyLargeAmount: function () {
+    this.setData({ onlyLargeAmount: !this.data.onlyLargeAmount });
+    this.loadExpenses();
+  },
+  resetExpFilters: function () {
+    this.setData({
+      expFilterPeriod: 'current',
+      expFilterCategory: 'all',
+      hideZeroNoise: true,
+      onlyLargeAmount: false,
+    });
+    this.loadExpenses();
+  },
 
   openExpForm: function () {
-    this.setData({ showExpForm: true, expForm: { category: 'rent', amount: '', description: '', expense_date: localDate(), payment_method: 'cash' } });
+    this.setData({ showExpForm: true, evaluatedAmountText: '', expForm: { category: 'rent', amount: '', description: '', expense_date: localDate(), payment_method: 'cash' } });
   },
-  closeExpForm: function () { if (!this.data.expenseSubmitting) this.setData({ showExpForm: false }); },
+  closeExpForm: function () { if (!this.data.expenseSubmitting) this.setData({ showExpForm: false, evaluatedAmountText: '' }); },
   // 阻止弹窗内部点击冒泡到遮罩层，保证金额等输入框保持焦点。
   stopMaskTap: function () {},
+
+  // ── 安全嵌入式加减计算器 ──
+  _evalFormula: function (str) {
+    if (!str) return 0;
+    var s = String(str).replace(/[^\d\.\+\-\*\/]/g, '').trim();
+    if (!s) return 0;
+    if (!/[\+\-\*\/]/.test(s)) return Number(s) || 0;
+    try {
+      var tokens = s.match(/(\d+(?:\.\d+)?|[\+\-\*\/])/g);
+      if (!tokens || !tokens.length) return 0;
+      var values = [Number(tokens[0])];
+      var ops = [];
+      for (var i = 1; i < tokens.length; i += 2) {
+        var op = tokens[i];
+        var val = Number(tokens[i + 1]);
+        if (isNaN(val)) break;
+        if (op === '*') {
+          values[values.length - 1] = values[values.length - 1] * val;
+        } else if (op === '/') {
+          values[values.length - 1] = val !== 0 ? (values[values.length - 1] / val) : values[values.length - 1];
+        } else {
+          ops.push(op);
+          values.push(val);
+        }
+      }
+      var res = values[0];
+      for (var j = 0; j < ops.length; j++) {
+        if (ops[j] === '+') res += values[j + 1];
+        else if (ops[j] === '-') res -= values[j + 1];
+      }
+      return Math.round(res * 100) / 100;
+    } catch (e) {
+      return Number(str) || 0;
+    }
+  },
+
   onExpField: function (e) {
     var f = e.currentTarget.dataset.field;
-    // type-chip 点击时 e.detail.value 为 undefined,从 dataset.val 读取
     var v = (e.detail.value !== undefined && e.detail.value !== null) ? e.detail.value : e.currentTarget.dataset.val;
     var update = {};
     update['expForm.' + f] = v;
+    if (f === 'amount') {
+      var calcVal = this._evalFormula(v);
+      update.evaluatedAmountText = (calcVal > 0 && /[\+\-\*\/]/.test(String(v))) ? ('= ¥' + calcVal.toFixed(2)) : '';
+    }
     this.setData(update);
   },
 
   saveExpense: function () {
     var self = this, ef = this.data.expForm;
     if (this.data.expenseSubmitting) return;
-    var amount = Number(ef.amount);
+    var amount = this._evalFormula(ef.amount);
     // M6：isFinite 拦截 NaN/Infinity（如 1e999），金额上界 1000 万，防异常值落库
-    if (!isFinite(amount) || amount <= 0 || amount > 1e7) { wx.showToast({ title: '请输入有效金额（不超过1000万）', icon: 'none' }); return; }
+    // 修复（MOD-42）：上界与后端 expense.MAX_EXPENSE_AMOUNT（100 万）对齐——
+    // 原前端放行 ≤1000 万，100万~1000万区间后端 422 且两端口径互相矛盾
+    if (!isFinite(amount) || amount <= 0 || amount > 1e6) { wx.showToast({ title: '请输入有效金额（不超过100万）', icon: 'none' }); return; }
     this.setData({ expenseSubmitting: true });
     var payload = {}; Object.keys(ef).forEach(function (key) { payload[key] = ef[key]; }); payload.amount = amount;
     app.request({ url: '/expenses', method: 'POST', data: payload }).then(function () {
-      self.setData({ showExpForm: false, expenseSubmitting: false });
+      self.setData({ showExpForm: false, expenseSubmitting: false, evaluatedAmountText: '' });
       wx.showToast({ title: '已记录', icon: 'success' });
       self.loadExpenses();
     }).catch(function (err) {
@@ -197,21 +575,132 @@ Page({
     });
   },
 
+  // ── 3秒 Undo 撤销后悔药 ──
+
+  // 修复（MOD-40/41）：删除挂起提交逻辑收敛为一处——
+  // ① 3 秒内连删两条：旧挂起单（A）在挂起新单（B）前必须先发出，否则 A 的
+  //    DELETE 永不发出、UI 已移除但 DB 仍在（刷新「复活」）；
+  // ② DELETE 失败（典型：业务日已日结锁定 409）不再静默——提示后端 detail
+  //    并把该行恢复回列表，账实不背离屏（与 saveExpense/saveShare 的错误
+  //    透出口径对齐）。
+  _flushPendingDelete: function () {
+    var self = this;
+    var id = this._pendingDeleteId;
+    if (!id) return;
+    this._pendingDeleteId = null;
+    var restore = this._restoreExpensesFn;
+    this._restoreExpensesFn = null;
+    // silentError：409/422 detail 由本页呈现，避免 app 层双 toast
+    app.request({ url: '/expenses/' + id, method: 'DELETE', silentError: true })
+      .catch(function (err) {
+        var detail = err && err.body && err.body.detail;
+        wx.showToast({ title: detail || '删除失败，该记录已恢复', icon: 'none', duration: 3000 });
+        if (typeof restore === 'function') restore();
+        self.loadExpenses();
+      });
+  },
+
   deleteExpense: function (e) {
     var id = e.currentTarget.dataset.id, self = this;
-    if (this.data.submitting) return;
-    wx.showModal({
-      title: '删除费用', content: '确认删除？',
-      success: function (r) {
-        if (!r.confirm) return;
-        self.setData({ submitting: true });
-        app.request({ url: '/expenses/' + id, method: 'DELETE' }).then(function () {
-          self.setData({ submitting: false });
-          wx.showToast({ title: '已删除', icon: 'success' });
-          self.loadExpenses();
-        }).catch(function () { self.setData({ submitting: false }); wx.showToast({ title: '删除失败', icon: 'none' }); });
-      },
+    var exps = this.data.expenses || [];
+    var foundIndex = -1;
+    for (var i = 0; i < exps.length; i++) {
+      if (exps[i].id === id) { foundIndex = i; break; }
+    }
+    if (foundIndex < 0) return;
+    var item = exps[foundIndex];
+    var backupList = exps.slice();
+
+    // 立即乐观移除
+    var nextList = exps.slice();
+    nextList.splice(foundIndex, 1);
+    this.setData({ expenses: nextList });
+
+    // 启动 3 秒撤销计时
+    if (this._undoTimer) {
+      clearInterval(this._undoTimer);
+      this._undoTimer = null;
+    }
+    // 修复（MOD-40）：3 秒内连删两条时，先发出上一条的 DELETE 再挂起新单
+    this._flushPendingDelete();
+    this._pendingDeleteId = id;
+    this._restoreExpensesFn = function () {
+      self.setData({ expenses: backupList });
+    };
+
+    this.setData({
+      undoState: {
+        visible: true,
+        title: (item.categoryLabel || '费用') + ' ¥' + item.amountText,
+        countdown: 3,
+      }
     });
+
+    var count = 3;
+    this._undoTimer = setInterval(function () {
+      count--;
+      if (count <= 0) {
+        clearInterval(self._undoTimer);
+        self._undoTimer = null;
+        self.setData({ 'undoState.visible': false });
+        self._flushPendingDelete();
+      } else {
+        self.setData({ 'undoState.countdown': count });
+      }
+    }, 1000);
+  },
+
+  executeUndo: function () {
+    if (this._undoTimer) {
+      clearInterval(this._undoTimer);
+      this._undoTimer = null;
+    }
+    if (typeof this._restoreExpensesFn === 'function') {
+      this._restoreExpensesFn();
+      this._restoreExpensesFn = null;
+      this._pendingDeleteId = null;
+      try { var haptic = require('../../utils/haptic'); haptic.medium(); } catch (e) {}
+      wx.showToast({ title: '已成功撤销恢复', icon: 'success' });
+    }
+    this.setData({ 'undoState.visible': false });
+  },
+
+  // ── 对账小纸条规整文本复制 ──
+  copyFinanceSnippet: function () {
+    var todayStr = localDate();
+    var rep = this.data.monthlyReport || {};
+    var exps = this.data.expenses || [];
+    // calcCashTotals 把该字段 setData 成字符串（totalActual.toFixed(2)），须转回数字再 toFixed
+    var totalActual = Number(this.data.totalActualCash) || 0;
+    var merchant = app.globalData.merchantName || '千摊小铺';
+    var text = '📋【' + merchant + ' · 今日对账小纸条】\n' +
+      '📅 日期：' + todayStr + '\n' +
+      '💰 本月营收：¥' + (rep.revenue != null ? Number(rep.revenue).toFixed(2) : '—') + '\n' +
+      '🥬 采购支出：¥' + (rep.purchase_cost != null ? Number(rep.purchase_cost).toFixed(2) : '—') + '\n' +
+      '💳 经营流水：¥' + (this.data.filteredExpensesTotalText || '0.00') + ' (共 ' + exps.length + ' 笔)\n' +
+      '💵 钱箱现金：¥' + totalActual.toFixed(2) + ' (' + (this.data.systemCashExpectedLoaded ? (this.data.cashDiscrepancy == 0 ? '账实相符' : '差额¥' + this.data.cashDiscrepancy) : '今日应收未获取，未比对') + ')\n' +
+      '------------------------------\n' +
+      '✅ 轧账核对完成 · 经手人：店长';
+    wx.setClipboardData({
+      data: text,
+      success: function () {
+        try { var haptic = require('../../utils/haptic'); haptic.medium(); } catch (e) {}
+        wx.showToast({ title: '对账小纸条已复制，可发微信', icon: 'success' });
+      }
+    });
+  },
+
+  // ── 长列表悬浮回顶 ──
+  onPageScroll: function (e) {
+    var show = e.scrollTop > 350;
+    if (show !== this.data.showBackToTop) {
+      this.setData({ showBackToTop: show });
+    }
+  },
+
+  scrollToTop: function () {
+    wx.pageScrollTo({ scrollTop: 0, duration: 250 });
+    try { var haptic = require('../../utils/haptic'); haptic.selection(); } catch (e) {}
   },
 
   // ── 月度报表 ──
@@ -223,8 +712,8 @@ Page({
       var report = data || {};
       if (!Array.isArray(report.expense_breakdown)) report.expense_breakdown = [];
       self.setData({ monthlyReport: report, reportLoading: false, reportLoaded: true, loadError: false }, function () {
-        // setData 回调中绘制图表,确保 Canvas DOM 已就绪
-        self.drawReportChart(report);
+        // 图表 canvas 只在月报 tab 渲染；预取场景（费用 tab）跳过绘制
+        if (self.data.tab === 'report') self.drawReportChart(report);
       });
     }).catch(function () {
       self.setData({ monthlyReport: null, reportLoading: false, reportLoaded: false, loadError: true });
@@ -264,12 +753,35 @@ Page({
   loadInvoices: function () {
     var self = this;
     this.setData({ invoiceLoading: true, invoicesLoaded: false, loadError: false });
-    app.request({ url: '/expenses/invoices' }).then(function (data) {
-      self.setData({ invoices: data || [], invoiceLoading: false, invoicesLoaded: true, loadError: false });
+    // 修复（MOD-104④）：请求上限提到 200（后端 le=200），并在导出 CSV 时
+    // 按行数提示截断口径——归档超上限时早期发票不再静默丢失
+    var invParams = this._invRange();
+    invParams.limit = 200;
+    app.request({ url: '/expenses/invoices', data: invParams }).then(function (data) {
+      var rows = data || [];
+      self.setData({ invoices: rows, invoiceLoading: false, invoicesLoaded: true, loadError: false });
+      if (rows.length >= 200) {
+        wx.showToast({ title: '发票较多，仅显示/导出前 200 条', icon: 'none', duration: 2500 });
+      }
     }).catch(function () {
       self.setData({ invoices: [], invoiceLoading: false, invoicesLoaded: false, loadError: true });
       wx.showToast({ title: '发票加载失败', icon: 'none' });
     });
+  },
+
+  // 发票周期筛选 → 起止日期（口径与费用 tab 一致）；all 返回空对象 = 不传参
+  _invRange: function () {
+    var today = new Date();
+    var y = today.getFullYear(), m = today.getMonth();
+    var period = this.data.invPeriod;
+    if (period === 'current') return { start: localDate(new Date(y, m, 1)), end: localDate(today) };
+    if (period === 'last') return { start: localDate(new Date(y, m - 1, 1)), end: localDate(new Date(y, m, 0)) };
+    if (period === '3months') return { start: localDate(new Date(y, m - 2, 1)), end: localDate(today) };
+    return {};
+  },
+  changeInvPeriod: function (e) {
+    this.setData({ invPeriod: e.currentTarget.dataset.period });
+    this.loadInvoices();
   },
 
   openInvForm: function () {
@@ -289,7 +801,8 @@ Page({
     if (this.data.invoiceSubmitting) return;
     var amount = Number(inv.amount);
     // M6：isFinite 拦截 NaN/Infinity，金额上界 1000 万
-    if (!inv.invoice_number || !inv.supplier_name || !isFinite(amount) || amount <= 0 || amount > 1e7 || !inv.invoice_date) { wx.showToast({ title: '请填写完整且有效的发票信息', icon: 'none' }); return; }
+    // 修复（MOD-42）：发票金额上界同步收敛到 100 万（后端 expense.py:455 同一口径）
+    if (!inv.invoice_number || !inv.supplier_name || !isFinite(amount) || amount <= 0 || amount > 1e6 || !inv.invoice_date) { wx.showToast({ title: '请填写完整且有效的发票信息（金额不超过100万）', icon: 'none' }); return; }
     this.setData({ invoiceSubmitting: true });
     var payload = {}; Object.keys(inv).forEach(function (key) { payload[key] = inv[key]; }); payload.amount = amount;
     app.request({ url: '/expenses/invoices', method: 'POST', data: payload }).then(function () {
@@ -306,7 +819,7 @@ Page({
   loadReconciliation: function () {
     var self = this;
     this.setData({ reconLoading: true, loadError: false });
-    app.request({ url: '/reconciliation/tasks', data: { limit: 30 } }).then(function (data) {
+    app.request({ url: '/reconciliation/tasks', data: Object.assign({ limit: 30 }, this._reconRange()) }).then(function (data) {
       var tasks = (data || []).map(function (item) {
         var statusText = item.status === 'balanced' ? '已平账'
           : item.status === 'resolved' ? '已处理'
@@ -318,6 +831,19 @@ Page({
       self.setData({ reconTasks: [], reconLoading: false, loadError: true });
       wx.showToast({ title: '对账任务加载失败', icon: 'none' });
     });
+  },
+
+  // 对账任务周期筛选；all 返回空对象 = 不过滤
+  _reconRange: function () {
+    var period = this.data.reconPeriod;
+    if (period === 'all') return {};
+    var days = period === '7d' ? 7 : 30;
+    var end = new Date();
+    return { start: localDate(new Date(end.getTime() - (days - 1) * 86400000)), end: localDate(end) };
+  },
+  changeReconPeriod: function (e) {
+    this.setData({ reconPeriod: e.currentTarget.dataset.period });
+    this.loadReconciliation();
   },
 
   changeReconDate: function (e) { this.setData({ reconDate: e.detail.value }); },
@@ -450,7 +976,8 @@ Page({
         shares: items,
         sharesTotal: Number(d.total) || 0,
         sharesCount: Number(d.count) || 0,
-        // 后端 total 为 sum(amount) 原样直加：含 percent 记录时给合计加注，防误读
+        // F1 口径：后端 total = 固定额合计 + 各比例分账物化金额（当日流水×比例），
+        // 比例记录不再按数值原样直加——含 percent 时给合计加注防误读
         hasPercentShare: items.some(function (s) { return s.basis === 'percent'; }),
         sharesLoading: false, sharesLoaded: true, sharesError: false,
       });

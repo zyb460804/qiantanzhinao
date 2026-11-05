@@ -20,19 +20,55 @@ function normalizeSkin(skin) {
   return skin;
 }
 
+function getIsDark() {
+  try {
+    var app = getApp();
+    return !!(app && app.globalData && app.globalData.theme === 'dark');
+  } catch (e) {
+    return false;
+  }
+}
+
+function getElderMode() {
+  try {
+    var app = getApp();
+    return !!(app && app.globalData && app.globalData.elderMode);
+  } catch (e) {
+    return false;
+  }
+}
+
 module.exports = Behavior({
   methods: {
     /** data.skin = 语义皮肤值（pos / calendar / voice 形态） */
     applySkin: function (skin) {
-      this.setData({ skin: normalizeSkin(skin) });
+      this.setData({ skin: normalizeSkin(skin), uiDark: getIsDark(), elderMode: getElderMode() });
     },
     /** data.skinClass = 'skin-' + 语义皮肤值（skinClass 绑定形态） */
     applySkinClass: function (skin) {
-      this.setData({ skinClass: 'skin-' + normalizeSkin(skin) });
+      var norm = normalizeSkin(skin);
+      this.setData({ skinClass: 'skin-' + norm, skin: norm, uiDark: getIsDark(), elderMode: getElderMode() });
     },
     /** data.skin = 'skin-' + 语义皮肤值（skin 字段直接承载 class 形态） */
     applySkinPrefixed: function (skin) {
-      this.setData({ skin: 'skin-' + normalizeSkin(skin) });
+      this.setData({ skin: 'skin-' + normalizeSkin(skin), uiDark: getIsDark(), elderMode: getElderMode() });
+    },
+    /** 快捷切换长辈大字关怀模式 */
+    toggleElderMode: function () {
+      try {
+        var app = getApp();
+        var haptic = require('./haptic');
+        haptic.medium();
+        var nextVal = app && typeof app.toggleElderMode === 'function' ? app.toggleElderMode() : !this.data.elderMode;
+        this.setData({ elderMode: nextVal });
+        wx.showToast({
+          title: nextVal ? '已开启长辈大字关怀模式' : '已恢复标准界面模式',
+          icon: 'none'
+        });
+        return nextVal;
+      } catch (e) {
+        return false;
+      }
     },
   },
 });

@@ -1,6 +1,6 @@
 <!-- 决策沙盘 · 把复杂参数变成一步一步的经营试算 -->
 <wxs src="/utils/format.wxs" module="fmt" />
-<view class="page-shell sandbox-page {{skinClass}}">
+<view class="page-shell sandbox-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <view class="page-hero sandbox-hero ">
     <text class="eyebrow">试算</text>
     <text class="hero-title">进货之前，先预演结果</text>
@@ -9,6 +9,23 @@
   </view>
 
   <view class="section-head"><text class="section-title">设置这次试算</text><text class="tag tag-green">约10秒</text></view>
+
+  <!-- 大赛路演：突发外部情景冲击预设 -->
+  <view class="scenario-strip">
+    <view class="scenario-title-bar">
+      <icon name="spark" size="sm" color="var(--corn)" />
+      <text class="scenario-bar-title">大赛路演 · 外部冲击情景预设</text>
+    </view>
+    <scroll-view scroll-x class="scenario-scroll">
+      <view class="scenario-row">
+        <view wx:for="{{scenarioPresets}}" wx:key="name" class="scenario-chip {{selectedScenario === index ? 'active' : ''}}" data-index="{{index}}" bindtap="applyScenario">
+          <text class="scenario-name">{{item.name}}</text>
+          <text class="scenario-desc">{{item.desc}}</text>
+        </view>
+      </view>
+    </scroll-view>
+  </view>
+
   <view class="config-panel">
     <view class="field-row">
       <view class="field-copy"><text class="field-label">选择商品</text><text class="field-help">使用当前库存商品</text></view>
@@ -41,7 +58,7 @@
     <view class="section-head"><text class="section-title">本次结果</text><text class="tag {{result.single.comparison.improvement >= 0 ? 'tag-green' : 'tag-red'}}">{{result.single.comparison.verdict}}</text></view>
     <view class="profit-card">
       <text class="profit-label">预计净利润</text>
-      <text class="profit-number {{result.single.output.net_profit >= 0 ? 'green' : 'red'}}">¥{{result.single.output.net_profit}}</text>
+      <text class="profit-number {{result.single.output.net_profit >= 0 ? 'green' : 'red'}}">{{result.single.output.net_profit_text}}</text>
       <view class="profit-grid">
         <view><text>{{result.single.output.estimated_sales}}</text><text>预计销量/斤</text></view>
         <view><text>¥{{result.single.output.estimated_revenue}}</text><text>预计收入</text></view>

@@ -1,0 +1,37 @@
+<!-- 登录 — 账号密码 + 微信一键（备用） -->
+<view class="login-page {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+  <view class="login-hero">
+    <text class="login-eyebrow">千摊智脑</text>
+    <text class="login-title">{{stallName || '摊位经营 · 一脑搞定'}}</text>
+    <text class="login-desc">{{stallName ? '登录「' + stallName + '」，同步账本、库存与经营建议' : '登录后同步账本、库存与经营建议'}}</text>
+  </view>
+
+  <view class="login-card">
+    <view class="login-field">
+      <text class="login-label">账号</text>
+      <input class="login-input" placeholder="请输入账号" placeholder-class="login-placeholder"
+             value="{{username}}" data-field="username" bindinput="onField" />
+    </view>
+    <view class="login-field">
+      <text class="login-label">密码</text>
+      <input class="login-input" password placeholder="请输入密码" placeholder-class="login-placeholder"
+             value="{{password}}" data-field="password" bindinput="onField"
+             confirm-type="done" bindconfirm="submit" />
+    </view>
+
+    <view class="login-error" wx:if="{{error}}"><text>{{error}}</text></view>
+
+    <button class="login-btn" loading="{{submitting}}" bindtap="submit">登 录</button>
+    <view class="login-tip" wx:if="{{showDemoHint}}"><text>演示账号：admin / admin123（仅开发版可用）</text></view>
+    <view class="login-trust">
+      <text class="login-trust-item">数据加密</text>
+      <text class="login-trust-sep">·</text>
+      <text class="login-trust-item">角色权限</text>
+      <text class="login-trust-sep">·</text>
+      <text class="login-trust-item">操作留痕</text>
+    </view>
+    <view class="login-alt" bindtap="quickWechat">
+      <text>遇到问题？微信一键登录</text>
+    </view>
+  </view>
+</view>

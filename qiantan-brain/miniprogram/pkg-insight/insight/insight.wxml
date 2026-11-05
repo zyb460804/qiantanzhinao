@@ -1,14 +1,28 @@
-<!-- 智能分析：异常检测 · 动态定价 · 报童进货建议 -->
-<view class="page-shell insight-page {{skinClass}}">
+<!-- 智能分析与运筹算法驾驶舱 — 异常监控 · 动态打折弹性模拟 · 报童进货曲线 (v3.0) -->
+<view class="page-shell insight-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <view class="page-hero insight-hero">
-    <text class="eyebrow">算法能力闭环</text>
-    <text class="hero-title">智能分析</text>
-    <text class="hero-desc">异常检测 · 定价建议 · 进货量建议</text>
+    <view class="insight-hero-top">
+      <view class="hero-badge">
+        <text class="hero-badge-dot">●</text>
+        <text class="eyebrow">运筹学算法引擎</text>
+      </view>
+      <text class="hero-title">智能分析驾驶舱</text>
+      <text class="hero-desc">人机协同决策 · 动态折价弹性模拟 · 报童最优备货量</text>
+    </view>
+  </view>
+
+  <!-- 顶部算法三段式分段切换条 -->
+  <view class="cockpit-tabs-wrap">
+    <view class="cockpit-tabs">
+      <view class="c-tab {{activeTab === 'all' ? 'active' : ''}}" data-tab="all" bindtap="switchTab">全部透视</view>
+      <view class="c-tab {{activeTab === 'pricing' ? 'active' : ''}}" data-tab="pricing" bindtap="switchTab">动态打折</view>
+      <view class="c-tab {{activeTab === 'newsvendor' ? 'active' : ''}}" data-tab="newsvendor" bindtap="switchTab">报童进货</view>
+      <view class="c-tab {{activeTab === 'anomaly' ? 'active' : ''}}" data-tab="anomaly" bindtap="switchTab">销量异动</view>
+    </view>
   </view>
 
   <!-- 加载骨架 -->
   <view wx:if="{{loading}}" class="skeleton-stack">
-    <view class="sk-section"><view class="sk-line w40"></view><view class="sk-card"></view><view class="sk-card short"></view></view>
     <view class="sk-section"><view class="sk-line w40"></view><view class="sk-card"></view><view class="sk-card short"></view></view>
     <view class="sk-section"><view class="sk-line w40"></view><view class="sk-card"></view><view class="sk-card short"></view></view>
   </view>
@@ -21,120 +35,161 @@
   </view>
 
   <block wx:else>
-    <!-- 销量异常 -->
-    <view class="section-head">
-      <view class="section-copy">
-        <text class="section-title">销量异常</text>
-        <text class="section-caption">近 30 天波动扫描</text>
+    <!-- ═══ 动态定价弹性模拟专区 ═══ -->
+    <block wx:if="{{activeTab === 'all' || activeTab === 'pricing'}}">
+      <view class="section-head">
+        <view class="section-copy">
+          <text class="section-title">动态打折弹性模拟</text>
+          <text class="section-caption">FEFO 临期出清 · 收益与损耗博弈调节</text>
+        </view>
+        <text class="tag {{pricingError ? 'tag-tomato' : 'tag-green'}}">{{pricingError ? '加载失败' : (pricing ? pricing.count : 0) + ' 条建议'}}</text>
       </view>
-      <text class="tag {{anomalyError ? 'tag-tomato' : 'tag-corn'}}">{{anomalyError ? '加载失败' : (anomaly ? anomaly.count : 0) + ' 项'}}</text>
-    </view>
 
-    <view wx:if="{{anomalyError}}" class="section-fail">
-      <text>异常检测暂不可用，请下拉刷新重试</text>
-    </view>
-    <view wx:elif="{{anomaly && anomaly.list.length}}" class="insight-list">
-      <view wx:for="{{anomaly.list}}" wx:key="key" class="insight-card">
-        <view class="card-head">
-          <text class="card-name">{{item.product_name}}</text>
-          <text class="card-value">当前 {{item.current_value}}</text>
+      <!-- 交互式打折弹性滑块 / 档位选择器 -->
+      <view class="elasticity-control-card">
+        <view class="control-head">
+          <text class="control-title">出清激进度弹性调节</text>
+          <text class="control-sub">当前策略：{{discountTier === 'conservative' ? '保守保利 (9.0折)' : discountTier === 'aggressive' ? '极速出清 (5.0折)' : '均衡去库 (7.5折)'}}</text>
         </view>
-        <view wx:if="{{item.typeLabels.length}}" class="tag-row">
-          <text wx:for="{{item.typeLabels}}" wx:for-item="type" wx:key="*this" class="mini-tag tomato">{{type}}</text>
-        </view>
-        <text wx:if="{{item.summary}}" class="card-desc">{{item.summary}}</text>
-      </view>
-    </view>
-    <view wx:else class="empty-state mini">
-      <mascot size="sm" mood="idle"/>
-      <text>近 30 天未发现销量异常</text>
-    </view>
-
-    <!-- 动态定价建议 -->
-    <view class="section-head">
-      <view class="section-copy">
-        <text class="section-title">定价建议</text>
-        <text class="section-caption">近 7 天 · 均衡策略</text>
-      </view>
-      <text class="tag {{pricingError ? 'tag-tomato' : 'tag-green'}}">{{pricingError ? '加载失败' : (pricing ? pricing.count : 0) + ' 条'}}</text>
-    </view>
-
-    <view wx:if="{{pricingError}}" class="section-fail">
-      <text>定价建议暂不可用，请下拉刷新重试</text>
-    </view>
-    <view wx:elif="{{pricing && pricing.list.length}}" class="insight-list">
-      <view wx:for="{{pricing.list}}" wx:key="key" class="insight-card pricing-card">
-        <view class="card-head">
-          <text class="card-name">{{item.product_name}}</text>
-          <text class="tag {{item.urgency_label === '紧急' ? 'tag-tomato' : 'tag-corn'}}">{{item.urgency_label}}</text>
-        </view>
-        <view class="price-line">
-          <text class="price-old">¥{{item.original_price_text}}</text>
-          <text class="price-arrow">→</text>
-          <text class="price-new">¥{{item.recommended_price_text}}</text>
-          <text class="discount-badge">-{{item.discount_pct}}%</text>
-        </view>
-        <view class="meta-row">
-          <text>策略 {{item.strategy_label}}</text>
-          <text>库存 {{item.current_qty}}</text>
-          <text>日预测 {{item.daily_forecast}}</text>
-        </view>
-        <text wx:if="{{item.reason}}" class="card-desc">{{item.reason}}</text>
-        <view class="foot-note">
-          <text>预期收入 ¥{{item.expected_revenue}}</text>
-          <text>预期损耗 {{item.expected_waste_pct}}%</text>
-        </view>
-        <view class="card-action-row">
-          <button class="btn-sm btn-secondary" bindtap="goInventory">去处理</button>
-        </view>
-      </view>
-    </view>
-    <view wx:else class="empty-state mini">
-      <mascot size="sm" mood="idle"/>
-      <text>暂无定价建议</text>
-    </view>
-
-    <!-- 报童进货建议 -->
-    <view class="section-head">
-      <view class="section-copy">
-        <text class="section-title">进货量建议</text>
-        <text class="section-caption">近 14 天需求估算</text>
-      </view>
-      <text class="tag {{newsvendorError ? 'tag-tomato' : 'tag-green'}}">{{newsvendorError ? '加载失败' : (newsvendor ? newsvendor.count : 0) + ' 条'}}</text>
-    </view>
-
-    <view wx:if="{{newsvendorError}}" class="section-fail">
-      <text>进货建议暂不可用，请下拉刷新重试</text>
-    </view>
-    <view wx:elif="{{newsvendor && newsvendor.list.length}}" class="insight-list">
-      <view wx:for="{{newsvendor.list}}" wx:key="key" class="insight-card">
-        <view class="card-head">
-          <text class="card-name">{{item.product_name}}</text>
-          <text class="tag tag-green">损耗 {{item.waste_rate_pct}}%</text>
-        </view>
-        <view class="qty-grid">
-          <view class="qty-cell">
-            <text class="qty-label">日均需求</text>
-            <text class="qty-num">{{item.mean_demand}}</text>
+        <view class="tier-buttons-row">
+          <view class="tier-btn {{discountTier === 'conservative' ? 'active conservative' : ''}}" data-tier="conservative" bindtap="setDiscountTier">
+            <text class="tier-name">保守档</text>
+            <text class="tier-disc">9.0 折</text>
+            <text class="tier-hint">保高毛利</text>
           </view>
-          <view class="qty-cell">
-            <text class="qty-label">建议进货</text>
-            <text class="qty-num strong">{{item.optimal_quantity}}</text>
+          <view class="tier-btn {{discountTier === 'balanced' ? 'active balanced' : ''}}" data-tier="balanced" bindtap="setDiscountTier">
+            <text class="tier-name">均衡档</text>
+            <text class="tier-disc">7.5 折</text>
+            <text class="tier-hint">推荐最优</text>
           </view>
-          <view class="qty-cell">
-            <text class="qty-label">售价/成本</text>
-            <text class="qty-num">¥{{item.selling_price_text}} / ¥{{item.unit_cost_text}}</text>
+          <view class="tier-btn {{discountTier === 'aggressive' ? 'active aggressive' : ''}}" data-tier="aggressive" bindtap="setDiscountTier">
+            <text class="tier-name">极速出清</text>
+            <text class="tier-disc">5.0 折</text>
+            <text class="tier-hint">零损耗跑量</text>
           </view>
         </view>
-        <text wx:if="{{item.suggestion}}" class="card-desc">{{item.suggestion}}</text>
-        <view class="card-action-row">
-          <button class="btn-sm btn-secondary" bindtap="goPurchase">去采购</button>
+      </view>
+
+      <view wx:if="{{pricingError}}" class="section-fail">
+        <text>定价建议暂不可用，请下拉刷新重试</text>
+      </view>
+      <view wx:elif="{{pricing && pricing.list.length}}" class="insight-list">
+        <view wx:for="{{pricing.list}}" wx:key="key" class="insight-card pricing-card">
+          <view class="card-head">
+            <text class="card-name">{{item.product_name}}</text>
+            <text class="tag {{item.urgency_label === '紧急' ? 'tag-tomato' : 'tag-corn'}}">{{item.urgency_label}}</text>
+          </view>
+          <view class="price-line">
+            <text class="price-old">原价 ¥{{item.original_price_text}}</text>
+            <text class="price-arrow">→</text>
+            <text class="price-new">¥{{item.recommended_price_text}}</text>
+            <text class="discount-badge">-{{item.discount_pct}}%</text>
+          </view>
+          <view class="meta-row">
+            <text class="meta-pill">策略 {{item.strategy_label}}</text>
+            <text class="meta-pill">在库 {{item.current_qty}}</text>
+            <text class="meta-pill">日预测动销 {{item.daily_forecast}}</text>
+          </view>
+          <text wx:if="{{item.reason}}" class="card-desc">{{item.reason}}</text>
+          <view class="foot-note">
+            <text class="fn-item">预期销售收入：<text class="strong">¥{{item.expected_revenue}}</text></text>
+            <text class="fn-item">预期残次损耗：<text class="strong text-green">{{item.expected_waste_pct}}%</text></text>
+          </view>
+          <view class="card-action-row-dual">
+            <button class="btn-action-esl" data-item="{{item}}" bindtap="dispatchESL">
+              <text class="btn-icon">⚡</text>
+              <text>无线下发电子价签 (ESL)</text>
+            </button>
+            <button class="btn-action-inv" bindtap="goInventory">
+              <text>去库存管理</text>
+            </button>
+          </view>
         </view>
       </view>
-    </view>
-    <view wx:else class="empty-state mini">
-      <mascot size="sm" mood="idle"/>
-      <text>暂无进货量建议</text>
-    </view>
+      <view wx:else class="empty-state mini">
+        <mascot size="sm" mood="idle"/>
+        <text class="empty-desc">当前库存周转健康，暂无降价需求</text>
+      </view>
+    </block>
+
+    <!-- ═══ 报童模型最优进货建议专区 ═══ -->
+    <block wx:if="{{activeTab === 'all' || activeTab === 'newsvendor'}}">
+      <view class="section-head">
+        <view class="section-copy">
+          <text class="section-title">报童最优进货量建议</text>
+          <text class="section-caption">运筹学 Newsvendor 模型 · 供需平衡置信区间</text>
+        </view>
+        <text class="tag {{newsvendorError ? 'tag-tomato' : 'tag-green'}}">{{newsvendorError ? '加载失败' : (newsvendor ? newsvendor.count : 0) + ' 条'}}</text>
+      </view>
+
+      <view wx:if="{{newsvendorError}}" class="section-fail">
+        <text>进货建议暂不可用，请下拉刷新重试</text>
+      </view>
+      <view wx:elif="{{newsvendor && newsvendor.list.length}}" class="insight-list">
+        <view wx:for="{{newsvendor.list}}" wx:key="key" class="insight-card newsvendor-card">
+          <view class="card-head">
+            <text class="card-name">{{item.product_name}}</text>
+            <text class="tag tag-green">临界比率 {{item.critical_ratio_text}}</text>
+          </view>
+          <view class="qty-grid">
+            <view class="qty-cell">
+              <text class="qty-label">历史日均需求</text>
+              <text class="qty-num">{{item.mean_demand}} {{item.unit}}</text>
+            </view>
+            <view class="qty-cell hi-cell">
+              <text class="qty-label">报童最优建议量</text>
+              <text class="qty-num strong text-green">{{item.optimal_quantity}} {{item.unit}}</text>
+            </view>
+            <view class="qty-cell">
+              <text class="qty-label">售价 / 进价</text>
+              <text class="qty-num">¥{{item.selling_price_text}} / ¥{{item.unit_cost_text}}</text>
+            </view>
+          </view>
+          <!-- 修复（MOD-45）：后端无置信区间字段，移除编造的「80% 稳妥进货区间」条 -->
+          <text wx:if="{{item.suggestion}}" class="card-desc">{{item.suggestion}}</text>
+          <view class="card-action-row">
+            <button class="btn-action-adopt" data-item="{{item}}" bindtap="adoptOptimalOrder">
+              <text class="btn-icon">🛒</text>
+              <text>采纳最优解并加入采购清单</text>
+            </button>
+          </view>
+        </view>
+      </view>
+      <view wx:else class="empty-state mini">
+        <mascot size="sm" mood="idle"/>
+        <text class="empty-desc">近 14 天销售平稳，暂无特殊采购调整</text>
+      </view>
+    </block>
+
+    <!-- ═══ 销量异常波动专区 ═══ -->
+    <block wx:if="{{activeTab === 'all' || activeTab === 'anomaly'}}">
+      <view class="section-head">
+        <view class="section-copy">
+          <text class="section-title">销量异动扫描</text>
+          <text class="section-caption">近 30 天销量断崖 / 连续零销排查</text>
+        </view>
+        <text class="tag {{anomalyError ? 'tag-tomato' : 'tag-corn'}}">{{anomalyError ? '加载失败' : (anomaly ? anomaly.count : 0) + ' 项'}}</text>
+      </view>
+
+      <view wx:if="{{anomalyError}}" class="section-fail">
+        <text>异常检测暂不可用，请下拉刷新重试</text>
+      </view>
+      <view wx:elif="{{anomaly && anomaly.list.length}}" class="insight-list">
+        <view wx:for="{{anomaly.list}}" wx:key="key" class="insight-card">
+          <view class="card-head">
+            <text class="card-name">{{item.product_name}}</text>
+            <text class="card-value">{{item.current_value}}</text>
+          </view>
+          <view wx:if="{{item.typeLabels.length}}" class="tag-row">
+            <text wx:for="{{item.typeLabels}}" wx:for-item="type" wx:key="*this" class="mini-tag tomato">{{type}}</text>
+          </view>
+          <text wx:if="{{item.summary}}" class="card-desc">{{item.summary}}</text>
+        </view>
+      </view>
+      <view wx:else class="empty-state mini">
+        <mascot size="sm" mood="idle"/>
+        <text>近 30 天未发现销量异常</text>
+      </view>
+    </block>
   </block>
 </view>
