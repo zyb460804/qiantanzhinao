@@ -133,6 +133,11 @@ async def _override_get_current_merchant(
             )
             db.add(tenant)
             await db.flush()
+        # BUG-12 配套：check_quota 已 fail-closed（未绑套餐 → QuotaCheck 恒 429），
+        # 测试租户与生产一致兜底绑定 free 套餐（auth._bind_free_plan，幂等）。
+        from app.routers.auth import _bind_free_plan
+
+        await _bind_free_plan(db, tenant)
         merchant.tenant_id = tenant.id
         await db.commit()
         await db.refresh(merchant)

@@ -108,6 +108,8 @@ class ErrorCode(enum.IntEnum):
     FORBIDDEN = 40300
     # 40400 资源不存在
     NOT_FOUND = 40400
+    # 40401 点单码无效/已停用（顾客扫码入口定位失败）
+    STALL_CODE_INVALID = 40401
     # 40900 状态冲突类（日结锁定、状态机冲突、重复确认）
     CONFLICT = 40900
     # 42200 校验失败

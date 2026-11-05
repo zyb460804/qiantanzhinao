@@ -27,7 +27,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.error_codes import BizHTTPException, ErrorCode
-from app.core.rate_limiter import check_wechat_login_rate_limit
+from app.core.rate_limiter import check_binding_redeem_rate_limit, check_wechat_login_rate_limit
+from app.core.sanitize import sanitize_display_name as _sanitize_display_name
 from app.core.security import (
     create_access_token,
     decode_access_token,
@@ -38,7 +39,8 @@ from app.core.security import (
 from app.database import get_db
 from app.models.merchant import Merchant
 from app.models.merchant_binding import BindingInvite, MerchantBinding
-from app.models.saas import Tenant
+from app.models.saas import Plan, Tenant
+from app.routers.staff import require_role
 from app.schemas.auth import (
     LogoutResponse,
     MerchantInfo,
@@ -58,6 +60,42 @@ _oauth2_scheme = HTTPBearer(auto_error=False)
 # slug 唯一，天然幂等：已存在时直接复用，避免重复建租户。
 DEFAULT_TENANT_SLUG = "default"
 
+# BUG-12：默认租户兜底套餐。固定 UUID 与 scripts/seed_saas.py 的
+# PLAN_FREE_ID 一致——迁移 b3c4d5e6f7a8 已按该 UUID 建好 free 套餐，
+# 此处仅按主键取用，取不到（全新未跑迁移的 create_all 库）才补建。
+PLAN_FREE_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+
+
+async def _bind_free_plan(db: AsyncSession, tenant: Tenant) -> None:
+    """租户未绑套餐时兜底绑定 free 套餐（幂等，按主键取套餐）。
+
+    BUG-12：check_quota 已改 fail-closed——limit=0（未绑套餐）一律判超限，
+    无套餐租户的全部 QuotaCheck 入口会 429。默认租户承载全部演示/存量商户，
+    取得/创建时都必须保证有套餐，否则登录后即不可用。
+    """
+    if tenant.plan_id is not None:
+        return
+    plan = await db.get(Plan, PLAN_FREE_ID)
+    if plan is None:
+        from decimal import Decimal
+
+        plan = Plan(
+            id=PLAN_FREE_ID,
+            code="free",
+            name="免费版",
+            price_monthly=Decimal("0"),
+            price_yearly=Decimal("0"),
+            max_merchants=1,
+            max_api_calls_monthly=1000,
+            max_storage_mb=100,
+            features={"ai_advisor": False, "vision": False, "edge_device": False},
+            is_public=True,
+            is_active=True,
+            sort_order=0,
+        )
+        db.add(plan)
+    tenant.plan_id = plan.id
+
 
 async def _get_or_create_default_tenant(db: AsyncSession) -> Tenant:
     """获取默认租户；不存在则创建（幂等）。
@@ -68,6 +106,8 @@ async def _get_or_create_default_tenant(db: AsyncSession) -> Tenant:
     result = await db.execute(select(Tenant).where(Tenant.slug == DEFAULT_TENANT_SLUG))
     tenant = result.scalar_one_or_none()
     if tenant is not None:
+        # BUG-12：存量默认租户 plan_id=NULL 时自愈绑定 free 套餐。
+        await _bind_free_plan(db, tenant)
         return tenant
 
     tenant = Tenant(
@@ -84,6 +124,8 @@ async def _get_or_create_default_tenant(db: AsyncSession) -> Tenant:
         tenant = result.scalar_one_or_none()
         if tenant is None:
             raise
+    # BUG-12：新建默认租户同样兜底绑定 free 套餐。
+    await _bind_free_plan(db, tenant)
     return tenant
 
 
@@ -303,14 +345,35 @@ async def update_me(
     body: MerchantUpdateRequest,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    _role=Depends(require_role("owner", "manager")),
 ):
-    """更新当前商户信息。"""
+    """更新当前商户信息。
+
+    BUG-23：name/business_type/location 与 staff/catalog 同款净化 + 限长
+    （模型列 String(100)/String(50)/String(200)），此前裸取直落 Merchant 表，
+    存储型 XSS 载荷与超长脏数据绕过 B-F01 全站净化链。
+    """
     if body.name is not None:
-        merchant.name = body.name
+        new_name = _sanitize_display_name(body.name)
+        if not new_name:
+            raise BizHTTPException(
+                status_code=400,
+                biz_code=ErrorCode.PARAM_MISSING,
+                detail="商户名称不能为空",
+            )
+        if len(new_name) > 100:
+            raise HTTPException(status_code=422, detail="商户名称不能超过 100 个字")
+        merchant.name = new_name
     if body.business_type is not None:
-        merchant.business_type = body.business_type
+        business_type = _sanitize_display_name(body.business_type) or None
+        if business_type and len(business_type) > 50:
+            raise HTTPException(status_code=422, detail="经营类型不能超过 50 个字")
+        merchant.business_type = business_type
     if body.location is not None:
-        merchant.location = body.location
+        location = _sanitize_display_name(body.location) or None
+        if location and len(location) > 200:
+            raise HTTPException(status_code=422, detail="摊位位置不能超过 200 个字")
+        merchant.location = location
     await db.commit()
     await db.refresh(merchant)
     return MeResponse(code=0, data=_merchant_to_info(merchant))
@@ -390,9 +453,16 @@ async def get_preferences(
         "data": {
             "voice_dialect": prefs.get("voice_dialect", "mandarin"),
             "business_hours": prefs.get("business_hours", "morning"),
-            "notification_enabled": prefs.get("notification_enabled", True),
+            # 两个历史键统一到 push_enabled：摊位设置写 notification_enabled、
+            # 推送模块读 push_enabled，曾导致「关掉提醒仍然推送」。
+            "push_enabled": prefs.get("push_enabled", prefs.get("notification_enabled", True)),
+            "notification_enabled": prefs.get(
+                "notification_enabled", prefs.get("push_enabled", True)
+            ),
             "risk_profile": prefs.get("risk_profile", "neutral"),
             "merchant_city": prefs.get("merchant_city", "上海"),
+            # 每日营收目标（0 = 未设置）。存 preferences JSON，无需单独建表。
+            "daily_revenue_target": prefs.get("daily_revenue_target", 0),
         },
     }
 
@@ -402,18 +472,39 @@ async def update_preferences(
     body: dict = Body(...),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    _role=Depends(require_role("owner", "manager")),
 ):
     """更新当前商户的经营偏好设置。存入 merchant.preferences JSON 字段。"""
     allowed_keys = {
         "voice_dialect",
         "business_hours",
         "notification_enabled",
+        "push_enabled",
         "risk_profile",
         "merchant_city",
+        "daily_revenue_target",
     }
-    current = merchant.preferences or {}
+    # 必须拷贝：直接原地修改再赋回同一对象，SQLAlchemy 不会把 JSON 列标记为脏，
+    # 导致「第二次修改偏好不落库」（daily target 用例已复现）。
+    current = dict(merchant.preferences or {})
+    # push_enabled 与 notification_enabled 互为别名，同时写入，兼容新旧客户端。
+    if "push_enabled" in body or "notification_enabled" in body:
+        enabled = bool(body.get("push_enabled", body.get("notification_enabled")))
+        current["push_enabled"] = enabled
+        current["notification_enabled"] = enabled
     for key in allowed_keys:
-        if key in body:
+        if key not in body or key in ("push_enabled", "notification_enabled"):
+            continue
+        if key == "daily_revenue_target":
+            # 0 = 清除目标；上限与前端/金额口径一致（1000 万）
+            try:
+                target = float(body[key])
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422, detail="每日目标需为数字") from None
+            if not (0 <= target <= 1e7):
+                raise HTTPException(status_code=422, detail="每日目标需在 0~1000 万之间")
+            current[key] = target
+        else:
             current[key] = body[key]
     merchant.preferences = current
     await db.commit()
@@ -549,12 +640,15 @@ async def create_binding_invite(
 @router.post("/bindings/redeem", response_model=AnyResponse)
 async def redeem_binding_invite(
     body: RedeemInviteRequest,
+    request: Request,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
     """兑换邀请码：把当前微信号绑为目标商户的 member。
 
     校验顺序（决定幂等 vs 报错）：
+      0. IP 频控（BUG-26）：60 秒 10 次，成功与失败都计数 —— code 为
+         secrets.token_hex(5) 10 位 hex，无频控时可被登录态高速碰撞
       1. code 不存在 → 400「邀请码无效」
       2. 已过期（expires_at <= now）→ 400「邀请码已过期」
       3. 当前 openid 已 owner/member 归属目标商户 → 幂等成功返回
@@ -564,6 +658,9 @@ async def redeem_binding_invite(
 
     并发兜底：UNIQUE(wechat_openid, merchant_id) 冲突时回滚按幂等成功处理。
     """
+    # BUG-26：与 staff/login、wechat-login 同款频控（滑动窗口，见
+    # rate_limiter.check_binding_redeem_rate_limit）。
+    await check_binding_redeem_rate_limit(request)
     openid = _ensure_wechat_principal(merchant)
     code = body.code.strip().upper()
     now = _utcnow_naive()

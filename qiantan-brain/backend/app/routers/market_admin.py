@@ -142,7 +142,30 @@ async def create_market(
             biz_code=ErrorCode.PERMISSION_DENIED,
             detail="仅市场/租户管理员可操作",
         )
-    m = Market(name=body["name"], address=body.get("address"), contact=body.get("contact"))
+    # BUG-24：name 缺键此前 KeyError → 兜底 500「服务器开小差了」；补 422 校验，
+    # name/address/contact 与全站同款净化 + 限长（列 String(100)/(200)/(50)），
+    # 防市场名注入落库。
+    from app.core.sanitize import sanitize_display_name as _sanitize_display_name
+
+    raw_name = body.get("name")
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        raise HTTPException(status_code=422, detail="市场名称不能为空")
+    name = _sanitize_display_name(raw_name)
+    if not name:
+        raise HTTPException(status_code=422, detail="市场名称不能为空")
+    if len(name) > 100:
+        raise HTTPException(status_code=422, detail="市场名称不能超过 100 个字")
+    address = body.get("address")
+    if address is not None:
+        address = _sanitize_display_name(str(address)) or None
+        if address and len(address) > 200:
+            raise HTTPException(status_code=422, detail="市场地址不能超过 200 个字")
+    contact = body.get("contact")
+    if contact is not None:
+        contact = _sanitize_display_name(str(contact)) or None
+        if contact and len(contact) > 50:
+            raise HTTPException(status_code=422, detail="联系方式不能超过 50 个字")
+    m = Market(name=name, address=address, contact=contact)
     db.add(m)
     await db.commit()
     await db.refresh(m)

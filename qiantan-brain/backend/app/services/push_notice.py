@@ -32,7 +32,9 @@ from app.core.timezone import (
     utc_now,
 )
 from app.models.environment import EnvironmentRecord
+from app.models.loyalty import LoyaltyLedger
 from app.models.merchant import Merchant
+from app.models.preorder import Preorder
 from app.models.product import ProductCategory
 from app.models.push import NotificationLog, PushConsent
 from app.services.advisor import (
@@ -139,9 +141,10 @@ async def _tomorrow_rain_prob(db: AsyncSession) -> float | None:
 
 
 async def evaluate_merchant_alerts(db: AsyncSession, merchant: Merchant) -> list[dict]:
-    """PRD R3 关键事件判定：库存 / 降雨 / 临期三类，返回待触达事件列表。
+    """PRD R3 关键事件判定：库存 / 降雨 / 临期等事件，返回待触达事件列表。
 
-    每个事件：{"key": "low_stock:{product}|rain_tomorrow|expiring_batch",
+    每个事件：{"key": "low_stock:{product}|rain_tomorrow|expiring_batch|
+              preorder_pickup:{date}|loyalty_ready:{customer}",
               "message": 品类+方向性提示（合规：不含金额/销量数字）,
               "action": 小程序跳转动作说明}
     纯读操作，不写库、不外呼 —— 频控与下发由 process_merchant_push 编排。
@@ -192,6 +195,79 @@ async def evaluate_merchant_alerts(db: AsyncSession, merchant: Merchant) -> list
                 "action": "查看临期批次",
             }
         )
+
+    # ④ 预订留货待取（2026-10-30 新模块联动）：今日优先，其次明日。
+    #    合规（PRD §9）：文案不含数字；key 带日期，每日至多提醒一次。
+    today = cst_today()
+    tomorrow = today + timedelta(days=1)
+    preorder_days = (
+        (
+            await db.execute(
+                select(Preorder.pickup_date).where(
+                    Preorder.merchant_id == merchant.id,
+                    Preorder.status == Preorder.STATUS_PENDING,
+                    Preorder.pickup_date == today,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not preorder_days:
+        preorder_days = (
+            (
+                await db.execute(
+                    select(Preorder.pickup_date).where(
+                        Preorder.merchant_id == merchant.id,
+                        Preorder.status == Preorder.STATUS_PENDING,
+                        Preorder.pickup_date == tomorrow,
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    if preorder_days:
+        when = "今日" if preorder_days[0] == today else "明日"
+        events.append(
+            {
+                "key": f"preorder_pickup:{today.isoformat()}",
+                "message": f"{when}有熟客预订待取，记得按单备货",
+                "action": "查看预订留货",
+            }
+        )
+
+    # ⑤ 熟客集满（2026-11-04 新模块联动）：loyalty_ledger 点数达到集满阈值的
+    #    熟客，提醒摊主下次收款可用点抵扣立减。key 带客户名 —— 24h 去重窗口
+    #    按熟客各自计（同一熟客一天只提醒一次）；文案不含点数/金额数字
+    #    （PRD §9 合规口径），单商户日限 2 条由既有频控兜底。
+    from app.services.loyalty import normalize_loyalty_settings
+
+    loyalty_settings = normalize_loyalty_settings(merchant)
+    if loyalty_settings["enabled"]:
+        ready_names = (
+            (
+                await db.execute(
+                    select(LoyaltyLedger.customer_name)
+                    .where(
+                        LoyaltyLedger.merchant_id == merchant.id,
+                        LoyaltyLedger.points >= loyalty_settings["threshold"],
+                    )
+                    .order_by(LoyaltyLedger.points.desc())
+                    .limit(5)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for name in ready_names:
+            events.append(
+                {
+                    "key": f"loyalty_ready:{name}",
+                    "message": "有熟客集满点数，下次来可用点抵扣",
+                    "action": "查看熟客集点",
+                }
+            )
 
     return events
 

@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.error_codes import BizHTTPException, ErrorCode
+from app.core.pagination import sanitize_limit, sanitize_page
 from app.core.security import get_current_merchant
 from app.core.timezone import utc_now
 from app.database import get_db
@@ -105,6 +106,10 @@ async def list_history(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
+    # BUG-009：page=0 会产生负 OFFSET（生产 PG 直接 500），limit=-1/999999 会拉全表。
+    # 统一收口到分页防护工具（合法区间内行为不变）。
+    page = sanitize_page(page)
+    limit = sanitize_limit(limit)
     offset = (page - 1) * limit
     actions = (
         (

@@ -403,3 +403,47 @@ async def check_wechat_login_rate_limit(request: Request) -> None:
         WECHAT_LOGIN_MAX_ATTEMPTS,
         WECHAT_LOGIN_WINDOW_SECONDS,
     )
+
+
+# 邀请码兑换频控（BUG-26）：redeem 此前无任何频控，活跃 10 位 hex 邀请码
+# 可被登录态高速碰撞（命中即获目标摊位完整业务操作权）。与微信登录同款
+# IP 维度滑动窗口、成功与失败都计数（防的是暴力枚举本身）。
+BINDING_REDEEM_MAX_ATTEMPTS = 10
+BINDING_REDEEM_WINDOW_SECONDS = 60
+
+
+def get_binding_redeem_key(request: Request) -> str:
+    """邀请码兑换限流 key：按来源 IP（命名空间与登录限流隔离）。"""
+    return f"binding-redeem:{_get_client_ip(request)}"
+
+
+async def check_binding_redeem_rate_limit(request: Request) -> None:
+    """邀请码兑换频控：60 秒窗口内每 IP 最多 10 次兑换尝试，超出抛 429。"""
+    backend = _get_backend()
+    await backend.hit(
+        get_binding_redeem_key(request),
+        BINDING_REDEEM_MAX_ATTEMPTS,
+        BINDING_REDEEM_WINDOW_SECONDS,
+    )
+
+
+# 消费者追溯反馈频控（BUG-29）：/trace/{code}/feedback 匿名可写（扫码场景
+# 设计使然），无频控时可被脚本刷量（垃圾反馈 + 审计日志同步膨胀）。按 IP
+# 滑动窗口，成功与失败都计数。
+TRACE_FEEDBACK_MAX_ATTEMPTS = 5
+TRACE_FEEDBACK_WINDOW_SECONDS = 600
+
+
+def get_trace_feedback_key(request: Request) -> str:
+    """追溯反馈限流 key：按来源 IP（命名空间与其他限流隔离）。"""
+    return f"trace-feedback:{_get_client_ip(request)}"
+
+
+async def check_trace_feedback_rate_limit(request: Request) -> None:
+    """消费者追溯反馈频控：10 分钟窗口内每 IP 最多 5 次，超出抛 429。"""
+    backend = _get_backend()
+    await backend.hit(
+        get_trace_feedback_key(request),
+        TRACE_FEEDBACK_MAX_ATTEMPTS,
+        TRACE_FEEDBACK_WINDOW_SECONDS,
+    )

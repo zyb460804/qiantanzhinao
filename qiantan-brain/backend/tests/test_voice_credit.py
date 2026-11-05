@@ -197,11 +197,39 @@ class TestCreditConfirmApi:
         assert records == []
 
     async def test_credit_repay_confirm(self, client, db_session):
-        """确认回款 → repay 方向，余额为负（冲抵欠款）。"""
-        data = await _parse_and_confirm(client, "给老王还了50块")
-        assert data["event_type"] == "credit"
-        assert await _customer_balance(db_session, "老王") == Decimal("-50")
-        rows = await _receivable_rows(db_session, data["voice_log_id"])
+        """确认回款 → repay 方向，余额按欠款冲抵。
+
+        BUG-02 修复后口径与 /operations/customers/repay 一致：无欠款回款 400
+        （此前直接 repay 落账把余额记成负数——正是被修复的缺陷）。
+        """
+        # 无欠款回款 → 400「该客户当前没有欠款」，余额不变
+        resp = await client.post(
+            "/api/v1/voice/parse-text",
+            json={"merchant_id": TEST_MERCHANT_ID, "text": "给老王还了50块"},
+        )
+        log_id = resp.json()["data"]["parsed"]["voice_log_id"]
+        resp = await client.post("/api/v1/voice/confirm", json={"voice_log_id": log_id})
+        assert resp.status_code == 400, resp.text
+        assert "没有欠款" in resp.json()["detail"]
+        assert await _customer_balance(db_session, "老王") == Decimal("0")
+
+        # 正常流：赊 30 → 回款 50 超欠款 → 400；回款 30 → 余额归 0
+        charge = await _parse_and_confirm(client, "老王赊了30块")
+        assert await _customer_balance(db_session, "老王") == Decimal("30")
+        resp = await client.post(
+            "/api/v1/voice/parse-text",
+            json={"merchant_id": TEST_MERCHANT_ID, "text": "给老王还了50块"},
+        )
+        log_id = resp.json()["data"]["parsed"]["voice_log_id"]
+        resp = await client.post("/api/v1/voice/confirm", json={"voice_log_id": log_id})
+        assert resp.status_code == 400, resp.text
+        assert "不能超过当前欠款" in resp.json()["detail"]
+        assert await _customer_balance(db_session, "老王") == Decimal("30")
+
+        repay = await _parse_and_confirm(client, "给老王还了30块")
+        assert repay["event_type"] == "credit"
+        assert await _customer_balance(db_session, "老王") == Decimal("0")
+        rows = await _receivable_rows(db_session, repay["voice_log_id"])
         assert len(rows) == 1
         assert rows[0].direction == "repay"
 

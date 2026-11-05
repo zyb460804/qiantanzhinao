@@ -53,8 +53,12 @@ async def list_expenses(
     start: date,
     end: date,
     category: str | None = None,
+    limit: int = Query(500, ge=1, le=1000),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # BUG-06：费用明细=成本口径（租金/人工金额），此前 cashier 等无权限员工
+    # 可读全部费用。与月报同口径挂 view_profit（owner/manager 有，cashier 无）。
+    _perm=Depends(require_permission("view_profit")),
 ):
     filters = [
         Expense.merchant_id == merchant.id,
@@ -64,7 +68,15 @@ async def list_expenses(
     if category:
         filters.append(Expense.category == category)
     rows = (
-        (await db.execute(select(Expense).where(*filters).order_by(Expense.expense_date.desc())))
+        (
+            await db.execute(
+                select(Expense)
+                .where(*filters)
+                .order_by(Expense.expense_date.desc())
+                # BUG-06：此前无上限全量返回，加 limit 防大区间全量拉取。
+                .limit(limit)
+            )
+        )
         .scalars()
         .all()
     )
@@ -159,6 +171,9 @@ async def delete_expense(
     expense_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # BUG-06：删除与新增同为改写成本/利润口径，补挂与 create_expense 同款
+    # inventory_adjust 权限（此前 cashier 可删任意费用改写月报净利）。
+    _perm=Depends(require_permission("inventory_adjust")),
 ):
     e = await db.get(Expense, expense_id)
     if not e or e.merchant_id != merchant.id:
@@ -368,15 +383,27 @@ async def export_monthly(
 
 @router.get("/invoices", response_model=AnyResponse)
 async def list_invoices(
-    merchant: Merchant = Depends(get_current_merchant), db: AsyncSession = Depends(get_db)
+    start: date | None = None,
+    end: date | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
 ):
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")
+    filters = [Invoice.merchant_id == merchant.id]
+    # invoice_date 为 Date 列，直接按业务日期比较，无时区换算
+    if start:
+        filters.append(Invoice.invoice_date >= start)
+    if end:
+        filters.append(Invoice.invoice_date <= end)
     rows = (
         (
             await db.execute(
                 select(Invoice)
-                .where(Invoice.merchant_id == merchant.id)
-                .order_by(Invoice.invoice_date.desc())
-                .limit(50)
+                .where(*filters)
+                .order_by(Invoice.invoice_date.desc(), Invoice.created_at.desc())
+                .limit(limit)
             )
         )
         .scalars()
@@ -426,11 +453,11 @@ async def create_invoice(
     invoice_type = body.get("invoice_type", "electronic")
     if invoice_type not in INVOICE_TYPES:
         raise HTTPException(status_code=400, detail="无效发票类型")
-    if not amount.is_finite() or amount <= 0:
+    if not amount.is_finite() or not (Decimal("0") < amount <= MAX_EXPENSE_AMOUNT):
         raise BizHTTPException(
             status_code=400,
             biz_code=ErrorCode.AMOUNT_INVALID,
-            detail="发票金额必须大于0",
+            detail=f"发票金额必须在 0（不含）到 {MAX_EXPENSE_AMOUNT} 之间",
         )
     if tax_amount is not None and (
         not tax_amount.is_finite() or tax_amount < 0 or tax_amount > amount
@@ -444,16 +471,37 @@ async def create_invoice(
         invoice_date = date.fromisoformat(body.get("invoice_date", ""))
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="发票日期格式必须为YYYY-MM-DD") from exc
+    # BUG-11：发票日期禁未来（与 create_expense 同口径，防 2030 年脏数据污染对账）。
+    if invoice_date > cst_today():
+        raise HTTPException(status_code=422, detail="发票日期不能晚于今天")
+    # BUG-11：supplier_name/file_url/notes 与 create_expense description 同款
+    # 净化 + 限长（模型列 String(100)/String(500)/Text；净化只删字符不增长，
+    # 按原值校验即可保证落库长度受控，防 PG DataError→500 与存储型 XSS）。
+    supplier_name = body.get("supplier_name")
+    if supplier_name is not None:
+        if len(str(supplier_name)) > 100:
+            raise HTTPException(status_code=422, detail="供应商名称不能超过 100 个字")
+        supplier_name = _sanitize_display_name(str(supplier_name)) or None
+    file_url = body.get("file_url")
+    if file_url is not None:
+        if len(str(file_url)) > 500:
+            raise HTTPException(status_code=422, detail="发票文件地址不能超过 500 个字")
+        file_url = _sanitize_display_name(str(file_url)) or None
+    notes = body.get("notes")
+    if notes is not None:
+        if len(str(notes)) > 200:
+            raise HTTPException(status_code=422, detail="发票备注不能超过 200 个字")
+        notes = _sanitize_display_name(str(notes)) or None
     i = Invoice(
         merchant_id=merchant.id,
         invoice_number=invoice_number,
         invoice_type=invoice_type,
-        supplier_name=body.get("supplier_name"),
+        supplier_name=supplier_name,
         amount=amount,
         tax_amount=tax_amount,
         invoice_date=invoice_date,
-        file_url=body.get("file_url"),
-        notes=body.get("notes"),
+        file_url=file_url,
+        notes=notes,
     )
     db.add(i)
     try:

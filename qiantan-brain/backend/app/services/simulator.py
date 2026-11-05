@@ -93,10 +93,14 @@ def simulate_what_if(
     # Step 4: Profit calculation
     revenue = est_sales * unit_price
     cost = purchase_qty * unit_cost
-    # Unsold stock is a full-cost loss: the cash was already spent on inventory
-    # that cannot be recovered at full price once it perishes.
+    # C-F01（QA 2026-10-10）：净利不得双扣损耗 —— cost 是全额进货支出（已含
+    # 未售部分），再减 waste_loss 会把损耗部分的成本扣两次，出现「卖得越多
+    # 亏得越多」且三方案结论全反。口径：已售部分按进货成本结转，报损部分按
+    # 全额损失计（waste_loss，未售且未报损的余货视为可按成本回收 salvage），
+    # 即 net = revenue − cost + salvage ≡ revenue − 已售成本 − 损耗。
     waste_loss = waste_qty * unit_cost
-    net_profit = revenue - cost - waste_loss
+    salvage_value = max(0.0, purchase_qty - est_sales - waste_qty) * unit_cost
+    net_profit = revenue - cost + salvage_value
     # margin_rate is a true gross-margin (profit / revenue), not ROI on cost.
     margin_rate = round(net_profit / revenue, 4) if revenue > 0 else 0.0
     waste_rate = round(waste_qty / purchase_qty, 2) if purchase_qty > 0 else 0.0
@@ -116,9 +120,10 @@ def simulate_what_if(
     baseline_qty = estimated_sales_base
     baseline_est_sales = min(estimated_sales_base * sales_mult, baseline_qty)
     baseline_waste = max(0, baseline_qty - baseline_est_sales) * waste_prob
-    baseline_profit = (
-        baseline_est_sales * unit_price - baseline_qty * unit_cost - baseline_waste * unit_cost
-    )
+    # C-F01：基准方案同款修双扣（与上方 net_profit 口径严格一致，否则
+    # improvement 的对比结论仍然失真）。
+    baseline_salvage = max(0.0, baseline_qty - baseline_est_sales - baseline_waste) * unit_cost
+    baseline_profit = baseline_est_sales * unit_price - baseline_qty * unit_cost + baseline_salvage
 
     improvement = round(net_profit - baseline_profit, 2)
     if improvement > 0.5:

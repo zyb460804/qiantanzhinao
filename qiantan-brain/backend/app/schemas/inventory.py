@@ -101,7 +101,10 @@ class VoidRequest(BaseModel):
 
 class StocktakeSubmitRequest(BaseModel):
     product_id: int
-    actual_qty: DecimalNum = Field(ge=0)
+    # MOD-38：实盘数量上限 ≤10 万——与采购数量上限（purchase.MAX_PURCHASE_QTY）、
+    # 语音记账「数量不能超过 100000」同口径；原仅 ge=0 无上限，1e9 级数值可经
+    # complete 按全额落库存校准流水污染台账
+    actual_qty: DecimalNum = Field(ge=0, le=100000)
     unit: str | None = None
     diff_reason: str | None = None
     variance_reason: str | None = None

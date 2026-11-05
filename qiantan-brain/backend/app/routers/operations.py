@@ -20,15 +20,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.idempotency import short_idem_key
 from app.core.pagination import sanitize_limit, sanitize_page
+from app.core.sanitize import sanitize_display_name as _sanitize_display_name
 from app.core.security import get_current_merchant
-from app.core.timezone import cst_day_bounds_utc, utc_now
+from app.core.timezone import cst_day_bounds_utc, cst_today, utc_now
 from app.database import get_db
 from app.models.accounts import CustomerCreditProfile, CustomerReceivable
 from app.models.audit import AuditLog
 from app.models.batch import BatchLifecycle
 from app.models.inventory import InventoryRecord
+from app.models.loyalty import LoyaltyLedger
 from app.models.merchant import Merchant
-from app.models.pos import SaleOrder
+from app.models.pos import Payment, SaleOrder
+from app.models.preorder import Preorder
 from app.models.product import ProductCategory
 from app.routers.staff import require_permission
 from app.schemas.common import AnyResponse, DecimalNum
@@ -168,7 +171,9 @@ async def record_waste(
     sku_id = body.sku_id
     quantity = body.quantity
     reason = body.reason
-    notes = body.notes or ""
+    # B-F01（QA 2026-10-10）：报损备注净化（此前 <script> 载荷随 notes 原样
+    # 落库并进对账/导出），与 catalog/费用同款净化链。
+    notes = _sanitize_display_name(body.notes)
     photos = body.photos or ""
     # 自动幂等键：short_idem_key 压缩到 64 字符列宽内（V1-M4——原拼接
     # "waste:{uuid36}:{pid}:{ts}" 达 66 字符，PG 直接拒写 INSERT）。
@@ -302,10 +307,12 @@ async def list_waste(
     page: int = 1,
     limit: int = 20,
     reason: str | None = None,
+    start: date | None = None,
+    end: date | None = None,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
-    """List waste records with optional reason filter."""
+    """List waste records with optional reason filter and CST business-day date range."""
     # P1-1 统一分页防护：此前 offset 按原始 limit 计算而查询取 min(limit,100)，
     # limit>100 时窗口错位；limit≤0 时 min(limit,100) 仍为负，SQLite 视作无
     # 上限泄全表。统一收口后 limit≤0 即 LIMIT 0（空列表），page<1 归 1。
@@ -314,6 +321,13 @@ async def list_waste(
     filters = [InventoryRecord.merchant_id == merchant.id, InventoryRecord.event_type == "waste"]
     if reason:
         filters.append(InventoryRecord.notes.like(f"{reason}%"))
+    # start/end 按 CST 业务日切 event_time（DB 为 naive UTC，与 /pos/orders 同口径）
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")
+    if start:
+        filters.append(InventoryRecord.event_time >= cst_day_bounds_utc(start)[0])
+    if end:
+        filters.append(InventoryRecord.event_time < cst_day_bounds_utc(end)[1])
     offset = (page - 1) * safe_limit
     rows = (
         (
@@ -460,6 +474,9 @@ async def expiry_clearance(
                     BatchLifecycle.remaining_qty > 0,
                     BatchLifecycle.expiry_date.isnot(None),
                     BatchLifecycle.expiry_date <= threshold,
+                    # MOD-52：排除已过期批次——过期批次不能设置促销（end_at<start_at
+                    # 必 400），列表里显示「剩余 -xh」并允许改价属口径错误
+                    BatchLifecycle.expiry_date > now,
                     BatchLifecycle.status.in_(["sellable", "near_expiry"]),
                 )
                 .order_by(BatchLifecycle.expiry_date.asc())
@@ -586,6 +603,8 @@ async def set_clearance_promotion(
 async def list_customers(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12②：客户欠款全量读挂 credit_sale（cashier 可读，stocker/purchaser 不可）
+    _perm=Depends(require_permission("credit_sale")),
 ):
     """List customers with balances, credit profiles, and overdue status."""
     from app.services.accounts_service import list_customer_balances
@@ -628,6 +647,29 @@ async def list_customers(
         ).all()
         last_transactions = {name: created_at for name, created_at in last_rows if created_at}
 
+    # MOD-25：账龄锚定「最旧未结清赊账」（最早的未 settled charge 流水）——
+    # 原实现 last_transaction 取该客户全部流水的 max(created_at)，回款（repay）
+    # 也是流水：60 天前的老欠款只要昨天有部分回款，days_since 归零、逾期标记
+    # 消失，账龄看板高危桶与「催一催」优先级随之失真。
+    oldest_unpaid: dict[str, datetime] = {}
+    if customer_names:
+        oldest_rows = (
+            await db.execute(
+                select(
+                    CustomerReceivable.customer_name,
+                    func.min(CustomerReceivable.created_at),
+                )
+                .where(
+                    CustomerReceivable.merchant_id == merchant.id,
+                    CustomerReceivable.customer_name.in_(customer_names),
+                    CustomerReceivable.direction == "charge",
+                    CustomerReceivable.settled.is_(False),
+                )
+                .group_by(CustomerReceivable.customer_name)
+            )
+        ).all()
+        oldest_unpaid = {name: created_at for name, created_at in oldest_rows if created_at}
+
     now = utc_now().replace(tzinfo=None)
     result = []
     for b in balances:
@@ -641,7 +683,13 @@ async def list_customers(
             if profile and profile.default_credit_days is not None
             else 30
         )
-        if b["balance"] > 0 and last_txn:
+        # MOD-25：逾期天数按最旧未结清赊账起算；该字段缺失时回退到最近流水口径
+        oldest_txn = _naive_utc(oldest_unpaid.get(customer_name))
+        if b["balance"] > 0 and oldest_txn:
+            days_since = (now - oldest_txn).days
+            if days_since > default_days:
+                overdue_days = days_since - default_days
+        elif b["balance"] > 0 and last_txn:
             days_since = (now - last_txn).days
             if days_since > default_days:
                 overdue_days = days_since - default_days
@@ -652,6 +700,8 @@ async def list_customers(
                 "customer_name": customer_name,
                 "balance": b["balance"],
                 "last_transaction": last_txn.isoformat() if last_txn else None,
+                # MOD-25：最旧未结清赊账日期（账龄锚点），前端可展示「最久欠了多久」
+                "oldest_unpaid_date": oldest_txn.isoformat() if oldest_txn else None,
                 "overdue_days": overdue_days,
                 "is_overdue": overdue_days > 0,
                 "credit_limit": credit_limit,
@@ -666,12 +716,235 @@ async def list_customers(
     return {"code": 0, "data": result}
 
 
+@router.get("/customers/regulars", response_model=AnyResponse)
+async def list_regular_customers(
+    days: int = Query(30, ge=1, le=365, description="统计窗口（天）"),
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+    # MOD-12②：熟客消费/客单价聚合读挂 credit_sale
+    _perm=Depends(require_permission("credit_sale")),
+):
+    """熟客雷达：聚合现结+赊账订单，识别常客、客单价与流失风险。
+
+    数据源为 sale_orders.customer_name 非空的成交单（paid/credit/partial/partial_refund，
+    净额=total-refunded）与 customer_receivables 流水；两者按客户名合并。
+    """
+    valid_status = ("paid", "credit", "partial", "partial_refund")
+    since = utc_now().replace(tzinfo=None) - timedelta(days=days)
+
+    sales_rows = (
+        await db.execute(
+            select(
+                SaleOrder.customer_name,
+                func.count(SaleOrder.id),
+                func.sum(SaleOrder.total_amount - SaleOrder.refunded_amount),
+                func.max(SaleOrder.created_at),
+                func.min(SaleOrder.created_at),
+            )
+            .where(
+                SaleOrder.merchant_id == merchant.id,
+                SaleOrder.customer_name.is_not(None),
+                SaleOrder.customer_name != "",
+                SaleOrder.status.in_(valid_status),
+            )
+            .group_by(SaleOrder.customer_name)
+        )
+    ).all()
+
+    recv_rows = (
+        await db.execute(
+            select(
+                CustomerReceivable.customer_name,
+                func.sum(
+                    case(
+                        (CustomerReceivable.direction == "charge", CustomerReceivable.amount),
+                        else_=-CustomerReceivable.amount,
+                    )
+                ),
+                func.sum(case((CustomerReceivable.direction == "charge", 1), else_=0)),
+            )
+            .where(
+                CustomerReceivable.merchant_id == merchant.id,
+            )
+            .group_by(CustomerReceivable.customer_name)
+        )
+    ).all()
+
+    stats: dict[str, dict] = {}
+    now = utc_now().replace(tzinfo=None)
+    for name, recv_balance, charge_count in recv_rows:
+        stats[name] = {
+            "customer_name": name,
+            "order_count": 0,
+            "total_spent": 0.0,
+            "avg_order": 0.0,
+            "credit_balance": float(recv_balance or 0),
+            "credit_charge_count": int(charge_count or 0),
+            "last_visit": None,
+            "first_visit": None,
+            "in_window": False,
+        }
+
+    for name, cnt, spent, last_at, first_at in sales_rows:
+        entry = stats.setdefault(
+            name,
+            {
+                "customer_name": name,
+                "credit_balance": 0.0,
+                "credit_charge_count": 0,
+            },
+        )
+        entry.update(
+            {
+                "order_count": int(cnt or 0),
+                "total_spent": float(spent or 0),
+                "avg_order": round(float(spent or 0) / cnt, 2) if cnt else 0.0,
+                "last_visit": _naive_utc(last_at).isoformat() if last_at else None,
+                "first_visit": _naive_utc(first_at).isoformat() if first_at else None,
+                "in_window": bool(last_at and _naive_utc(last_at) >= since),
+            }
+        )
+
+    result = []
+    for entry in stats.values():
+        last_iso = entry.get("last_visit")
+        days_since = (now - datetime.fromisoformat(last_iso)).days if last_iso else None
+        order_count = entry.get("order_count", 0)
+        # 流失预警：曾有复购（≥2 单）但最近 14 天未来
+        entry["days_since_last_visit"] = days_since
+        entry["at_risk"] = bool(days_since is not None and days_since >= 14 and order_count >= 2)
+        entry["level"] = (
+            "vip"
+            if entry.get("total_spent", 0) >= 2000 or order_count >= 20
+            else "regular"
+            if order_count >= 3 or entry.get("credit_charge_count", 0) >= 3
+            else "new"
+        )
+        result.append(entry)
+
+    # 熟客集点回流（轻营销闭环）：loyalty_ledger 点数并入雷达响应，集点
+    # 排行/收款徽标与雷达共用 customer_name 身份口径。ORM in_ 参数绑定；
+    # 无集点记录的客户 points 恒 0，响应形状纯加法。
+    loyalty_points: dict[str, int] = {}
+    loyalty_names = list(stats.keys())
+    if loyalty_names:
+        ledger_rows = (
+            (
+                await db.execute(
+                    select(LoyaltyLedger).where(
+                        LoyaltyLedger.merchant_id == merchant.id,
+                        LoyaltyLedger.customer_name.in_(loyalty_names),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        loyalty_points = {row.customer_name: int(row.points) for row in ledger_rows}
+    for entry in result:
+        entry["points"] = loyalty_points.get(entry["customer_name"], 0)
+
+    result.sort(key=lambda e: e.get("total_spent", 0), reverse=True)
+    return {"code": 0, "data": result[:100]}
+
+
+@router.get("/shift-summary", response_model=AnyResponse)
+async def shift_summary(
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+):
+    """交接班对账快照：今日（CST）分渠道收款/退款/挂单/赊账汇总。
+
+    帮工收摊或换班时一键核对现金箱与扫码台账；数据源 payments + sale_orders，
+    与日结口径一致但不含成本侧（交接只对钱，不算账）。
+    """
+    # BUG-10：业务日按 CST 口径取（date.today() 依赖服务器本地时区，Docker
+    # UTC 部署下 CST 0-8 点取到 UTC 昨日，交接班汇总整段错位一天）。
+    business_day = cst_today()
+    day_start, day_end = cst_day_bounds_utc(business_day)
+
+    pay_rows = (
+        await db.execute(
+            select(
+                Payment.method,
+                Payment.status,
+                func.count(Payment.id),
+                func.sum(Payment.amount),
+            )
+            .where(
+                Payment.merchant_id == merchant.id,
+                Payment.created_at >= day_start,
+                Payment.created_at < day_end,
+            )
+            .group_by(Payment.method, Payment.status)
+        )
+    ).all()
+
+    order_rows = (
+        await db.execute(
+            select(SaleOrder.status, func.count(SaleOrder.id))
+            .where(
+                SaleOrder.merchant_id == merchant.id,
+                SaleOrder.created_at >= day_start,
+                SaleOrder.created_at < day_end,
+                SaleOrder.status.in_(("paid", "credit", "held", "refunded", "partial_refund")),
+            )
+            .group_by(SaleOrder.status)
+        )
+    ).all()
+
+    channel_names = {
+        "cash": "现金",
+        "wechat": "微信",
+        "alipay": "支付宝",
+        "card": "刷卡",
+        "credit": "赊账",
+    }
+    channels = {}
+    refund_total = 0.0
+    received_total = 0.0
+    for method, status, cnt, amt in pay_rows:
+        if status == "success":
+            received_total += float(amt or 0)
+        elif status == "refunded":
+            refund_total += float(amt or 0)
+        key = channel_names.get(method, method)
+        entry = channels.setdefault(
+            method, {"method": method, "label": key, "count": 0, "amount": 0.0, "refunded": 0.0}
+        )
+        if status == "success":
+            entry["count"] += int(cnt or 0)
+            entry["amount"] += float(amt or 0)
+        elif status == "refunded":
+            entry["refunded"] += float(amt or 0)
+
+    order_counts = {status: int(cnt or 0) for status, cnt in order_rows}
+    return {
+        "code": 0,
+        "data": {
+            "date": business_day.isoformat(),
+            "channels": sorted(channels.values(), key=lambda c: c["amount"], reverse=True),
+            "received_total": round(received_total, 2),
+            "refund_total": round(refund_total, 2),
+            "net_total": round(received_total - refund_total, 2),
+            "orders": {
+                "paid": order_counts.get("paid", 0),
+                "credit": order_counts.get("credit", 0),
+                "held": order_counts.get("held", 0),
+                "refunded": order_counts.get("refunded", 0) + order_counts.get("partial_refund", 0),
+            },
+        },
+    }
+
+
 @router.get("/customers/{customer_name}/ledger", response_model=AnyResponse)
 async def customer_ledger(
     customer_name: str,
     limit: int = 50,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12②：逐笔赊账流水读挂 credit_sale
+    _perm=Depends(require_permission("credit_sale")),
 ):
     """Get detailed ledger for a specific customer.
 
@@ -906,6 +1179,8 @@ async def get_customer_credit_profile(
     customer_name: str,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12②：客户信用档案读挂 credit_sale
+    _perm=Depends(require_permission("credit_sale")),
 ):
     """Get credit profile for a customer. Returns defaults if not configured."""
     profile = (
@@ -957,7 +1232,9 @@ async def upsert_customer_credit_profile(
 
     Body: {customer_name, credit_limit?, default_credit_days?, is_blocked?, block_reason?, notes?}
     """
-    customer_name = (body.customer_name or "").strip()
+    # B-F01（QA 2026-10-10）：客户名净化（同报损口径）；customer_name 兼作按名
+    # 检索已有档案的键，净化即归一化，历史注入样本将无法命中（dev 库测试残留）。
+    customer_name = _sanitize_display_name(body.customer_name)
     if not customer_name:
         raise BizHTTPException(
             status_code=400,
@@ -1004,7 +1281,7 @@ async def upsert_customer_credit_profile(
             else:
                 profile.block_reason = None
         if "notes" in fields:
-            profile.notes = body.notes
+            profile.notes = _sanitize_display_name(body.notes)
         action = "updated"
     else:
         profile = CustomerCreditProfile(
@@ -1014,7 +1291,8 @@ async def upsert_customer_credit_profile(
             default_credit_days=body.default_credit_days,
             is_blocked=body.is_blocked,
             block_reason=body.block_reason if body.is_blocked else None,
-            notes=body.notes,
+            # B-F01（QA 2026-10-10）：赊账档案备注净化
+            notes=_sanitize_display_name(body.notes),
         )
         db.add(profile)
         action = "created"
@@ -1108,11 +1386,16 @@ async def check_customer_credit(
     if profile and profile.credit_limit is not None:
         remaining = profile.credit_limit - balance
         if amount > remaining:
+            # 剩余额度可能已是负数：直接报「超出 ¥X」比「剩余 ¥-X」更好懂
+            if remaining > 0:
+                reason = f"超出信用额度，剩余可用 ¥{float(remaining)}"
+            else:
+                reason = f"已超出信用额度 ¥{float(abs(remaining))}"
             return {
                 "code": 0,
                 "data": {
                     "allowed": False,
-                    "reason": f"超出信用额度（剩余 ¥{float(remaining)}）",
+                    "reason": reason,
                     "current_balance": float(balance),
                     "credit_limit": float(profile.credit_limit),
                     "remaining_credit": float(remaining),
@@ -1433,3 +1716,202 @@ async def export_accounts(
             "filename": "accounts.csv",
         },
     }
+
+
+# ═══════════════════════════════════════════════════════════
+# 预订留货单 (2026-10-30 新增：微信群「给我留两斤」结构化落库)
+# 纯记录型：不扣库存不动资金，核销后走正常 POS 开单流程
+# ═══════════════════════════════════════════════════════════
+
+_PREORDER_STATUSES = (
+    Preorder.STATUS_PENDING,
+    Preorder.STATUS_FULFILLED,
+    Preorder.STATUS_CANCELLED,
+    Preorder.STATUS_EXPIRED,
+)
+
+
+class PreorderCreateRequest(BaseModel):
+    customer_name: str = Field(max_length=50)
+    phone: str | None = Field(default=None, max_length=20)
+    sku_id: uuid.UUID | None = None
+    item_name: str = Field(max_length=50)
+    # MOD-87：数量上限 ≤10 万（与采购/语音口径一致）——无界 Decimal 落
+    # Numeric(12,2) 在极端输入时 DB 溢出 → 500。下限不在此拦（路由保持
+    # quantity<=0 → 400 的既有语义）。
+    quantity: DecimalNum = Field(le=100000)
+    unit: str | None = Field(default=None, max_length=10)
+    price: Decimal | None = Field(default=None, gt=0)
+    note: str | None = Field(default=None, max_length=200)
+    pickup_date: date | None = None  # 缺省 = 明天（CST）
+
+
+def _preorder_row(p: Preorder) -> dict:
+    return {
+        "id": str(p.id),
+        "customer_name": p.customer_name,
+        "phone": p.phone,
+        "sku_id": str(p.sku_id) if p.sku_id else None,
+        "item_name": p.item_name,
+        "quantity": float(p.quantity),
+        "unit": p.unit,
+        "price": float(p.price) if p.price is not None else None,
+        "note": p.note,
+        "pickup_date": p.pickup_date.isoformat(),
+        "status": p.status,
+        "fulfilled_at": p.fulfilled_at.isoformat() if p.fulfilled_at else None,
+        "created_at": p.created_at.isoformat() if p.created_at else None,
+    }
+
+
+@router.post("/preorders", response_model=AnyResponse)
+async def create_preorder(
+    body: PreorderCreateRequest,
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("credit_sale")),
+):
+    # 文本净化：customer_name/item_name/note 与报损备注同款净化链
+    # （此前未挂净化的写入口已被 QA 定型为必修项）
+    customer = _sanitize_display_name(body.customer_name)
+    item = _sanitize_display_name(body.item_name)
+    note = _sanitize_display_name(body.note)
+    if not customer:
+        raise BizHTTPException(
+            status_code=400, biz_code=ErrorCode.PARAM_MISSING, detail="客户称呼不能为空"
+        )
+    if not item:
+        raise BizHTTPException(
+            status_code=400, biz_code=ErrorCode.PARAM_MISSING, detail="商品名不能为空"
+        )
+    quantity = body.quantity
+    if quantity is None or quantity <= 0:
+        raise BizHTTPException(
+            status_code=400, biz_code=ErrorCode.QUANTITY_INVALID, detail="预订数量必须大于0"
+        )
+    pickup = body.pickup_date or (cst_today() + timedelta(days=1))
+    if pickup < cst_today():
+        raise BizHTTPException(
+            status_code=400, biz_code=ErrorCode.AMOUNT_INVALID, detail="取货日期不能早于今天"
+        )
+    if body.sku_id is not None:
+        from app.models.catalog import ProductSKU
+
+        sku = await db.get(ProductSKU, body.sku_id)
+        if not sku or sku.merchant_id != merchant.id:
+            raise HTTPException(status_code=404, detail="SKU不存在")
+    p = Preorder(
+        merchant_id=merchant.id,
+        customer_name=customer,
+        phone=body.phone,
+        sku_id=body.sku_id,
+        item_name=item,
+        quantity=quantity,
+        unit=(body.unit or "斤")[:10],
+        price=body.price,
+        note=note,
+        pickup_date=pickup,
+    )
+    db.add(p)
+    await db.commit()
+    return {"code": 0, "data": _preorder_row(p)}
+
+
+@router.get("/preorders", response_model=AnyResponse)
+async def list_preorders(
+    status: str | None = Query(default=None),
+    pickup_date: date | None = Query(default=None),
+    # MOD-39：窗口上限放宽到 365 天——原 90 天会让极旧待取单彻底不可见
+    days: int | None = Query(default=None, ge=1, le=365),
+    limit: int = Query(default=100, ge=1, le=200),
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+):
+    if status is not None and status not in _PREORDER_STATUSES:
+        raise BizHTTPException(
+            status_code=400, biz_code=ErrorCode.AMOUNT_INVALID, detail="无效的预订状态"
+        )
+    # 日期窗口与状态过滤在 Python 侧完成：摊主预订单量级为每周几十条，
+    # 固定窗口拉取（500 条封顶）后内存过滤，语义与 SQL 过滤等价，
+    # 查询形态保持单条静态 select（无动态组装）。
+    if pickup_date is not None:
+        cutoff = pickup_date
+    elif days is not None:
+        cutoff = cst_today() - timedelta(days=days)
+    else:
+        cutoff = cst_today() - timedelta(days=7)
+    rows = (
+        (
+            await db.execute(
+                select(Preorder)
+                .where(Preorder.merchant_id == merchant.id, cutoff <= Preorder.pickup_date)
+                .order_by(Preorder.pickup_date.asc(), Preorder.created_at.desc())
+                .limit(500)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if status is not None:
+        rows = [r for r in rows if r.status == status]
+    if pickup_date is not None:
+        rows = [r for r in rows if r.pickup_date == pickup_date]
+    rows = rows[:limit]
+    today = cst_today()
+    return {
+        "code": 0,
+        "data": {
+            "items": [_preorder_row(p) for p in rows],
+            "today": today.isoformat(),
+            "tomorrow": (today + timedelta(days=1)).isoformat(),
+        },
+    }
+
+
+async def _get_own_preorder(
+    db: AsyncSession, merchant_id: uuid.UUID, preorder_id: uuid.UUID
+) -> Preorder:
+    # 主资源不存在（含跨商户越权探测）→ 404，与 aliases/N9 语义一致
+    p = await db.get(Preorder, preorder_id)
+    if not p or p.merchant_id != merchant_id:
+        raise HTTPException(status_code=404, detail="预订单不存在")
+    return p
+
+
+@router.post("/preorders/{preorder_id}/fulfill", response_model=AnyResponse)
+async def fulfill_preorder(
+    preorder_id: uuid.UUID,
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("credit_sale")),
+):
+    p = await _get_own_preorder(db, merchant.id, preorder_id)
+    if p.status != Preorder.STATUS_PENDING:
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="仅待取货的预订可核销",
+        )
+    p.status = Preorder.STATUS_FULFILLED
+    p.fulfilled_at = utc_now()
+    await db.commit()
+    return {"code": 0, "data": _preorder_row(p)}
+
+
+@router.post("/preorders/{preorder_id}/cancel", response_model=AnyResponse)
+async def cancel_preorder(
+    preorder_id: uuid.UUID,
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("credit_sale")),
+):
+    p = await _get_own_preorder(db, merchant.id, preorder_id)
+    if p.status != Preorder.STATUS_PENDING:
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="仅待取货的预订可取消",
+        )
+    p.status = Preorder.STATUS_CANCELLED
+    await db.commit()
+    return {"code": 0, "data": _preorder_row(p)}

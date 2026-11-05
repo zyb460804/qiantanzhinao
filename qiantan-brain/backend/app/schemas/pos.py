@@ -48,6 +48,8 @@ class CreateSaleOrderRequest(BaseModel):
     customer_name: str | None = Field(default=None, max_length=100)
     client_id: str | None = Field(default=None, min_length=8, max_length=64)
     note: str | None = Field(default=None, max_length=500)
+    # 熟客集点：选熟客后用点抵扣（集满解锁一次性立减，后端事务内扣点+金额重算）
+    deduct_points: bool = False
 
     @model_validator(mode="after")
     def validate_payments(self):
@@ -57,6 +59,9 @@ class CreateSaleOrderRequest(BaseModel):
         if has_credit or self.payment_method == "credit":
             if not (self.customer_name or "").strip():
                 raise ValueError("赊账订单必须填写客户名称")
+            # 赊账单没有真实收款，集点立减只对现收订单开放
+            if self.deduct_points:
+                raise ValueError("赊账订单不支持用点抵扣")
         # "combined" 只是语义标识：必须携带 payments 明细，否则无从落支付流水
         if self.payment_method == "combined" and not payments:
             raise ValueError("组合支付必须提供 payments 明细")
@@ -64,13 +69,22 @@ class CreateSaleOrderRequest(BaseModel):
 
 
 class PaySaleOrderRequest(BaseModel):
-    amount: DecimalNum = Field(gt=0)
+    # BUG-002：组合支付只传 payments，amount 由 payments 求和得出，不必填；
+    # 单笔支付则必须提供 amount。校验在 model_validator 收口，避免 422 拦在
+    # Pydantic 层让组合支付链路完全不可用。
+    amount: DecimalNum | None = Field(default=None, gt=0)
     method: Literal["cash", "wechat", "alipay", "card"] = "cash"
     payments: list[PaymentItem] | None = Field(
         default=None, max_length=10
     )  # 组合支付（优先于 method）
     transaction_id: str | None = Field(default=None, max_length=64)
     note: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _amount_required_for_single_payment(self) -> PaySaleOrderRequest:
+        if not self.payments and self.amount is None:
+            raise ValueError("单笔支付必须提供 amount")
+        return self
 
 
 # ---------------------------------------------------------------------------

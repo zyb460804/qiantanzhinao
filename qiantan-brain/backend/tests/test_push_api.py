@@ -25,6 +25,7 @@ from app.models.batch import BatchLifecycle
 from app.models.environment import EnvironmentRecord
 from app.models.inventory import InventoryRecord
 from app.models.merchant import Merchant
+from app.models.preorder import Preorder
 from app.models.push import NotificationLog, PushConsent
 
 
@@ -104,6 +105,23 @@ async def _seed_expiring_batch(db_session):
                 remaining_qty=Decimal("10"),
                 expiry_date=now + timedelta(hours=12),
                 status="sellable",
+            )
+        )
+        await session.commit()
+
+
+async def _seed_preorder(db_session, pickup_offset_days: int = 0):
+    """种一笔待取预订（offset 0=今日取 / 1=明日取）。"""
+    mid = uuid.UUID(TEST_MERCHANT_ID)
+    async with db_session() as session:
+        session.add(
+            Preorder(
+                merchant_id=mid,
+                customer_name="预订测试客",
+                item_name="香菜",
+                quantity=Decimal("2"),
+                unit="斤",
+                pickup_date=cst_today() + timedelta(days=pickup_offset_days),
             )
         )
         await session.commit()
@@ -254,6 +272,40 @@ class TestPushEvaluate:
         # status 端点的 last_event_at 已有值
         resp = await client.get("/api/v1/push/status")
         assert resp.json()["data"]["last_event_at"] is not None
+
+    async def test_preorder_pickup_event_today(self, client, db_session):
+        """预订留货联动：今日待取 → preorder_pickup 事件，文案无数字（PRD §9）。"""
+        from app.core.timezone import cst_today
+
+        await _seed_preorder(db_session, pickup_offset_days=0)
+        await _grant_quota(client, times=1)
+
+        resp = await client.post("/api/v1/push/evaluate")
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        events = {e["key"]: e for e in data["events"]}
+        key = f"preorder_pickup:{cst_today().isoformat()}"
+        assert key in events
+        assert "今日" in events[key]["message"]
+        assert "明日" not in events[key]["message"]
+        assert events[key]["action"] == "查看预订留货"
+        assert not any(ch.isdigit() for e in data["events"] for ch in e["message"])
+
+    async def test_preorder_pickup_event_tomorrow(self, client, db_session):
+        """无今日待取但有明日待取 → 提醒明日，key 仍锚今日（每日一次）。"""
+        from app.core.timezone import cst_today
+
+        await _seed_preorder(db_session, pickup_offset_days=1)
+        await _grant_quota(client, times=1)
+
+        resp = await client.post("/api/v1/push/evaluate")
+        assert resp.status_code == 200
+        data = resp.json()["data"]
+        events = {e["key"]: e for e in data["events"]}
+        key = f"preorder_pickup:{cst_today().isoformat()}"
+        assert key in events
+        assert "明日" in events[key]["message"]
+        assert "今日" not in events[key]["message"]
 
     async def test_disabled_skipped(self, client, db_session):
         """R5：关闭开关后判定仍产事件，但下发记 skipped_disabled、不扣配额。"""

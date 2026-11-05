@@ -5,6 +5,7 @@ Models 已存在于 catalog.py，本路由提供摊主日常管理所需的全�
 
 from __future__ import annotations
 
+import re
 import uuid
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.pagination import sanitize_limit
+from app.core.sanitize import sanitize_display_name as _sanitize_display_name
 from app.core.security import get_current_merchant
 from app.database import get_db
 from app.models.catalog import (
@@ -34,41 +36,10 @@ from app.schemas.common import AnyResponse, PaginatedResponse
 from app.services.supplier_scoring import calculate_supplier_score
 
 
-# 摊主可读名称里的危险字符（存储型 XSS 的根因：名称会回流到 Web 管理端/
-# 导出/追溯二维码等消费端）。创建/更新时统一剥离，而非期望每个消费端转义。
-_DISPLAY_NAME_BAD_CHARS = str.maketrans("", "", "<>\"'`")
-
-# RA-13：零宽/双向控制字符 —— 肉眼不可见，可夹带伪装与混淆（「白\u200b菜」
-# 与「白菜」显示全同但字节不同）。净化时先剥，再做 NFKC 归一化。
-#   \u200b\u200c\u200d  零宽空格/非连接符/连接符
-#   \u2060              词连接符（同族零宽）
-#   \ufeff              零宽不换行空格（BOM）
-#   \u200e\u200f        LRM/RLM 方向标记
-#   \u202a-\u202e       双向格式覆盖
-#   \u2066-\u2069       双向隔离符（复查探针夹带的 \u2066 属此族）
-_INVISIBLE_CHARS = str.maketrans(
-    "",
-    "",
-    "\u200b\u200c\u200d\u2060\ufeff\u200e\u200f"
-    "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069",
-)
-
-
-def _sanitize_display_name(raw) -> str:
-    """剥离名称中的脚本/标签字符并压平空白；全空则返回空串由调用方拒绝。
-
-    RA-13：净化链 = 剥零宽/双向控制字符 → NFKC 归一化 → 剥 <> " ' `。
-    NFKC 把全角 ＜ ＞ ＂ ＇ 折叠为 ASCII（随即被坏字符表剥除），堵住
-    「＜svg onload=…＞」借全角尖括号绕过净化的口子。注意 NFKC 也会把
-    全角数字/字母折叠为半角（１２３→123、ＡＢＣ→ABC）——只影响新写入
-    的展示文本（净化只在创建/更新入口调用），历史数据不做回写清洗。
-    """
-    import re as _re
-    import unicodedata as _ud
-
-    name = str(raw or "").translate(_INVISIBLE_CHARS)
-    name = _ud.normalize("NFKC", name).translate(_DISPLAY_NAME_BAD_CHARS)
-    return _re.sub(r"\s+", " ", name).strip()
+# B-F01（QA 2026-10-10）：净化实现下沉到 app/core/sanitize.py（解决 staff ↔
+# catalog 循环导入，供全部写入口路由共用）；此处保留 `_sanitize_display_name`
+# 别名，兼容 expense.py / voice.py 等既有 `from app.routers.catalog import
+# _sanitize_display_name` 的引用方。
 
 
 # SKU 售价上限：与 expense.py 费用金额上限同口径（P1-5 修复沿用）。
@@ -78,6 +49,51 @@ _MAX_SALE_PRICE = Decimal("1000000")
 # 此前 shelf_life_hours=-5 可直接落库（create/update 均未校验），下游
 # calc_batch_status/临期预警按负小时数推算，批次一入库即「已过期」。
 _MAX_SHELF_LIFE_HOURS = 87600
+
+
+def _parse_optional_int(raw, label: str):
+    """供应商可选整数字段（lead_time_hours/default_credit_days）统一解析。
+
+    MOD-09：原 int(body[...]) 在前端空字段提交 null 时抛 TypeError → 500
+    「服务开小差了」。现 None/'' → None；非整数（小数 1.5、字母）→ 422；
+    负数 → 422（负账期会经 supplier_scoring 反向抬高推荐分，MOD-80）。
+    """
+    if raw is None or raw == "":
+        return None
+    try:
+        n = int(str(raw).strip())
+    except (TypeError, ValueError, OverflowError):
+        raise HTTPException(status_code=422, detail=f"{label}必须为整数") from None
+    if n < 0:
+        raise HTTPException(status_code=422, detail=f"{label}不能为负数")
+    return n
+
+
+def _parse_optional_text(raw, max_len: int):
+    """可选回显文本：QA-08 同款净化 + 限长（超长 → 422，PG 列宽防 500）。"""
+    text = _sanitize_display_name(raw)
+    if not text:
+        return None
+    if len(text) > max_len:
+        raise HTTPException(status_code=422, detail=f"内容不能超过 {max_len} 个字")
+    return text
+
+
+_BARCODE_RE = re.compile(r"^[0-9A-Za-z_-]{1,32}$")
+
+
+def _parse_barcode(raw):
+    """MOD-30：SKU 条码解析——None/'' → None；仅允许字母/数字/-/_，限长 32
+    （与列宽一致）；其余 → 422。净化防存储型 XSS 残留（EAN-13 纯数字为主，
+    兼容店内自编码）。"""
+    if raw is None or raw == "":
+        return None
+    text = _sanitize_display_name(str(raw))
+    if not text:
+        return None
+    if len(text) > 32 or not _BARCODE_RE.match(text):
+        raise HTTPException(status_code=422, detail="条码格式不正确（仅字母/数字/-/_，最长 32 位）")
+    return text
 
 
 def _validate_shelf_life_hours(raw) -> int:
@@ -234,6 +250,8 @@ async def list_skus(
                 "canonical_unit": s.canonical_unit,
                 "shelf_life_hours": s.shelf_life_hours,
                 "default_sale_price": float(s.default_sale_price) if s.default_sale_price else None,
+                # MOD-30：条码回显——前端扫码识货按 barcode 精确匹配
+                "barcode": s.barcode,
             }
             for s in skus
         ],
@@ -294,6 +312,13 @@ async def create_sku(
     # P2-1 修复：名称长度上限（此前 200 字名称可直接落库撑爆列表/卡片）。
     if len(name) > 50:
         raise HTTPException(status_code=422, detail="商品名称不能超过 50 个字")
+    # BUG-22：category_group 与 name/alias 同款净化 + 限长（String(30)），
+    # 此前原样落库成为绕过 B-F01 的存储型 XSS 残留入口。
+    category_group = body.get("category_group")
+    if category_group is not None:
+        category_group = _sanitize_display_name(str(category_group)) or None
+        if category_group and len(category_group) > 30:
+            raise HTTPException(status_code=422, detail="分类组不能超过 30 个字")
     # QA-28：计量单位长度上限 ≤16 字（此前 300 字任意串可直接落库）。
     canonical_unit = str(body.get("canonical_unit") or "斤").strip()
     if len(canonical_unit) > 16:
@@ -310,10 +335,12 @@ async def create_sku(
     sku = ProductSKU(
         merchant_id=merchant.id,
         name=name,
-        category_group=body.get("category_group"),
+        category_group=category_group,
         canonical_unit=canonical_unit,
         shelf_life_hours=shelf_life_hours,
         default_sale_price=sale_price,
+        # MOD-30：条码落库（限长 32，仅字母/数字/-/_；净化防 XSS 残留）
+        barcode=_parse_barcode(body.get("barcode")),
     )
     db.add(sku)
     try:
@@ -353,11 +380,28 @@ async def update_sku(
         # QA-28：更新路径同样限制单位长度 ≤16 字。
         if len(str(body["canonical_unit"]).strip()) > 16:
             raise HTTPException(status_code=422, detail="计量单位不能超过 16 个字")
-    for field in ("category_group", "canonical_unit"):
-        if field in body:
-            setattr(sku, field, body[field])
+    # BUG-22：category_group 更新路径与 create 同款净化 + 限长（String(30)）。
+    if "category_group" in body:
+        cg = body["category_group"]
+        cg = _sanitize_display_name(str(cg)) or None if cg is not None else None
+        if cg and len(cg) > 30:
+            raise HTTPException(status_code=422, detail="分类组不能超过 30 个字")
+        sku.category_group = cg
+    if "canonical_unit" in body:
+        sku.canonical_unit = body["canonical_unit"]
+    if "barcode" in body:
+        # MOD-30：更新路径同样接受条码（同一 _parse_barcode 校验口径）
+        sku.barcode = _parse_barcode(body["barcode"])
     if "name" in body:
-        sku.name = _sanitize_display_name(body["name"])
+        # BUG-22：净化后为空串直接拒（对齐 create_sku），此前空名落库。
+        new_name = _sanitize_display_name(body["name"])
+        if not new_name:
+            raise BizHTTPException(
+                status_code=400,
+                biz_code=ErrorCode.PARAM_MISSING,
+                detail="商品名称不能为空",
+            )
+        sku.name = new_name
     # P2-1：更新路径同样限制名称长度
     if sku.name and len(sku.name) > 50:
         raise HTTPException(status_code=422, detail="商品名称不能超过 50 个字")
@@ -414,6 +458,11 @@ async def deactivate_sku(
     sku_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # A-F02（QA 2026-10-10）：删除/停用 SKU 属目录破坏性操作，此前未挂权限
+    # 装饰器，cashier 员工可 200 停用老板 SKU 且停用后列表不可见。现与
+    # create/update_sku、供应商删除同款挂 require_permission("change_price")
+    # （owner/manager 有，cashier → 403）；恢复走 PUT /skus/{id} {"is_active": true}。
+    _perm: PermissionContext = Depends(require_permission("change_price")),
 ):
     sku = await db.get(ProductSKU, sku_id)
     if not sku or sku.merchant_id != merchant.id:
@@ -467,13 +516,16 @@ async def add_alias(
 ):
     from sqlalchemy.exc import IntegrityError
 
-    alias = (body.get("alias") or "").strip()
+    alias = _sanitize_display_name(body.get("alias"))
     if not alias:
         raise BizHTTPException(
             status_code=400,
             biz_code=ErrorCode.PARAM_MISSING,
             detail="别名不能为空",
         )
+    # MOD-37：限长 50（列宽，PG 超长直接 500）
+    if len(alias) > 50:
+        raise HTTPException(status_code=422, detail="别名不能超过 50 个字")
     sku = await db.get(ProductSKU, sku_id)
     if not sku or sku.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="SKU不存在")
@@ -554,13 +606,16 @@ async def add_spec(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
-    name = (body.get("name") or "").strip()
+    # MOD-37：规格名过 _sanitize_display_name（QA-08 口径）+ 限长 30（列宽，PG 超长直接 500）
+    name = _sanitize_display_name(body.get("name"))
     if not name:
         raise BizHTTPException(
             status_code=400,
             biz_code=ErrorCode.PARAM_MISSING,
             detail="规格名不能为空",
         )
+    if len(name) > 30:
+        raise HTTPException(status_code=422, detail="规格名不能超过 30 个字")
     sku = await db.get(ProductSKU, sku_id)
     if not sku or sku.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="SKU不存在")
@@ -652,22 +707,37 @@ async def create_unit(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
-    code = (body.get("code") or "").strip()
+    # MOD-37：code/name 净化 + 限长（Unit 列宽），重复 code 撞唯一约束时
+    # 捕获 IntegrityError → 409（与 create_sku/update_sku 的 rollback+409 先例对齐）
+    code = _sanitize_display_name(body.get("code"))
     if not code:
         raise BizHTTPException(
             status_code=400,
             biz_code=ErrorCode.PARAM_MISSING,
             detail="单位代码不能为空",
         )
+    if len(code) > 10:
+        raise HTTPException(status_code=422, detail="单位代码不能超过 10 个字")
+    unit_name = _sanitize_display_name(body.get("name") or code)
+    if len(unit_name) > 20:
+        raise HTTPException(status_code=422, detail="单位名称不能超过 20 个字")
     u = Unit(
         merchant_id=merchant.id,
         code=code,
-        name=body.get("name", code),
+        name=unit_name,
         kind=body.get("kind", "weight"),
         is_base=body.get("is_base", False),
     )
     db.add(u)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as e:
+        await db.rollback()
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail=f"单位 '{code}' 已存在",
+        ) from e
     return {"code": 0, "data": {"unit_id": str(u.id), "code": code}}
 
 
@@ -701,6 +771,7 @@ async def create_conversion(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
+    # MOD-37：限长 10（from_unit/to_unit 列宽，PG 超长直接 500）
     from_unit = (body.get("from_unit") or "").strip()
     to_unit = (body.get("to_unit") or "").strip()
     factor = Decimal(str(body.get("factor", 0)))
@@ -710,6 +781,8 @@ async def create_conversion(
             biz_code=ErrorCode.PARAM_MISSING,
             detail="换算单位不能为空",
         )
+    if len(from_unit) > 10 or len(to_unit) > 10:
+        raise HTTPException(status_code=422, detail="换算单位不能超过 10 个字")
     if from_unit == to_unit:
         raise HTTPException(status_code=400, detail="来源单位和目标单位不能相同")
     if factor <= 0:
@@ -1290,10 +1363,15 @@ async def create_supplier(
         name=name,
         contact=contact,
         address=address,
-        business_category=body.get("business_category"),
+        # QA-08 同款净化：business_category 为回显文本，与 contact/address 同规则
+        # （原实现原样落库，管理端等渲染面存在存储型 XSS 暴露）。
+        business_category=_parse_optional_text(body.get("business_category"), 100),
         min_order_qty=min_order_qty,
-        lead_time_hours=body.get("lead_time_hours"),
-        default_credit_days=body.get("default_credit_days"),
+        # MOD-09/80：可选整数字段统一解析——原实现 int(body[...]) 在前端空字段
+        # 提交 null 时抛 TypeError → 500「保存失败」；小数（input type=number
+        # 可输入 1.5）会让 PG Integer 列 DataError → 500；负账期会反向抬高推荐分。
+        lead_time_hours=_parse_optional_int(body.get("lead_time_hours"), "备货周期"),
+        default_credit_days=_parse_optional_int(body.get("default_credit_days"), "默认账期"),
     )
     db.add(s)
     await db.commit()
@@ -1321,7 +1399,7 @@ async def update_supplier(
     if "address" in body:
         s.address = _sanitize_display_name(body["address"]) or None
     if "business_category" in body:
-        s.business_category = body["business_category"]
+        s.business_category = _parse_optional_text(body["business_category"], 100)
     if "name" in body:
         new_name = _sanitize_display_name(body["name"])
         if not new_name:
@@ -1346,9 +1424,10 @@ async def update_supplier(
             )
         s.min_order_qty = moq
     if "lead_time_hours" in body:
-        s.lead_time_hours = int(body["lead_time_hours"])
+        # MOD-09：None 防护（原 int(None) → TypeError → 500），负数/小数同拒
+        s.lead_time_hours = _parse_optional_int(body["lead_time_hours"], "备货周期")
     if "default_credit_days" in body:
-        s.default_credit_days = int(body["default_credit_days"])
+        s.default_credit_days = _parse_optional_int(body["default_credit_days"], "默认账期")
     if "is_active" in body:
         s.is_active = bool(body["is_active"])
     if "is_blacklisted" in body:
@@ -1447,12 +1526,32 @@ async def add_supplier_product(
     if not sku or sku.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="SKU不存在")
 
+    # MOD-71：负报价/负起订量拦截（与 create/update_supplier 拒负 moq 同口径）——
+    # API 直调此前可写入负价，/suppliers/compare 按 price 升序时负价排最前并被标「最佳」
+    last_price = None
+    if body.get("last_price"):
+        last_price = Decimal(str(body["last_price"]))
+        if last_price < 0:
+            raise BizHTTPException(
+                status_code=422,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail="报价不能为负数",
+            )
+    min_order_qty = None
+    if body.get("min_order_qty"):
+        min_order_qty = Decimal(str(body["min_order_qty"]))
+        if min_order_qty < 0:
+            raise BizHTTPException(
+                status_code=422,
+                biz_code=ErrorCode.QUANTITY_INVALID,
+                detail="最小起订量不能为负数",
+            )
     sp = SupplierProduct(
         merchant_id=merchant.id,
         supplier_id=supplier_id,
         sku_id=sku_uuid,
-        last_price=Decimal(str(body["last_price"])) if body.get("last_price") else None,
-        min_order_qty=Decimal(str(body["min_order_qty"])) if body.get("min_order_qty") else None,
+        last_price=last_price,
+        min_order_qty=min_order_qty,
     )
     db.add(sp)
     await db.commit()

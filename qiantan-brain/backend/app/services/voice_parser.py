@@ -1188,3 +1188,103 @@ def parse_voice_text(
     if not events:
         return _empty_event()
     return events[0]
+
+
+# ---------------------------------------------------------------------------
+# 语音问经营：意图分流（2026-11，记一笔页「问经营」模式）
+#
+# 「今天卖了多少」「哪些菜快断货」这类话不是记账，硬走解析链路会兜底成
+# purchase 误记卡。分类规则先行（疑问词表 + 句式），拿不准返回 None 交由
+# 路由层 LLM 二次确认；LLM 不可用/超频时按 ledger 兜底 —— 记账永远是
+# 默认意图，未命中查询意图的话术零行为改变。
+# ---------------------------------------------------------------------------
+
+# 疑问词表：命中即视为问数倾向（包含判定，无需最长匹配）。
+_QUESTION_WORDS = (
+    "多少",
+    "哪些",
+    "为什么",
+    "怎么样",
+    "怎么",
+    "什么",
+    "啥",
+    "建议",
+    "该不该",
+    "要不要",
+    "如何",
+    "合适",
+    "看看",
+    "问一下",
+    "问问",
+    "快断货",
+    "断货",
+    "缺货",
+    "临期",
+    "行情",
+    "趋势",
+    "预测",
+    "排行",
+    "对比",
+    "分析",
+    "好吗",
+    "什么样",
+)
+
+# 记账动词：明确交易陈述（复用既有词表并补往来/费用口语）。长词在前无实义，
+# 这里只做包含判定；「欠」单字入表靠规则 1 的「动词+数字」组合兜住（「老王欠20块」）。
+_LEDGER_VERBS = tuple(
+    dict.fromkeys(
+        [
+            *PURCHASE_KEYWORDS,
+            *SALE_KEYWORDS,
+            *WASTE_KEYWORDS,
+            *CREDIT_KEYWORDS,
+            *REPAY_KEYWORDS,
+            "花了",
+            "花掉",
+            "付了",
+            "给了",
+            "收了",
+            "收入",
+            "进价",
+            "卖价",
+            "进货价",
+            "欠",
+        ]
+    )
+)
+
+# 数量/金额存在性：阿拉伯数字，或汉字数字 + 数量/货币单位（「卖了十五块」「进了两斤」）。
+_HAS_NUM_RE = re.compile(
+    r"\d|[零一二两三四五六七八九十百千万]+\s*(?:公斤|千克|斤|个|把|箱|袋|件|筐|块|元|毛|角|分)"
+)
+
+
+def classify_intent(text: str) -> str | None:
+    """语音意图分流：返回 'ledger'（记账）/ 'question'（问数）；拿不准返回 None。
+
+    规则（按特异性从高到低）：
+    1. 记账动词 + 数量/金额 → ledger（「卖了15斤30块」「老王赊了20块」）。
+       疑问词可能只是口语修饰（「卖了15斤怎么样」仍按记账）——记错账比答错
+       问题代价高，动词+数字组合优先于疑问词。
+    2. 疑问词命中（无动词+数字组合）→ question（「今天卖了多少」「哪些菜快断货」）。
+       「今天卖了多少」的「卖了」是动词但整句无数字，不会被规则 1 抢走。
+    3. 记账动词 / 费用名词（摊位费/房租/水电），无疑问词 → ledger。
+    4. 问号结尾且无记账动词 → question。
+    5. 其余（单个商品词、纯名词等）→ None，交 LLM 二次确认；
+       LLM 不可用时路由层默认 ledger（保持零行为改变）。
+    """
+    t = (text or "").strip()
+    if not t:
+        return "ledger"
+    has_verb = any(v in t for v in _LEDGER_VERBS)
+    has_num = bool(_HAS_NUM_RE.search(t))
+    if has_verb and has_num:
+        return "ledger"
+    if any(w in t for w in _QUESTION_WORDS):
+        return "question"
+    if has_verb or _EXPENSE_NOUN_RE.search(t):
+        return "ledger"
+    if t.endswith("？") or t.endswith("?"):
+        return "question"
+    return None

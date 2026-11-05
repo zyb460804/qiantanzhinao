@@ -16,8 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.pagination import sanitize_limit, sanitize_page
+
+# QA 二轮 N4（2026-10-03）：offline-sync 复用 purchase 路由的三重上限校验。
+# 无循环依赖（purchase 路由及其 import 链均不反向 import 本路由），直接复用
+# 保证上限数值与 422 文案零漂移。
+from app.core.sanitize import sanitize_display_name as _sanitize_display_name
 from app.core.security import get_current_merchant, get_merchant_id
-from app.core.tenant_context import QuotaCheck
 from app.core.timezone import cst_today, utc_now
 from app.database import get_db
 from app.models.audit import AuditLog
@@ -28,10 +32,6 @@ from app.models.merchant import Merchant
 from app.models.product import ProductCategory
 from app.models.stocktake import StocktakeItem, StocktakeSession
 from app.models.voice import VoiceLog
-
-# QA 二轮 N4（2026-10-03）：offline-sync 复用 purchase 路由的三重上限校验。
-# 无循环依赖（purchase 路由及其 import 链均不反向 import 本路由），直接复用
-# 保证上限数值与 422 文案零漂移。
 from app.routers.purchase import _validate_purchase_amounts
 from app.routers.staff import require_permission
 from app.schemas import inventory as inventory_schemas
@@ -88,11 +88,13 @@ def _low_stock_threshold_for_unit(unit: str | None) -> float:
     return 10.0  # 默认阈值
 
 
+# BUG-016：配额计量不挂在高频读端点上。/inventory/current 被 6+ 主页面
+# onShow 调用，免费套餐 1000 次/月会被纯浏览快速耗尽并触发 429。
+# 配额改由写操作/付费功能端点计量（见 pos.py 的 QuotaCheck("api_calls")）。
 @router.get("/current", response_model=AnyResponse)
 async def get_current_inventory(
     merchant_id: uuid.UUID = Depends(get_merchant_id),
     db: AsyncSession = Depends(get_db),
-    _quota=Depends(QuotaCheck("api_calls")),
 ):
     """当前库存（真实账本口径）。
 
@@ -327,11 +329,14 @@ async def get_inventory_alerts(
     # Resolve product names in a single query.
     product_ids = {b.product_id for b in batches}
     product_names: dict[int, str] = {}
+    # MOD-32：同时取商品单位（斤/箱/瓶）——前端「余 X 原单位」此前恒显兜底文案
+    product_units: dict[int, str] = {}
     if product_ids:
         name_query = select(ProductCategory).where(ProductCategory.id.in_(product_ids))
         name_result = await db.execute(name_query)
         for p in name_result.scalars().all():
             product_names[p.id] = p.name
+            product_units[p.id] = p.unit
 
     expiry_alerts = []
     for batch in batches:
@@ -351,6 +356,7 @@ async def get_inventory_alerts(
                     "product_name": name,
                     "batch_label": batch.batch_label,
                     "remaining_qty": round(float(batch.remaining_qty), 1),
+                    "unit": product_units.get(batch.product_id),
                     "status": stage,
                     "color": status.get("color"),
                     "hours_remaining": status.get("hours_remaining"),
@@ -474,6 +480,35 @@ async def void_inventory_record(
             biz_code=ErrorCode.STATE_CONFLICT,
             detail="该记录已撤销",
         )
+
+    # E-F01（QA 2026-10-10）：进货批次已有下游出库消费时禁止撤销 ——
+    # rollback 的 purchase 分支此前把剩余量直接清零（reduced），未消费部分
+    # 凭空消失而下游销售/报损仍有效，净库存变负（B 盲区端点实测 -2 斤）。
+    # 先按与 rollback 相同的批次定位（label+product，id 最早一行）预检消费量，
+    # >0 → 409，让用户先撤销/退款对应下游单据。
+    if record.event_type == "purchase" and record.batch_label:
+        guard_batch = (
+            (
+                await db.execute(
+                    select(BatchLifecycle)
+                    .where(
+                        BatchLifecycle.merchant_id == record.merchant_id,
+                        BatchLifecycle.product_id == record.product_id,
+                        BatchLifecycle.batch_label == record.batch_label,
+                    )
+                    .order_by(BatchLifecycle.id.asc())
+                    .with_for_update()
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if guard_batch and (guard_batch.purchase_qty - guard_batch.remaining_qty) > 0:
+            raise BizHTTPException(
+                status_code=409,
+                biz_code=ErrorCode.STATE_CONFLICT,
+                detail="该进货批次已有下游出库（销售/报损）消费，不能直接撤销；请先处理对应下游单据",
+            )
 
     before_data = {
         "quantity": float(record.quantity),
@@ -633,6 +668,8 @@ async def current_stocktake(
 async def start_stocktake(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12③：盘点写操作挂 inventory_adjust（防 cashier 越权盘点/落校准流水）
+    _perm=Depends(require_permission("inventory_adjust")),
 ):
     """Start a session and persist the complete book-inventory snapshot."""
     merchant_id = merchant.id
@@ -720,6 +757,8 @@ async def submit_stocktake_item(
     req: inventory_schemas.StocktakeSubmitRequest,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12③：盘点写操作挂 inventory_adjust（防 cashier 越权盘点/落校准流水）
+    _perm=Depends(require_permission("inventory_adjust")),
 ):
     """Submit one actual count against the immutable start-time snapshot."""
     # 锚点行锁（V2-H3）：与 complete 同款——先锁会话行再做状态检查，
@@ -753,7 +792,8 @@ async def submit_stocktake_item(
     )
     item.actual_qty = actual_qty
     item.variance = variance
-    item.variance_reason = req.variance_reason or req.diff_reason or ""
+    # B-F01（QA 2026-10-10）：差异原因净化（随盘点完成写进 inventory_records.notes）
+    item.variance_reason = _sanitize_display_name(req.variance_reason or req.diff_reason) or ""
     await db.commit()
 
     return {
@@ -776,6 +816,8 @@ async def submit_stocktake_batch(
     req: _StocktakeBatchSubmitRequest,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12③：盘点写操作挂 inventory_adjust（防 cashier 越权盘点/落校准流水）
+    _perm=Depends(require_permission("inventory_adjust")),
 ):
     """批量提交盘点项，弱网场景下用一次请求替代逐项串行提交。
 
@@ -819,7 +861,8 @@ async def submit_stocktake_batch(
         )
         item.actual_qty = actual_qty
         item.variance = variance
-        item.variance_reason = entry.variance_reason or ""
+        # B-F01（QA 2026-10-10）：批量提交的差异原因同样净化
+        item.variance_reason = _sanitize_display_name(entry.variance_reason) or ""
         results.append(
             {
                 "product_id": pid,
@@ -846,6 +889,8 @@ async def cancel_stocktake(
     session_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12③：盘点写操作挂 inventory_adjust（防 cashier 越权盘点/落校准流水）
+    _perm=Depends(require_permission("inventory_adjust")),
 ):
     """Cancel an in-progress stocktake. Completed sessions remain immutable."""
     # 锚点行锁（V2-H3）：与 complete 同款——先锁会话行再做状态检查，
@@ -882,6 +927,8 @@ async def complete_stocktake(
     req: inventory_schemas.StocktakeCompleteRequest,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12③：盘点写操作挂 inventory_adjust（防 cashier 越权盘点/落校准流水）
+    _perm=Depends(require_permission("inventory_adjust")),
 ):
     """Complete a stocktake after every persisted snapshot line is counted."""
     # RA-08：日结锁 —— complete 是落账动作（盘亏落 waste 流水、盘盈落 adjustment
@@ -1081,7 +1128,8 @@ async def complete_stocktake(
     session.total_variance = round(total_variance, 2)
     session.total_loss_amount = round(total_loss_amount, 2)
     session.completed_at = utc_now()
-    session.notes = req.notes or ""
+    # B-F01（QA 2026-10-10）：盘点备注净化（完成时作盘亏 reason 流入 inventory_records.notes）
+    session.notes = _sanitize_display_name(req.notes) or ""
     db.add(
         AuditLog(
             merchant_id=session.merchant_id,
@@ -1101,6 +1149,22 @@ async def complete_stocktake(
         )
     )
     await db.commit()
+    # 修复（MOD-66）：按单位分组小计——斤/箱/瓶 混合单位直接相加的单一 total_*
+    # 无物理含义（与库存页 data-note、twin.py 按单位分组的既有口径一致）。
+    # total_by_unit: [{unit, book_qty, actual_qty, variance}]；原 total_* 保留向后兼容。
+    unit_totals: dict[str, dict[str, float]] = {}
+    for adj in adjustments:
+        u = adj.get("unit") or "未知"
+        row = unit_totals.setdefault(
+            u, {"unit": u, "book_qty": 0.0, "actual_qty": 0.0, "variance": 0.0}
+        )
+        row["book_qty"] += float(adj.get("book_qty") or 0)
+        row["actual_qty"] += float(adj.get("actual_qty") or 0)
+        row["variance"] += float(adj.get("variance") or 0)
+    for row in unit_totals.values():
+        row["book_qty"] = round(row["book_qty"], 2)
+        row["actual_qty"] = round(row["actual_qty"], 2)
+        row["variance"] = round(row["variance"], 2)
     return {
         "code": 0,
         "message": "盘点完成，库存已校准",
@@ -1110,6 +1174,7 @@ async def complete_stocktake(
             "total_actual_qty": round(total_actual, 2),
             "total_variance": round(total_variance, 2),
             "total_loss_amount": round(total_loss_amount, 2),
+            "total_by_unit": list(unit_totals.values()),
             "adjustments": adjustments,
         },
     }

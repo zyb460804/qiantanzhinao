@@ -1,13 +1,13 @@
 """经营行为跟踪 API router — adoption tracking + preference learning."""
 
 import uuid
-from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_merchant_id
+from app.core.timezone import utc_now
 from app.database import get_db
 from app.schemas.behavior import FeedbackResponse, ProfileResponse
 from app.schemas.common import AnyResponse
@@ -97,15 +97,23 @@ async def submit_product_feedback(
     Feedback is stored as a row in the merchant_feedback table.
     Simple text feedback with optional page context and app version.
     """
+    # B-F01（QA 2026-10-10）：反馈内容净化（此前 XSS 载荷原样落库，回显于
+    # 「我的-意见反馈」列表）。全坏字符清成空串时按参数缺失拒绝。
+    from app.core.sanitize import sanitize_display_name as _sanitize_display_name
     from app.models.feedback import MerchantFeedback
+
+    content = _sanitize_display_name(body.content)
+    if not content:
+        raise HTTPException(status_code=400, detail="反馈内容不能为空")
 
     feedback = MerchantFeedback(
         id=uuid.uuid4(),
         merchant_id=merchant_id,
-        content=body.content,
+        content=content,
         page=body.page,
         app_version=body.app_version,
-        created_at=date.today(),
+        # BUG-44：naive UTC 时间戳（原 date.today() 是本地日期对象进 DATETIME 列）
+        created_at=utc_now(),
     )
     db.add(feedback)
     await db.commit()

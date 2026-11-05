@@ -3,6 +3,8 @@
 - SaleOrder: 一笔销售订单（零售/赊销），含一个或多个 SKU。
   状态流: pending → paid/credit → partial_refund → refunded
           pending → held → pending → paid/credit
+          pending_confirm（顾客扫码自助单，待摊主确认）→ pending → paid
+          pending_confirm → cancelled（摊主拒绝，仅作废不退库存——确认前未扣）
 - SaleOrderItem: 订单行项目，支持单品退款。
 - Payment: 订单支付记录（现金/微信/支付宝/赊账），支持组合支付与退款。
 - DailySettlement: 商户每日日结汇总，用于对账。
@@ -29,12 +31,19 @@ class SaleOrder(Base):
     __tablename__ = "sale_orders"
     __table_args__ = (
         sa.UniqueConstraint("merchant_id", "client_id", name="uq_sale_order_client_per_merchant"),
+        # 顾客扫码自助单幂等：同商户同 client_request_id 只允许一张待确认/已确认单。
+        # PG / SQLite 唯一约束均视 NULL 互不相等，POS 单该列为 NULL 不受影响。
+        sa.UniqueConstraint(
+            "merchant_id",
+            "customer_request_id",
+            name="uq_sale_order_customer_request_per_merchant",
+        ),
         sa.CheckConstraint(
-            "status IN ('pending','paid','credit','partial',"
+            "status IN ('pending','pending_confirm','paid','credit','partial',"
             "'held','cancelled','partial_refund','refunded')",
             name="ck_sale_order_status",
         ),
-        {"comment": "POS 销售订单：零售/赊销/挂单/退款状态机，含离线幂等 client_id"},
+        {"comment": "POS 销售订单：零售/赊销/挂单/退款/顾客自助单状态机，含离线幂等 client_id"},
     )
 
     id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
@@ -44,9 +53,17 @@ class SaleOrder(Base):
     order_no: Mapped[str] = mapped_column(
         sa.String(32), nullable=False, unique=True
     )  # 如 POS20260712001
-    status: Mapped[str] = mapped_column(
-        sa.String(20), default="pending"
-    )  # pending / paid / credit / partial / held / cancelled / partial_refund / refunded
+    # 状态：pending / pending_confirm / paid / credit / partial /
+    # held / cancelled / partial_refund / refunded
+    status: Mapped[str] = mapped_column(sa.String(20), default="pending")
+    # 订单来源：pos（收银台/挂单，默认）、voice（语音数智员）、customer（顾客扫码自助单）。
+    # 日报/报表按 source 维度分摊自助单占比；默认 pos 保证存量行向后兼容。
+    source: Mapped[str] = mapped_column(
+        sa.String(20), nullable=False, default="pos", server_default="pos"
+    )
+    # 顾客侧下单幂等键（POST /customer/{stall_code}/orders 的 client_request_id）。
+    # 仅自助单非空；唯一性见 uq_sale_order_customer_request_per_merchant。
+    customer_request_id: Mapped[str | None] = mapped_column(sa.String(64), index=True)
     total_amount: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
     paid_amount: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
     refunded_amount: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
@@ -145,17 +162,35 @@ class DailySettlement(Base):
     date: Mapped[date] = mapped_column(sa.Date, nullable=False)
     # 净额口径（QA 拍板）：total_sales = 销售总额 - 当日退款合计（净销售额）；
     # 退款合计等完整统计存 snapshot.refunds_total，无独立列。
-    total_sales: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
+    # BUG-45：金额列统一补 server_default="0"，create_all 与迁移库两条建表
+    # 路径对旁路 INSERT 的必填性一致（迁移 1b2c3d4e5f6a 同步补 DDL 默认值）。
+    total_sales: Mapped[Decimal] = mapped_column(
+        sa.Numeric(12, 2), default=Decimal("0"), server_default="0"
+    )
     # 净实收：正向收款 - 退款流水（退款行金额为负），与 total_sales 同口径。
-    total_payments: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
-    cash_amount: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
-    wechat_amount: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
-    alipay_amount: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
-    card_amount: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
-    credit_amount: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
+    total_payments: Mapped[Decimal] = mapped_column(
+        sa.Numeric(12, 2), default=Decimal("0"), server_default="0"
+    )
+    cash_amount: Mapped[Decimal] = mapped_column(
+        sa.Numeric(12, 2), default=Decimal("0"), server_default="0"
+    )
+    wechat_amount: Mapped[Decimal] = mapped_column(
+        sa.Numeric(12, 2), default=Decimal("0"), server_default="0"
+    )
+    alipay_amount: Mapped[Decimal] = mapped_column(
+        sa.Numeric(12, 2), default=Decimal("0"), server_default="0"
+    )
+    card_amount: Mapped[Decimal] = mapped_column(
+        sa.Numeric(12, 2), default=Decimal("0"), server_default="0"
+    )
+    credit_amount: Mapped[Decimal] = mapped_column(
+        sa.Numeric(12, 2), default=Decimal("0"), server_default="0"
+    )
     # 差异 = 净销售额(total_sales) - 净实收(total_payments) - 赊账净额(credit_amount)，
     # 正常记账恒为 0；非 0 即真实账目差异（漏记流水/手工改账）。
-    diff_amount: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
+    diff_amount: Mapped[Decimal] = mapped_column(
+        sa.Numeric(12, 2), default=Decimal("0"), server_default="0"
+    )
     status: Mapped[str] = mapped_column(sa.String(20), default="open")  # open / closed
     # P2-6 修复：关闭时的完整统计快照（order_count/refund_amount/estimated_cogs 等）。
     # 此前这些字段只在实时统计里有，closed 回显丢字段（order_count=None）。

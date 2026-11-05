@@ -284,6 +284,45 @@ async def daily_report(
     # P2-5 口径统一：退款（event_type='refund'）从营收中扣除 —— 与 POS 日结
     # total_sales（订单 total - refunded）一致；此前日报不扣退款，两页数字打架。
     revenue -= float(today_agg.refund_amt)
+
+    # --- 来源维度分摊（source= pos/voice/offline/customer）---
+    # 顾客扫码自助单（customer）占比：营收按 InventoryRecord.source 归集，
+    # 净额口径（sale 减 refund），与今日营收同窗口同口径可对账。
+    inv_event_type = InventoryRecord.event_type
+    inv_amount = func.coalesce(InventoryRecord.total_amount, 0)
+    source_rows = (
+        await db.execute(
+            select(
+                InventoryRecord.source,
+                func.sum(
+                    case(
+                        (inv_event_type == "sale", inv_amount),
+                        (inv_event_type == "refund", -inv_amount),
+                        else_=0,
+                    )
+                ).label("net_amount"),
+            )
+            .where(
+                InventoryRecord.merchant_id == merchant_id,
+                InventoryRecord.is_voided == False,  # noqa: E712
+                InventoryRecord.event_time >= today_start,
+                InventoryRecord.event_time < today_end,
+                inv_event_type.in_(("sale", "refund")),
+            )
+            .group_by(InventoryRecord.source)
+        )
+    ).all()
+    source_breakdown = [
+        {
+            "source": row.source or "pos",
+            "net_amount": round(float(row.net_amount or 0), 2),
+        }
+        for row in source_rows
+    ]
+    customer_net = next(
+        (item["net_amount"] for item in source_breakdown if item["source"] == "customer"), 0.0
+    )
+    customer_share_pct = round(customer_net / revenue * 100, 1) if revenue > 0 else None
     cost = float(today_agg.purchase_amt)
     estimated_cogs = await estimate_cogs_for_window(
         db, merchant_id, today_start, today_end, cutoff_days=30
@@ -294,20 +333,24 @@ async def daily_report(
     sale_qty = float(today_agg.sale_qty)
     waste_amount = float(today_agg.waste_amt)
 
-    # --- Yesterday for comparison（仅 sale，与旧循环一致）---
-    yesterday_revenue = float(
-        (
-            await db.execute(
-                select(_sum_amount("sale")).where(
-                    InventoryRecord.merchant_id == merchant_id,
-                    InventoryRecord.is_voided == False,  # noqa: E712
-                    InventoryRecord.event_time >= yesterday_start,
-                    InventoryRecord.event_time < today_start,
-                )
+    # --- Yesterday for comparison ---
+    # 修复（MOD-56）：昨日口径改为净销售额（销售 - 退款）。今日 revenue 为净额
+    # （twin/dashboard 同口径），昨日此前只汇总 sale 不扣退款——昨日有退款时
+    # 「较昨日」增幅被系统性高估/跌幅低估
+    yesterday_row = (
+        await db.execute(
+            select(
+                _sum_amount("sale"),
+                _sum_amount("refund"),
+            ).where(
+                InventoryRecord.merchant_id == merchant_id,
+                InventoryRecord.is_voided == False,  # noqa: E712
+                InventoryRecord.event_time >= yesterday_start,
+                InventoryRecord.event_time < today_start,
             )
-        ).scalar()
-        or 0
-    )
+        )
+    ).one()
+    yesterday_revenue = float(yesterday_row[0] or 0) - float(yesterday_row[1] or 0)
 
     revenue_change = None
     if yesterday_revenue > 0:
@@ -503,6 +546,10 @@ async def daily_report(
             "revenue_change_pct": revenue_change,
             "yesterday_revenue": round(yesterday_revenue, 2),
             "top_products": top_products,
+            # 来源分摊：自助单（source=customer）净额与占比，高峰免录入价值可量化
+            "source_breakdown": source_breakdown,
+            "customer_net_amount": customer_net,
+            "customer_share_pct": customer_share_pct,
             "slow_moving": slow_moving[:5],
             "recommendation_total": total_recs,
             "recommendation_adopted": adopted_recs,

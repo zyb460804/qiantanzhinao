@@ -131,6 +131,38 @@ async def wechat_code2session(code: str) -> str:
     return openid
 
 
+# BUG-001：SaaS 门禁豁免路径。欠费/停用租户仍必须能访问订阅、用量、发票，
+# 否则连「去哪续费」都看不到；登录/切换商户/健康检查同理不纳入门禁。
+# 管理后台（/api/admin/*）、顾客免登录点单（/customer/*）本就不经过
+# get_current_merchant，天然在门禁之外。
+_SAAS_GATE_EXEMPT_PREFIXES = (
+    "/api/v1/tenant/",
+    "/api/v1/auth/",
+    "/api/v1/staff/login",
+    "/api/v1/health",
+)
+
+
+async def _enforce_saas_gate(request: Request, db: AsyncSession) -> None:
+    """在 get_current_merchant 完成 tenant_id 注入后执行 SaaS 门禁链。
+
+    复用 tenant_context 现成的 require_active_tenant / require_active_subscription，
+    避免门禁口径漂移。生产默认开启；dev/test 默认关闭（见 config.saas_gate_enabled），
+    保证本地库无订阅数据时不会全站 402，既有测试亦不受影响。
+    """
+    if not settings.saas_gate_enabled:
+        return
+    path = request.url.path
+    if any(path.startswith(p) for p in _SAAS_GATE_EXEMPT_PREFIXES):
+        return
+
+    from app.core.tenant_context import require_active_subscription, require_active_tenant
+
+    # 显式传 db 覆盖 Depends 默认值；tenant_id 已由 set_tenant_id 写入 ContextVar。
+    tenant = await require_active_tenant(db=db)
+    await require_active_subscription(tenant=tenant, db=db)
+
+
 async def get_current_merchant(
     request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(_oauth2_scheme),
@@ -197,6 +229,11 @@ async def get_current_merchant(
     from app.core.tenant_context import set_tenant_id
 
     set_tenant_id(merchant.tenant_id)
+
+    # ── SaaS 执行门禁（BUG-001）──
+    # 停用/删除租户 → 403；无有效订阅/已过期 → 402。豁免路径见
+    # _SAAS_GATE_EXEMPT_PREFIXES，生产由 config.saas_gate_enabled 控制。
+    await _enforce_saas_gate(request, db)
     return merchant
 
 

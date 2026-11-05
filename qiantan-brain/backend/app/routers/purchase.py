@@ -48,6 +48,7 @@ from app.services.accounts_service import (
     record_supplier_payment,
 )
 from app.services.batch import create_batch, reduce_batches_on_purchase_return
+from app.services.settlement_guard import ensure_settlement_open
 from app.services.sku_service import resolve_sku_id
 
 
@@ -242,6 +243,8 @@ async def create_from_advice(
     body: dict = Body(default={}),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12①：采购写端点统一挂 purchase_confirm（cashier 无此权限，防越权下单/验收/退货）
+    _perm=Depends(require_permission("purchase_confirm")),
 ):
     """Generate or extend today's purchase list from AI advice or manual items."""
     merchant_id = merchant.id
@@ -742,8 +745,13 @@ async def confirm_purchase_order(
     body: dict = Body(default={}),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12①：采购写端点统一挂 purchase_confirm（cashier 无此权限，防越权下单/验收/退货）
+    _perm=Depends(require_permission("purchase_confirm")),
 ):
     """Formal confirm: draft → confirmed. Sets expected_arrival_date from supplier lead_time."""
+    # BUG-04：日结锁 —— 当日已日结（closed）则 409，防止关账后改写该业务日。
+    # 必须在一切行锁之前（锁序约束见 settlement_guard 模块头）。
+    await ensure_settlement_open(db, merchant.id)
     plist = await db.scalar(select(PurchaseList).where(PurchaseList.id == list_id))
     if not plist or plist.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="采购清单不存在")
@@ -826,6 +834,8 @@ async def update_purchase_item(
     body: PurchaseItemUpdateRequest,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12①：采购写端点统一挂 purchase_confirm（cashier 无此权限，防越权下单/验收/退货）
+    _perm=Depends(require_permission("purchase_confirm")),
 ):
     query = select(PurchaseItem).where(
         PurchaseItem.id == item_id,
@@ -862,7 +872,19 @@ async def update_purchase_item(
     elif item.actual_unit_cost:
         item.actual_cost = (item.actual_qty * item.actual_unit_cost).quantize(Decimal("0.01"))
     if body.supplier_id is not None:
-        item.supplier_id = body.supplier_id
+        # MOD-28：供应商归属/存在性校验——原实现直接赋值，任意 UUID → 外键违约
+        # 500；其他商户的 supplier_id → 外键通过、跨租户数据链接写入本商户
+        # 采购项，应付/对账/按供应商聚合全被污染（与 add_supplier_product 的
+        # 双重归属校验口径对齐）。
+        supplier = await db.scalar(
+            select(Supplier).where(
+                Supplier.id == body.supplier_id,
+                Supplier.merchant_id == merchant.id,
+            )
+        )
+        if not supplier:
+            raise HTTPException(status_code=404, detail="供应商不存在或无权访问")
+        item.supplier_id = supplier.id
 
     if item.recommended_qty and item.recommended_qty > 0:
         item.deviation_ratio = round(
@@ -887,6 +909,8 @@ async def cancel_purchase_item(
     item_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12①：采购写端点统一挂 purchase_confirm（cashier 无此权限，防越权下单/验收/退货）
+    _perm=Depends(require_permission("purchase_confirm")),
 ):
     query = select(PurchaseItem).where(
         PurchaseItem.id == item_id,
@@ -915,12 +939,16 @@ async def record_acceptance(
     body: RecordAcceptanceRequest,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12①：采购写端点统一挂 purchase_confirm（cashier 无此权限，防越权）
+    _perm=Depends(require_permission("purchase_confirm")),
 ):
     """Record arrival acceptance for purchase items.
 
     Saves package count, weights, quality check, shortage/damage/reject data.
     Does NOT create inventory — call /acceptance/confirm for that.
     """
+    # BUG-04：日结锁 —— 当日已日结（closed）则 409（锁序约束见 settlement_guard）。
+    await ensure_settlement_open(db, merchant.id)
     list_query = select(PurchaseList).where(PurchaseList.id == list_id)
     list_result = await db.execute(list_query)
     plist = list_result.scalar_one_or_none()
@@ -1063,6 +1091,8 @@ async def confirm_acceptance(
     body: ConfirmAcceptanceRequest = ConfirmAcceptanceRequest(),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12①：采购写端点统一挂 purchase_confirm（cashier 无此权限，防越权）
+    _perm=Depends(require_permission("purchase_confirm")),
 ):
     """Confirm acceptance → create batches, inventory records, and supplier payables.
 
@@ -1070,6 +1100,9 @@ async def confirm_acceptance(
     Idempotent: items with inventory_record_id are skipped.
     State must be 'accepted'.
     """
+    # BUG-04：日结锁 —— 入库写批次/库存/应付，当日已日结（closed）则 409。
+    # 必须在 PurchaseList 行锁之前（锁序约束见 settlement_guard 模块头）。
+    await ensure_settlement_open(db, merchant.id)
     # 行锁串行化整个多步入库（批次/库存/应付），防并发双 confirm 双重入库
     # （SQLite 忽略 FOR UPDATE 属预期，靠状态检查 + 幂等键兜底；PG16 生效）。
     list_query = select(PurchaseList).where(PurchaseList.id == list_id).with_for_update()
@@ -1227,6 +1260,8 @@ async def pay_supplier(
     _perm=Depends(require_permission("supplier_payment")),
 ):
     """Record a payment to a supplier."""
+    # BUG-04：日结锁 —— 付款写 SupplierPayable，当日已日结（closed）则 409。
+    await ensure_settlement_open(db, merchant.id)
     supplier = await db.get(Supplier, body.supplier_id)
     if not supplier or supplier.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="供应商不存在")
@@ -1317,8 +1352,13 @@ async def return_purchase_item(
     body: PurchaseReturnRequest,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12①：采购写端点统一挂 purchase_confirm（cashier 无此权限，防越权）
+    _perm=Depends(require_permission("purchase_confirm")),
 ):
     """Return purchased goods to supplier, optionally offset payable."""
+    # BUG-04：日结锁 —— 退货冲减批次/应付，当日已日结（closed）则 409。
+    # 必须在 PurchaseItem 行锁之前（锁序约束见 settlement_guard 模块头）。
+    await ensure_settlement_open(db, merchant.id)
     item = await db.scalar(
         select(PurchaseItem)
         .where(
@@ -1496,11 +1536,16 @@ async def confirm_purchase(
     body: dict = Body(default={}),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12①：采购写端点统一挂 purchase_confirm（cashier 无此权限，防越权）
+    _perm=Depends(require_permission("purchase_confirm")),
 ):
     """Legacy direct confirmation.
 
     New integrations should use /acceptance followed by /acceptance/confirm.
     """
+    # BUG-04：日结锁 —— 入库写批次/库存/应付，当日已日结（closed）则 409。
+    # 必须在 PurchaseList 行锁之前（锁序约束见 settlement_guard 模块头）。
+    await ensure_settlement_open(db, merchant.id)
     # 行锁 + 已入库状态检查：防并发双 confirm 双重入库，以及重复 confirm
     # 把 total_actual_cost 清零、重复写审计日志的旧缺陷。
     list_query = select(PurchaseList).where(PurchaseList.id == list_id).with_for_update()

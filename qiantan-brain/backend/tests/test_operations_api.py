@@ -350,6 +350,67 @@ class TestCreditProfiles:
         assert res.status_code == 200
         assert res.json()["data"]["allowed"] == False  # noqa: E712
 
+    async def test_check_credit_over_limit_message(self, client, db_session):
+        """已超额度时提示「已超出 ¥X」，不能出现「剩余 ¥-X」的双负号。"""
+        merchant_id = uuid.UUID(TEST_MERCHANT_ID)
+        async with db_session() as session:
+            session.add_all(
+                [
+                    CustomerCreditProfile(
+                        merchant_id=merchant_id,
+                        customer_name="超额客户",
+                        credit_limit=Decimal("50"),
+                    ),
+                    CustomerReceivable(
+                        merchant_id=merchant_id,
+                        customer_name="超额客户",
+                        direction="charge",
+                        amount=Decimal("100"),
+                        created_at=datetime.now(UTC).replace(tzinfo=None),
+                    ),
+                ]
+            )
+            await session.commit()
+
+        res = await client.post(
+            "/api/v1/ops/customers/check-credit",
+            json={"customer_name": "超额客户", "amount": 10},
+        )
+        data = res.json()["data"]
+        assert data["allowed"] is False
+        assert "已超出信用额度" in data["reason"]
+        assert "-" not in data["reason"]
+
+    async def test_check_credit_partial_limit_message(self, client, db_session):
+        """还剩部分额度时提示「剩余可用 ¥X」。"""
+        merchant_id = uuid.UUID(TEST_MERCHANT_ID)
+        async with db_session() as session:
+            session.add_all(
+                [
+                    CustomerCreditProfile(
+                        merchant_id=merchant_id,
+                        customer_name="临界客户",
+                        credit_limit=Decimal("150"),
+                    ),
+                    CustomerReceivable(
+                        merchant_id=merchant_id,
+                        customer_name="临界客户",
+                        direction="charge",
+                        amount=Decimal("100"),
+                        created_at=datetime.now(UTC).replace(tzinfo=None),
+                    ),
+                ]
+            )
+            await session.commit()
+
+        res = await client.post(
+            "/api/v1/ops/customers/check-credit",
+            json={"customer_name": "临界客户", "amount": 100},
+        )
+        data = res.json()["data"]
+        assert data["allowed"] is False
+        assert "剩余可用" in data["reason"]
+
     async def test_create_profile_empty_name(self, client):
         res = await client.post(
             "/api/v1/ops/customers/credit-profile",

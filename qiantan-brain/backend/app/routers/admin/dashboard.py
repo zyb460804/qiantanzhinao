@@ -32,6 +32,8 @@ class DashboardStats(BaseModel):
     subscription_active: int
     today_api_calls: int
     today_storage_mb: int
+    ai_ask_today: int = 0
+    ai_ask_total: int = 0
 
 
 class TenantGrowth(BaseModel):
@@ -97,6 +99,21 @@ async def get_dashboard_stats(db: AsyncSession = Depends(get_db)):
     )
     today_storage_mb = today_storage_result.scalar() or 0
 
+    # AI 问数计量（2026-10-24）：advisor/ask 的 ai_ask 指标（今日/累计）
+    ai_ask_today_result = await db.execute(
+        select(func.coalesce(func.sum(UsageRecord.value), 0)).where(
+            UsageRecord.metric == "ai_ask",
+            UsageRecord.recorded_date == today,
+        )
+    )
+    ai_ask_today = ai_ask_today_result.scalar() or 0
+    ai_ask_total_result = await db.execute(
+        select(func.coalesce(func.sum(UsageRecord.value), 0)).where(
+            UsageRecord.metric == "ai_ask",
+        )
+    )
+    ai_ask_total = ai_ask_total_result.scalar() or 0
+
     return DashboardStats(
         tenant_total=tenant_total or 0,
         tenant_active=tenant_active or 0,
@@ -106,6 +123,8 @@ async def get_dashboard_stats(db: AsyncSession = Depends(get_db)):
         subscription_active=subscription_active or 0,
         today_api_calls=int(today_api_calls),
         today_storage_mb=int(today_storage_mb),
+        ai_ask_today=int(ai_ask_today),
+        ai_ask_total=int(ai_ask_total),
     )
 
 

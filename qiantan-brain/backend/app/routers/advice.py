@@ -3,6 +3,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,7 @@ from app.schemas.advice import (
 )
 from app.schemas.common import AnyResponse
 from app.services.advisor import build_daily_advice
+from app.services.advisor_qa import answer_question
 from app.services.simulator import simulate_what_if
 
 
@@ -38,6 +40,24 @@ async def get_daily_advice(
     """
     data = await build_daily_advice(db, merchant_id)
     return {"code": 0, "data": data}
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/advisor/ask", response_model=AnyResponse)
+async def ask_advisor(
+    body: AskRequest,
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+):
+    """军师自由问数（机会 A，2026-10-24）：摊主用自己的话问，LLM 结合摊位数据作答。
+
+    LLM 未配置/超频/失败时走关键词降级话术（fallback=True），演示环境不断服。
+    """
+    result = await answer_question(db, merchant.id, body.question)
+    return {"code": 0, "data": result}
 
 
 @router.post("/simulate/what-if", response_model=AnyResponse)

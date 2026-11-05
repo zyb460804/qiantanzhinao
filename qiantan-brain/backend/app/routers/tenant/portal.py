@@ -42,7 +42,12 @@ async def get_tenant_merchant(
 
         logging.getLogger(__name__).warning("tenant_id 为空，跳过租户校验（过渡期）")
         return merchant
-    if merchant.role not in ("owner", "tenant_admin"):
+    # BUG-008：判当前操作者角色必须用 token claim，不能用 DB 列 merchant.role。
+    # 微信登录商户的 DB 列恒为 "owner"，员工 token 只改 claim 不改该列，
+    # 用 DB 列会让 cashier 越权读到套餐/配额/发票金额。与 staff.py
+    # _resolve_operator_role 的口径保持一致。
+    operator_role = getattr(merchant, "_token_role", None) or "owner"
+    if operator_role not in ("owner", "tenant_admin"):
         raise HTTPException(status_code=403, detail="无权访问租户信息")
     set_tenant_id(merchant.tenant_id)
     return merchant

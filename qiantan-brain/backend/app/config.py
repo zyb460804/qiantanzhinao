@@ -1,6 +1,7 @@
 """Application configuration via environment variables."""
 
 import os
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -44,6 +45,18 @@ class Settings(BaseSettings):
     app_name: str = "千摊智脑 API"
     app_version: str = "0.1.0"
     app_env: str = os.getenv("APP_ENV", "development")
+    # BUG-001：SaaS 门禁（租户状态 + 订阅状态）总开关。生产默认开启；
+    # development/test 默认关闭——本地库与测试 fixture 均不建订阅记录，
+    # 若默认开启会让全站业务端点 402。可用环境变量 SAAS_GATE_ENABLED
+    # =true/false 在任意环境显式覆盖做联调与回归验证。
+    saas_gate_enabled: bool = os.getenv("APP_ENV", "development") == "production"
+    # MOD-101：追溯二维码的备案 H5 基础域名（微信「普通链接二维码」规则）。
+    # 未配置时 QR 图片端点拒绝生成占位域名二维码（印出去消费者会落到无效页）。
+    trace_qr_base_url: str = os.getenv("TRACE_QR_BASE_URL", "")
+    # 顾客点单二维码的「普通链接二维码」规则前缀（映射到小程序
+    # pkg-customer/pages/menu/menu 顾客页）。未配置时点单码 QR 端点拒绝生成，
+    # 与 trace_qr_base_url 同款 fail-closed 口径。
+    customer_qr_base_url: str = os.getenv("CUSTOMER_QR_BASE_URL", "")
     # 修复（审计 P1-4）：debug 默认 False，避免裸 uvicorn/systemd/k8s 部署时
     # validate_security 被 fail-open 短路。本地开发通过 .env 显式打开 DEBUG=true。
     debug: bool = False
@@ -113,6 +126,13 @@ class Settings(BaseSettings):
     admin_jwt_expire_minutes: int = _safe_int("ADMIN_JWT_EXPIRE_MINUTES", 30)
     admin_cookie_name: str = os.getenv("ADMIN_COOKIE_NAME", "admin_session")
 
+    # 演示账号密码登录（POST /auth/password-login，仅 dev/test + debug 生效，
+    # 生产 403 fail-closed）。DEMO_MERCHANT_ID 指向固定演示商户——确定性映射，
+    # 小程序清缓存/重登后仍回到同一摊位数据（治理「一刷新数据就没了」）。
+    demo_login_username: str = os.getenv("DEMO_LOGIN_USERNAME", "admin")
+    demo_login_password: str = os.getenv("DEMO_LOGIN_PASSWORD", "admin123")
+    demo_merchant_id: str = os.getenv("DEMO_MERCHANT_ID", "8a70b78b-8bc1-496b-8cd3-7dbada9173e4")
+
     # 鉴权回退开关（仅 dev/测试用）。
     # 为 True 时 get_current_merchant 允许从 query/header 取 merchant_id（过渡兼容）。
     # 生产环境必须为 False —— 身份只能来自 token，否则多租户隔离形同虚设。
@@ -168,8 +188,12 @@ class Settings(BaseSettings):
     audit_archive_days: int = _safe_int("AUDIT_ARCHIVE_DAYS", 90)
     audit_archive_enabled: bool = os.getenv("AUDIT_ARCHIVE_ENABLED", "true").lower() == "true"
 
+    # .env 锚定到 backend 根（app/ 的上一级），不再随启动目录（CWD）漂移：
+    # 此前相对路径 ".env" 使从仓库根目录运行的 pytest/uvicorn 静默丢失本地
+    # 配置（debug=False → dev 门控 403 等问题仅在某些目录可复现）。
+    # 真实环境变量优先级仍高于 .env，部署侧不受影响。
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=Path(__file__).resolve().parent.parent / ".env",
         env_file_encoding="utf-8",
         # 死键清理兼容：本地/部署侧 .env 可能还残留已从 Settings 删除的键
         # （如 DB_BACKEND），容忍而非启动即崩 —— 否则每次删键都要求全体

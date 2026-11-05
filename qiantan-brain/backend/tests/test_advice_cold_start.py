@@ -140,13 +140,16 @@ async def test_three_days_data_returns_normal_advice(client, db_session):
     assert not data.get("message") or data.get("cold_start") is not True
 
     recs = data["recommendations"]
-    # conftest 播种 4 个在售品类（白菜/土豆/豆腐/猪肉）→ 逐商品建议
-    assert len(recs) == 4
+    # 2026-10-24 口径修正：逐商品建议只覆盖该商户实际经营过的商品
+    # （inventory_records 流水锚点），防止全局品类字典被跨商户数据污染时
+    # 冒出僵尸建议（生产实测 128 品类→单摊 128 条）。_seed_ledger 只给
+    # 品类 1 造了流水 → 只有白菜出建议。
+    assert len(recs) == 1
     assert all(not r.get("is_onboarding") for r in recs)
     for r in recs:
         assert "product_name" in r and r["suggestion"]
     # 落库 ID 全量返回
-    assert len(data["recommendation_ids"]) == 4
+    assert len(data["recommendation_ids"]) == 1
 
     async with db_session() as session:
         saved = (
@@ -156,4 +159,4 @@ async def test_three_days_data_returns_normal_advice(client, db_session):
                 )
             )
         )
-        assert len(saved.scalars().all()) == 4
+        assert len(saved.scalars().all()) == 1

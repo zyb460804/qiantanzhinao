@@ -383,6 +383,32 @@ async def _chat_completion(messages: list[dict]) -> str | None:
         return None
 
 
+async def chat_json(
+    system_prompt: str, user_prompt: str, merchant_id: str | uuid.UUID | None = None
+) -> dict | None:
+    """通用「问 LLM 要 JSON」入口（军师自由问数等场景复用）。
+
+    与 parse_events 同一套成本防护（频控/熔断）；任何失败返回 None 由调用方降级。
+    """
+    if not _guard_admit(merchant_id):
+        return None
+    content = await _chat_completion(
+        [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ]
+    )
+    if content is None:
+        _guard_record_failure(merchant_id)
+        return None
+    data = _extract_json(content)
+    if not isinstance(data, dict):
+        _guard_record_failure(merchant_id)
+        return None
+    _guard_record_success(merchant_id)
+    return data
+
+
 async def parse_events(
     asr_text: str, product_names: list[str], merchant_id: str | uuid.UUID | None = None
 ) -> list[dict] | None:

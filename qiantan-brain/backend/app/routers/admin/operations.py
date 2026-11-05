@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -17,6 +18,7 @@ from app.core.admin_permissions import (
     AI_ACTION_READ,
     DASHBOARD_READ,
     EXPORT_DATA,
+    TENANT_READ,
     require_admin_permission,
 )
 from app.core.admin_security import get_current_admin
@@ -178,6 +180,37 @@ async def get_aiops_stats(
     )
     by_type = {row[0]: row[1] for row in type_result.fetchall()}
 
+    # AI 问数计量（2026-10-24 新增）：advisor/ask 的 ai_ask 指标聚合
+    from datetime import date as _date
+
+    from app.models.saas import UsageRecord
+
+    _today = _date.today().isoformat()
+    ai_ask_today = (
+        await db.scalar(
+            select(func.coalesce(func.sum(UsageRecord.value), 0)).where(
+                UsageRecord.metric == "ai_ask", UsageRecord.recorded_date == _today
+            )
+        )
+        or 0
+    )
+    ai_ask_total = (
+        await db.scalar(
+            select(func.coalesce(func.sum(UsageRecord.value), 0)).where(
+                UsageRecord.metric == "ai_ask"
+            )
+        )
+        or 0
+    )
+    ai_ask_tenants = (
+        await db.scalar(
+            select(func.count(func.distinct(UsageRecord.tenant_id))).where(
+                UsageRecord.metric == "ai_ask"
+            )
+        )
+        or 0
+    )
+
     return {
         "total_actions": total_actions,
         "executed": executed,
@@ -185,6 +218,11 @@ async def get_aiops_stats(
         "failed": failed,
         "adoption_rate": f"{(executed / max(total_actions, 1) * 100):.1f}%",
         "by_type": by_type,
+        "ai_ask": {
+            "today": ai_ask_today,
+            "total": ai_ask_total,
+            "active_tenants": ai_ask_tenants,
+        },
     }
 
 
@@ -1159,3 +1197,293 @@ async def list_device_faults(
         alert=alert_count,
         warning=warning_count,
     )
+
+
+@router.get("/food-safety/market-overview")
+async def admin_food_safety_market_overview(
+    days: int = Query(14, ge=1, le=90),
+    _admin=Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """食安大屏转发（2026-10-24 修复）：admin-web 前端调 /api/admin/food-safety/market-overview，
+    实现在 /api/v1/food-safety。BUG-01 后 /api/v1 端点要求商户 token + 市场/租户管理员
+    角色，此处按 admin 鉴权直接复用聚合实现，保证运营台可达。
+    """
+    from app.routers.food_safety import build_market_overview_data
+
+    return {"code": 0, "data": await build_market_overview_data(db, days)}
+
+
+# ────────────────────────────────────────────────────────────
+# 摊位管理 + 市场监管（2026-10-24 新模块：市场方运营台视角）
+# ────────────────────────────────────────────────────────────
+
+
+@router.get("/stalls")
+async def list_stalls(
+    _perm=Depends(require_admin_permission(TENANT_READ)),
+    db: AsyncSession = Depends(get_db),
+):
+    """摊位（商户）聚合列表：商户 × 租户 × 套餐订阅 × AI 问数用量。
+
+    市场方核心视角——按摊位管理，而非按租户。
+    """
+    from datetime import date as _date
+
+    from app.models.merchant import Merchant as _Merchant
+    from app.models.saas import Plan as _Plan
+    from app.models.saas import Subscription as _Sub
+    from app.models.saas import Tenant as _Tenant
+    from app.models.saas import UsageRecord as _Usage
+
+    _today = _date.today().isoformat()
+    ai_today = (
+        select(_Usage.tenant_id, func.sum(_Usage.value))
+        .where(_Usage.metric == "ai_ask", _Usage.recorded_date == _today)
+        .group_by(_Usage.tenant_id)
+    )
+    ai_map = dict((await db.execute(ai_today)).all())
+
+    rows = (
+        await db.execute(
+            select(_Merchant, _Tenant.name, _Plan.name, _Sub.status)
+            .outerjoin(_Tenant, _Merchant.tenant_id == _Tenant.id)
+            .outerjoin(_Sub, (_Sub.tenant_id == _Merchant.tenant_id) & (_Sub.status != "cancelled"))
+            .outerjoin(_Plan, _Sub.plan_id == _Plan.id)
+            .order_by(_Merchant.created_at.desc())
+            .limit(200)
+        )
+    ).all()
+    items = []
+    for m, tname, pname, sstatus in rows:
+        items.append(
+            {
+                "id": str(m.id),
+                "name": m.name,
+                "tenant_name": tname,
+                "plan_name": pname,
+                "subscription_status": sstatus,
+                "ai_ask_today": int(ai_map.get(m.tenant_id, 0) or 0),
+                "is_active": m.is_active if hasattr(m, "is_active") else True,
+            }
+        )
+    return {"code": 0, "data": items}
+
+
+@router.get("/market-ops/markets")
+async def admin_list_markets(
+    _perm=Depends(require_admin_permission(DASHBOARD_READ)),
+    db: AsyncSession = Depends(get_db),
+):
+    """全平台市场列表 + 摊位计数（运营台视角，不做成员过滤）。"""
+    from app.models.market import Market as _Market
+    from app.models.market import MarketMerchant as _MM
+
+    stall_count = select(_MM.market_id, func.count(_MM.id)).group_by(_MM.market_id)
+    cnt_map = dict((await db.execute(stall_count)).all())
+
+    rows = (await db.execute(select(_Market).order_by(_Market.created_at.desc()))).scalars().all()
+    return {
+        "code": 0,
+        "data": [
+            {
+                "id": str(m.id),
+                "name": m.name,
+                "address": m.address,
+                "stall_count": cnt_map.get(m.id, 0),
+                "is_active": m.is_active,
+            }
+            for m in rows
+        ],
+    }
+
+
+@router.get("/market-ops/inspections")
+async def admin_list_inspections(
+    market_id: str | None = None,
+    _perm=Depends(require_admin_permission(DASHBOARD_READ)),
+    db: AsyncSession = Depends(get_db),
+):
+    """巡检记录（全平台，倒序 100 条）。"""
+    from app.models.market import MarketInspection as _MI
+
+    q = select(_MI).order_by(_MI.created_at.desc()).limit(100)
+    if market_id:
+        q = select(_MI).where(_MI.market_id == market_id).order_by(_MI.created_at.desc()).limit(100)
+    rows = (await db.execute(q)).scalars().all()
+    return {
+        "code": 0,
+        "data": [
+            {
+                "id": str(r.id),
+                "market_id": str(r.market_id),
+                "inspector": r.inspector,
+                "inspection_type": r.inspection_type,
+                "result": r.result,
+                "notes": r.notes,
+                "inspected_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.get("/market-ops/complaints")
+async def admin_list_complaints(
+    status: str | None = None,
+    _perm=Depends(require_admin_permission(DASHBOARD_READ)),
+    db: AsyncSession = Depends(get_db),
+):
+    """投诉工单（全平台，倒序 100 条，可按状态过滤）。"""
+    from app.models.market import MarketComplaint as _MC
+
+    q = select(_MC).order_by(_MC.created_at.desc()).limit(100)
+    if status:
+        q = select(_MC).where(_MC.status == status).order_by(_MC.created_at.desc()).limit(100)
+    rows = (await db.execute(q)).scalars().all()
+    return {
+        "code": 0,
+        "data": [
+            {
+                "id": str(r.id),
+                "market_id": str(r.market_id),
+                "complainant": r.complainant,
+                "complaint_type": r.complaint_type,
+                "description": r.description,
+                "status": r.status,
+                "resolution": r.resolution,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ],
+    }
+
+
+class ComplaintResolveRequest(BaseModel):
+    resolution: str = Field(min_length=1, max_length=500)
+
+
+@router.put("/market-ops/complaints/{complaint_id}/resolve")
+async def admin_resolve_complaint(
+    complaint_id: str,
+    body: ComplaintResolveRequest,
+    request: Request,
+    admin=Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    """处理投诉工单：status→resolved + 处理意见，写审计。"""
+    from app.models.market import MarketComplaint as _MC
+
+    try:
+        cid = uuid.UUID(complaint_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="无效的工单 ID") from None
+
+    row = (await db.execute(select(_MC).where(_MC.id == cid))).scalar_one_or_none()
+    if not row:
+        raise HTTPException(status_code=404, detail="工单不存在")
+    row.status = "resolved"
+    row.resolution = body.resolution
+    await db.commit()
+    await log_action(
+        db,
+        admin_id=admin.id,
+        admin_email=admin.email,
+        action="market.complaint.resolve",
+        resource_type="market_complaint",
+        resource_id=str(cid),
+        detail={"resolution": body.resolution},
+        request=request,
+    )
+    return {"code": 0, "data": {"id": str(cid), "status": "resolved"}}
+
+
+# ────────────────────────────────────────────────────────────
+# 推送监控（2026-10-25 新模块：NotificationLog 下发流水运营视角）
+# ────────────────────────────────────────────────────────────
+
+
+@router.get("/notifications/stats")
+async def notification_stats(
+    _perm=Depends(require_admin_permission(DASHBOARD_READ)),
+    db: AsyncSession = Depends(get_db),
+):
+    """推送下发健康度：近7日按状态/事件聚合 + 送达率。"""
+    from datetime import datetime as _dt
+    from datetime import timedelta as _td
+
+    from app.models.push import NotificationLog as _NL
+
+    since = (_dt.utcnow() - _td(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    by_status_rows = (
+        await db.execute(
+            select(_NL.status, func.count(_NL.id))
+            .where(_NL.created_at >= since)
+            .group_by(_NL.status)
+        )
+    ).all()
+    by_event_rows = (
+        await db.execute(
+            select(_NL.event_key, func.count(_NL.id))
+            .where(_NL.created_at >= since)
+            .group_by(_NL.event_key)
+            .order_by(desc(func.count(_NL.id)))
+            .limit(8)
+        )
+    ).all()
+
+    sent = sum(c for st, c in by_status_rows if st == "sent")
+    total = sum(c for _, c in by_status_rows)
+    return {
+        "code": 0,
+        "data": {
+            "window_days": 7,
+            "total": total,
+            "sent": sent,
+            "delivery_rate": f"{(sent / total * 100):.1f}%" if total else "—",
+            "by_status": {st: c for st, c in by_status_rows},
+            "by_event": {k: c for k, c in by_event_rows},
+        },
+    }
+
+
+@router.get("/notifications/logs")
+async def notification_logs(
+    status: str | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    _perm=Depends(require_admin_permission(DASHBOARD_READ)),
+    db: AsyncSession = Depends(get_db),
+):
+    """推送下发流水（倒序，可按状态过滤）。"""
+    from app.models.merchant import Merchant as _Merchant
+    from app.models.push import NotificationLog as _NL
+
+    q = (
+        select(_NL, _Merchant.name)
+        .outerjoin(_Merchant, _NL.merchant_id == _Merchant.id)
+        .order_by(_NL.created_at.desc())
+        .limit(limit)
+    )
+    if status:
+        q = (
+            select(_NL, _Merchant.name)
+            .outerjoin(_Merchant, _NL.merchant_id == _Merchant.id)
+            .where(_NL.status == status)
+            .order_by(_NL.created_at.desc())
+            .limit(limit)
+        )
+    rows = (await db.execute(q)).all()
+    return {
+        "code": 0,
+        "data": [
+            {
+                "id": str(n.id),
+                "merchant_name": mname,
+                "event_key": n.event_key,
+                "status": n.status,
+                "detail": n.detail,
+                "created_at": n.created_at.isoformat() if n.created_at else None,
+            }
+            for n, mname in rows
+        ],
+    }

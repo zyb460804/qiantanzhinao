@@ -22,7 +22,10 @@ class VoiceLog(Base):
     parsed_event: Mapped[dict | None] = mapped_column(sa.JSON)
     status: Mapped[str] = mapped_column(
         sa.String(20), default="pending"
-    )  # pending, parsed, confirmed, voided
+    )  # pending, parsed, confirmed, voided；question=问数统计行（不进记账流）
+    # 语音问经营（2026-11）：意图冗余标记 ledger=记账 / question=问数，
+    # 问数行不进 pending→confirmed 记账生命周期，仅作问数频次统计。
+    intent_flag: Mapped[str | None] = mapped_column(sa.String(10))
     correction_count: Mapped[int] = mapped_column(sa.Integer, default=0)
     # --- 离线同步客户端幂等键 ---
     client_id: Mapped[str | None] = mapped_column(sa.String(64), index=True)

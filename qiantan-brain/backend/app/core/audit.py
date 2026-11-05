@@ -37,8 +37,17 @@ async def log_action(
         ip = request.client.host if request.client else None
         ua = request.headers.get("User-Agent", "")
 
+    # BUG-43：admin_id 统一为 32 位无连字符口径 —— platform_admins.id 是
+    # sa.Uuid（SQLite/PG 落 CHAR(32) hex），此前 str(uuid) 带连字符 36 位，
+    # 两表字符串级 join/等值过滤不命中。历史带连字符行由迁移 f8a9b0c1d2e3
+    # 统一回填。
+    if isinstance(admin_id, uuid.UUID):
+        normalized_admin_id = admin_id.hex
+    else:
+        normalized_admin_id = str(admin_id).replace("-", "")
+
     log = AdminAuditLog(
-        admin_id=str(admin_id),
+        admin_id=normalized_admin_id,
         admin_email=admin_email,
         action=action,
         resource_type=resource_type,

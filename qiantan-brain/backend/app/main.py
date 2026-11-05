@@ -27,6 +27,7 @@ from app.routers import (
     auth,
     behavior,
     catalog,
+    customer_order,
     device,
     edge,
     environment,
@@ -34,8 +35,10 @@ from app.routers import (
     food_safety,
     insights,
     inventory,
+    loyalty,
     market_admin,
     operations,
+    password_login,
     pos,
     purchase,
     push,
@@ -43,6 +46,7 @@ from app.routers import (
     reports,
     shares,
     staff,
+    telemetry,
     twin,
     vision,
     voice,
@@ -259,12 +263,19 @@ app.include_router(reports.router)
 app.include_router(purchase.router)
 app.include_router(edge.router)
 app.include_router(auth.router)
+app.include_router(password_login.router)
 app.include_router(accounts.router)
+# 顾客扫码点单的商户侧路由必须先于 pos.router 注册：/orders/customer-pending
+# 是字面量段，晚于 pos.py 的 /orders/{order_id} 注册会被动态路由抢匹配（422）
+app.include_router(customer_order.pos_router)
 app.include_router(pos.router)
+app.include_router(customer_order.public_router)
 app.include_router(push.router)
 app.include_router(ai_actions.router)
 app.include_router(catalog.router)
 app.include_router(operations.router)
+# 熟客集点卡（轻营销闭环）：settings 字面量路径在前，注册顺序无动态段冲突
+app.include_router(loyalty.router)
 app.include_router(food_safety.router)
 app.include_router(staff.router)
 app.include_router(reconciliation.router)
@@ -290,6 +301,8 @@ app.include_router(admin_operations.router)
 
 # Tenant-side API (merchant-facing)
 app.include_router(tenant_portal.router)
+# BUG-032：客户端运行时错误上报（免登录、限流、仅收诊断字段）
+app.include_router(telemetry.router)
 
 
 @app.get("/api/v1/health")

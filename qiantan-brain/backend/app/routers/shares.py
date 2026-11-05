@@ -32,6 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.error_codes import BizHTTPException, ErrorCode
+from app.core.sanitize import sanitize_display_name as _sanitize_display_name
 from app.core.security import get_current_merchant
 from app.core.timezone import cst_today
 from app.database import get_db
@@ -86,7 +87,9 @@ async def create_helper_share(
     # 字段校验；percent=100（全分）合法，0 由 gt=0 拦，fixed 维持 1e6 上限不变。
     if body.basis == "percent" and body.amount > 100:
         raise HTTPException(status_code=422, detail="分账比例不能超过 100%")
-    staff_name = body.staff_name.strip()
+    # B-F01（QA 2026-10-10）：帮工姓名与备注净化（此前 XSS 载荷原样落库），
+    # 与 catalog/费用同款净化链。
+    staff_name = _sanitize_display_name(body.staff_name)
     if not staff_name:
         raise BizHTTPException(
             status_code=400,
@@ -110,7 +113,7 @@ async def create_helper_share(
         share_date=share_date,
         basis=body.basis,
         amount=body.amount,
-        note=body.note or None,
+        note=_sanitize_display_name(body.note) or None,
     )
     db.add(share)
     await db.commit()

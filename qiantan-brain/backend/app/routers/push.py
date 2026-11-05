@@ -19,7 +19,7 @@ from app.core.security import get_current_merchant
 from app.core.timezone import utc_now
 from app.database import get_db
 from app.models.merchant import Merchant
-from app.routers.staff import require_permission
+from app.routers.staff import require_permission, require_role
 from app.schemas.common import AnyResponse
 from app.services.push_notice import (
     get_or_create_consent,
@@ -45,6 +45,7 @@ async def update_push_settings(
     body: PushSettingsRequest,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    _role=Depends(require_role("owner", "manager")),
 ):
     """R5 提醒开关：持久化到 Merchant.preferences["push_enabled"]（默认 true）。
 
@@ -52,6 +53,8 @@ async def update_push_settings(
     """
     prefs = dict(merchant.preferences or {})
     prefs["push_enabled"] = bool(body.enabled)
+    # 兼容历史键名：摊位设置页曾写 notification_enabled，两处开关必须同源
+    prefs["notification_enabled"] = bool(body.enabled)
     # JSON 列整体替换（new dict），确保 SQLAlchemy 检测到变更
     merchant.preferences = prefs
     await db.commit()

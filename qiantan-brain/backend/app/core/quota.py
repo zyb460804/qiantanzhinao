@@ -70,7 +70,12 @@ async def check_quota(db: AsyncSession, tenant_id: uuid.UUID, metric: str) -> di
     current = await get_current_usage(db, tenant_id, metric)
     limit = await get_quota_limit(db, tenant_id, metric)
     remaining = max(0, limit - current)
-    exceeded = current >= limit if limit > 0 else False
+    # BUG-12：fail-closed —— limit<=0（租户未绑套餐 / 未知指标）一律判超限。
+    # 原 `limit > 0 else False` 让无套餐租户的配额检查恒放行（portal 显示
+    # 0 上限却可无限使用）。租户创建与存量数据均已兜底绑定 free 套餐
+    # （auth._get_or_create_default_tenant / 迁移 b3c4d5e6f7a8），
+    # 正常路径不会再落到 limit=0。
+    exceeded = current >= limit
 
     return {
         "metric": metric,

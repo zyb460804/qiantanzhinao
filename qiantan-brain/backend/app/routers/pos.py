@@ -15,7 +15,7 @@ from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import TypedDict
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.idempotency import short_idem_key
 from app.core.pagination import sanitize_limit, sanitize_page
+from app.core.sanitize import sanitize_display_name as _sanitize_display_name
 from app.core.security import get_current_merchant
 from app.core.tenant_context import QuotaCheck
 from app.core.timezone import cst_day_bounds_utc, cst_now, cst_today, utc_now
@@ -44,12 +45,13 @@ from app.schemas.pos import (
     RefundOrderRequest,
     ResumeHeldOrderRequest,
 )
-from app.services.accounts_service import record_customer_receivable
+from app.services.accounts_service import get_customer_balance, record_customer_receivable
 from app.services.batch import (
     consume_batches_fifo_costed,
     return_to_batches,
 )
 from app.services.cogs import weighted_avg_purchase_costs
+from app.services.loyalty import earn_points_for_paid_order, redeem_points_for_order
 from app.services.reconciliation import get_or_create_task, reconcile_task
 from app.services.settlement_guard import ensure_settlement_open, lock_merchant_row
 from app.services.sku_service import resolve_sku_id
@@ -65,6 +67,9 @@ class SettlementNumbers(TypedDict):
     # total_payments 本身就是净额（退款流水为负向行，直接冲减渠道额）。
     total_sales: Decimal
     order_count: int
+    # 自助单分摊（source=customer）：单量 + 销售额
+    customer_order_count: int
+    customer_sales: Decimal
     refunds_total: Decimal
     total_payments: Decimal
     cash_amount: Decimal
@@ -135,6 +140,8 @@ def _order_data(order: SaleOrder, *, duplicate: bool = False) -> dict:
         "discount_amount": float(order.discount_amount or 0),
         "status": order.status,
         "customer_name": order.customer_name,
+        # 订单来源（pos/voice/customer）：POS 订单列表打「自助」标 & 报表分摊。
+        "source": order.source or "pos",
         # QA 2026-10-03（P3 可观测性）：离线幂等键 client_id 回传，NULL 回 None。
         # 订单列表此前不回传，离线补传的订单无法在列表里对上本地单号。
         "client_id": str(order.client_id) if order.client_id else None,
@@ -568,9 +575,11 @@ async def create_sale_order(
         order_no=_generate_order_no(),
         status="pending",
         client_id=body.client_id,
-        customer_name=(body.customer_name or "").strip() or None,
+        # B-F01（QA 2026-10-10）：customer_name/note 走净化口径（此前原样落库，
+        # XSS/CSV 公式串随订单进入 Web 端渲染与导出），与 catalog/费用同款。
+        customer_name=_sanitize_display_name(body.customer_name) or None,
         discount_amount=Decimal(str(body.discount_amount)).quantize(Decimal("0.01")),
-        note=body.note,
+        note=_sanitize_display_name(body.note) or None,
     )
     db.add(order)
     try:
@@ -607,6 +616,23 @@ async def create_sale_order(
         )
     order.total_amount = (gross_total - order.discount_amount).quantize(Decimal("0.01"))
 
+    # 熟客集点（轻营销闭环）：选熟客后用点抵扣 —— 事务内先扣点、重算应收，
+    # 再走既有支付校验（金额上下限/组合支付合计），点数流水随订单同事务落库。
+    # 赊账单在 schema 层已拒绝 deduct_points；这里只承接现收订单。
+    loyalty_redemption = None
+    if body.deduct_points and order.customer_name:
+        loyalty_redemption = await redeem_points_for_order(
+            db,
+            merchant.id,
+            order.customer_name,
+            order.id,
+            order.total_amount,
+        )
+        order.discount_amount = (order.discount_amount + loyalty_redemption["discount"]).quantize(
+            Decimal("0.01")
+        )
+        order.total_amount = (gross_total - order.discount_amount).quantize(Decimal("0.01"))
+
     await _apply_payments(
         db,
         order,
@@ -616,8 +642,15 @@ async def create_sale_order(
         payments=[type("P", (), {"method": p.method, "amount": p.amount})() for p in body.payments]
         if body.payments
         else None,
-        customer_name=body.customer_name,
+        customer_name=_sanitize_display_name(body.customer_name) or None,
     )
+
+    # 收款成功按实付累点（赊账/挂单不累；与订单同事务 commit，重试幂等）
+    loyalty_earned = None
+    if order.status == "paid" and (order.customer_name or "").strip():
+        loyalty_earned = await earn_points_for_paid_order(
+            db, merchant.id, order.id, order.customer_name, order.paid_amount
+        )
 
     try:
         await db.commit()
@@ -635,7 +668,22 @@ async def create_sale_order(
         raise
     await db.refresh(order)
     await _auto_reconcile_after_payment(db, merchant.id, order)
-    return {"code": 0, "data": _order_data(order)}
+    data = _order_data(order)
+    # 集点回执（加法不改写）：本期累点/抵扣回传给收银小票与徽标刷新。
+    # points 恒为最终余额：先抵扣后累点，earn 路径返回的 points 已含两者；
+    # 仅抵扣未累点（实付不足 1 点）时回退 redemption 的余额。
+    if loyalty_redemption or loyalty_earned:
+        loyalty_payload: dict = {}
+        if loyalty_earned:
+            loyalty_payload["earned"] = loyalty_earned["earned"]
+            loyalty_payload["points"] = loyalty_earned["points"]
+        if loyalty_redemption:
+            loyalty_payload["redeemed_points"] = loyalty_redemption["points_used"]
+            loyalty_payload["points_discount"] = float(loyalty_redemption["discount"])
+            if not loyalty_earned:
+                loyalty_payload["points"] = loyalty_redemption["points_after"]
+        data["loyalty"] = loyalty_payload
+    return {"code": 0, "data": data}
 
 
 # ---------------------------------------------------------------------------
@@ -648,6 +696,9 @@ async def list_sale_orders(
     page: int = 1,
     limit: int = 20,
     status: str | None = None,
+    start: date | None = None,
+    end: date | None = None,
+    customer_name: str | None = Query(default=None, max_length=50),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
@@ -660,9 +711,24 @@ async def list_sale_orders(
     if safe_limit <= 0:
         return {"code": 0, "data": [], "meta": {"page": page, "limit": 0}}
     offset = (page - 1) * safe_limit
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")
     filters = [SaleOrder.merchant_id == merchant.id]
     if status:
         filters.append(SaleOrder.status == status)
+    # 起止日期按 CST 业务日切 created_at（与日结/对账任务同口径）：
+    # DB 时间列为 naive UTC，用 cst_day_bounds_utc 换算成 [日始, 次日始) UTC 窗口。
+    if start:
+        filters.append(SaleOrder.created_at >= cst_day_bounds_utc(start)[0])
+    if end:
+        filters.append(SaleOrder.created_at < cst_day_bounds_utc(end)[1])
+    if customer_name:
+        # contains 语义；%/_ 是 LIKE 通配符，先转义避免「王_」匹配到「王大」「王二」
+        kw = customer_name.strip().replace("\\", "\\\\").replace("%", r"\%").replace("_", r"\_")
+        if kw:
+            # BUG-27：显式指定 escape='\' —— PG 默认转义符即反斜杠（行为本就
+            # 正确），SQLite 无默认转义符，\_/ \% 会被按字面匹配导致搜索失配。
+            filters.append(SaleOrder.customer_name.like(f"%{kw}%", escape="\\"))
     orders = (
         (
             await db.execute(
@@ -676,6 +742,12 @@ async def list_sale_orders(
         .scalars()
         .all()
     )
+    # BUG-035：前端此前拿不到总数，limit=100 封顶时静默截断无提示。
+    # 复用同一 filters 计数（不含 offset/limit），把 total 透出到 meta，
+    # 前端据此渲染「共 N 笔 / 仅显示前 L 笔」避免对账盲区。
+    total = (
+        await db.execute(select(func.count()).select_from(SaleOrder).where(*filters))
+    ).scalar_one()
     return {
         "code": 0,
         "data": [
@@ -685,7 +757,7 @@ async def list_sale_orders(
             }
             for order in orders
         ],
-        "meta": {"page": page, "limit": safe_limit},
+        "meta": {"page": page, "limit": safe_limit, "total": total},
     }
 
 
@@ -823,11 +895,15 @@ async def pay_sale_order(
     )
     if not order:
         raise HTTPException(status_code=404, detail="订单不存在")
-    if order.status in {"cancelled", "refunded", "partial_refund", "held"}:
+    if order.status in {"cancelled", "refunded", "partial_refund", "held", "pending_confirm"}:
         raise BizHTTPException(
             status_code=409,
             biz_code=ErrorCode.STATE_CONFLICT,
-            detail="当前订单状态不可收款",
+            detail=(
+                "顾客自助单请先在「自助单」里确认接单（确认后才扣库存并进入收款）"
+                if order.status == "pending_confirm"
+                else "当前订单状态不可收款"
+            ),
         )
 
     if body.transaction_id:
@@ -849,7 +925,6 @@ async def pay_sale_order(
                 },
             }
 
-    amount = Decimal(str(body.amount)).quantize(Decimal("0.01"))
     remaining = (order.total_amount - (order.paid_amount or Decimal("0"))).quantize(Decimal("0.01"))
     if remaining <= 0:
         raise BizHTTPException(
@@ -927,6 +1002,9 @@ async def pay_sale_order(
         }
 
     # Single payment (original logic)
+    # BUG-002：amount 仅单笔支付分支需要（组合支付由 payments 求和），
+    # schema 的 model_validator 已保证本分支 amount 非 None。
+    amount = Decimal(str(body.amount)).quantize(Decimal("0.01"))
     if amount > remaining:
         raise BizHTTPException(
             status_code=400,
@@ -1078,7 +1156,7 @@ async def refund_order(
     )
     if not order:
         raise HTTPException(status_code=404, detail="订单不存在")
-    if order.status in {"cancelled", "refunded", "pending", "held"}:
+    if order.status in {"cancelled", "refunded", "pending", "held", "pending_confirm"}:
         raise BizHTTPException(
             status_code=409,
             biz_code=ErrorCode.STATE_CONFLICT,
@@ -1247,6 +1325,41 @@ async def refund_order(
                 )
             total_refund -= amt
 
+    # BUG-09：部分支付（credit/partial）订单退款时，成功流水合计可能小于退款额
+    # （差额 = 退掉的未回款赊账部分）。此前差额在 total_refund -= amt 后被静默
+    # 丢弃 —— 不产生反向流水也不冲应收，而 order.refunded_amount 已按全额累计，
+    # 日结四流恒等式（total_sales = payments + credit + refund）被打破。
+    # 修复：差额补记 method="credit" 反向流水；未付部分退的是「债」，同步冲减
+    # 应收 —— 冲减额以客户当前余额封顶（与 /operations/customers/repay 同口径，
+    # 防止无应收记录的存量单把余额冲成负数）。
+    if total_refund > 0:
+        db.add(
+            Payment(
+                merchant_id=merchant.id,
+                order_id=order.id,
+                amount=-total_refund,  # negative = refund
+                method="credit",
+                status="refunded",
+                note=f"退款(未支付部分) 订单 {order.order_no}: {body.reason}",
+            )
+        )
+        balance = await get_customer_balance(db, merchant.id, order.customer_name or "")
+        repay_amt = min(total_refund, max(balance, Decimal("0"))).quantize(Decimal("0.01"))
+        if repay_amt > 0:
+            await record_customer_receivable(
+                db,
+                merchant_id=merchant.id,
+                customer_name=order.customer_name or "",
+                amount=repay_amt,
+                direction="repay",
+                sale_order_id=order.id,
+                note=f"退款冲减未付欠款 订单 {order.order_no}: {body.reason}",
+                idempotency_key=short_idem_key(
+                    "sale-refund-unpaid", order.id, order.refunded_amount
+                ),
+            )
+        total_refund = Decimal("0")
+
     # Audit
     db.add(
         AuditLog(
@@ -1309,9 +1422,10 @@ async def hold_order(
         order_no=_generate_order_no(),
         status="held",
         client_id=body.client_id,
-        customer_name=(body.customer_name or "").strip() or None,
+        # B-F01（QA 2026-10-10）：挂单同 create_sale_order 净化口径
+        customer_name=_sanitize_display_name(body.customer_name) or None,
         discount_amount=Decimal(str(body.discount_amount)).quantize(Decimal("0.01")),
-        note=body.note,
+        note=_sanitize_display_name(body.note) or None,
         held_at=utc_now(),
     )
     db.add(order)
@@ -1445,9 +1559,11 @@ async def resume_held_order(
         order.total_amount = (gross - new_discount).quantize(Decimal("0.01"))
 
     if body.note is not None:
-        order.note = body.note
+        # BUG-05：取单改备注/客户名与开单/挂单同口径净化（B-F01 全站净化链，
+        # 防存储型 XSS/CSV 公式注入经取单入口绕过）。
+        order.note = _sanitize_display_name(body.note) or None
     if body.customer_name is not None:
-        order.customer_name = body.customer_name.strip() or None
+        order.customer_name = _sanitize_display_name(body.customer_name) or None
 
     # Validate all historical rows before consuming any batch, preventing partial deductions.
     product_ids_by_item = {item.id: _require_product_id(item, action="取回挂单") for item in items}
@@ -1519,16 +1635,27 @@ async def resume_held_order(
         customer_name=order.customer_name,
     )
 
+    # 收款成功按实付累点（与 create_sale_order 同口径：赊账单不累，重试幂等）
+    loyalty_earned = None
+    if order.status == "paid" and (order.customer_name or "").strip():
+        loyalty_earned = await earn_points_for_paid_order(
+            db, merchant.id, order.id, order.customer_name, order.paid_amount
+        )
+
     order.held_at = None  # clear hold timestamp
 
     await db.commit()
     await db.refresh(order)
     await _auto_reconcile_after_payment(db, merchant.id, order)
 
+    data = _order_data(order)
+    if loyalty_earned:
+        # 集点回执（加法不改写）：取单收款路径同样回传累点
+        data["loyalty"] = {"earned": loyalty_earned["earned"], "points": loyalty_earned["points"]}
     return {
         "code": 0,
         "message": "挂单已取回并完成收款",
-        "data": _order_data(order),
+        "data": data,
     }
 
 
@@ -1735,7 +1862,7 @@ async def _settlement_numbers(
         SaleOrder.merchant_id == merchant_id,
         SaleOrder.created_at >= day_start,
         SaleOrder.created_at < day_end,
-        SaleOrder.status.not_in(("cancelled", "held")),
+        SaleOrder.status.not_in(("cancelled", "held", "pending_confirm")),
     )
     total_sales_raw, order_count, legacy_credit_raw = (
         await db.execute(
@@ -1761,7 +1888,8 @@ async def _settlement_numbers(
             ).where(*order_filters)
         )
     ).one()
-    # 销售总额（gross）：当日创建订单的金额合计（不含 cancelled/held）。
+    # 销售总额（gross）：当日创建订单的金额合计（不含 cancelled/held/
+    # pending_confirm——顾客待确认自助单未收款未扣库存，不入日结）。
     # QA 口径统一（净额拍板）：日结 total_sales 对外一律为净销售额
     # = gross_sales - 当日退款合计，与 total_payments（净额）同口径，
     # 「销售」与「实收」不再打架；gross 只作中间量，不直接出参。
@@ -1877,7 +2005,7 @@ async def _settlement_numbers(
                     and_(
                         SaleOrder.created_at >= day_start,
                         SaleOrder.created_at < day_end,
-                        SaleOrder.status.not_in(("cancelled", "held")),
+                        SaleOrder.status.not_in(("cancelled", "held", "pending_confirm")),
                     ),
                 ),
             )
@@ -1971,7 +2099,7 @@ async def _settlement_numbers(
             SaleOrder.merchant_id == merchant_id,
             SaleOrder.created_at >= day_start,
             SaleOrder.created_at < day_end,
-            SaleOrder.status.not_in(("cancelled", "held")),
+            SaleOrder.status.not_in(("cancelled", "held", "pending_confirm")),
         )
     )
     same_day_order_repay = _decimal_value(same_day_order_repay_row.scalar())
@@ -1994,7 +2122,7 @@ async def _settlement_numbers(
             SaleOrder.merchant_id == merchant_id,
             SaleOrder.created_at >= day_start,
             SaleOrder.created_at < day_end,
-            SaleOrder.status.not_in(("cancelled", "held")),
+            SaleOrder.status.not_in(("cancelled", "held", "pending_confirm")),
             _has_credit_payment(),
         )
     )
@@ -2020,6 +2148,25 @@ async def _settlement_numbers(
     )
     waste_cost = abs(_decimal_value(waste_cost_row.scalar()))
 
+    # 自助单占比（source=customer）：日报/日结按来源维度分摊——顾客扫码下单、
+    # 摊主确认收款的单子统计当日单量与销售额（口径与上方 order_filters 一致，
+    # 仅再限定 source=customer）。
+    customer_source_row = await db.execute(
+        select(
+            func.count(SaleOrder.id),
+            func.coalesce(func.sum(SaleOrder.total_amount), Decimal("0")),
+        ).where(
+            SaleOrder.merchant_id == merchant_id,
+            SaleOrder.source == "customer",
+            SaleOrder.created_at >= day_start,
+            SaleOrder.created_at < day_end,
+            SaleOrder.status.not_in(("cancelled", "held", "pending_confirm")),
+        )
+    )
+    customer_source = customer_source_row.one()
+    customer_order_count = int(customer_source[0] or 0)
+    customer_sales = _decimal_value(customer_source[1]).quantize(Decimal("0.01"))
+
     estimated_cogs = await _estimate_daily_cogs(db, merchant_id, day_start, day_end)
     net_cash_flow = payments + customer_repay - purchase_paid
     # 毛利 = 净销售额 - 已售成本（total_sales 已扣退款，不再重复减 refund）
@@ -2028,6 +2175,9 @@ async def _settlement_numbers(
     return {
         "total_sales": total_sales,
         "order_count": int(order_count),
+        # 自助单分摊（source=customer）：单量 + 销售额，摊主看高峰免录入占比
+        "customer_order_count": customer_order_count,
+        "customer_sales": customer_sales,
         "refunds_total": refunds_total,
         "total_payments": payments,
         "cash_amount": cash,
@@ -2387,6 +2537,9 @@ async def get_daily_settlement(
     settle_date: date,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # BUG-07：响应含 estimated_cogs / estimated_gross_profit 成本与毛利，
+    # 与 reports/expense 同口径挂 view_profit，防 cashier 越权读利润。
+    _perm=Depends(require_permission("view_profit")),
 ):
     # 附加只读合计（open/closed 两条路径都回显；无记录则 0，不改动既有字段）：
     # 帮工分账为记录型对账数据，不参与日结金额/diff 计算。

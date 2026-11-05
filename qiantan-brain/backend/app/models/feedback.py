@@ -6,6 +6,7 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.timezone import utc_now
 from app.database import Base
 
 
@@ -28,4 +29,8 @@ class MerchantFeedback(Base):
     content: Mapped[str] = mapped_column(sa.Text, nullable=False)
     page: Mapped[str | None] = mapped_column(sa.String(100), nullable=True)
     app_version: Mapped[str | None] = mapped_column(sa.String(20), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(sa.DateTime, nullable=False, default=datetime.now)
+    # BUG-44：naive UTC（全仓时间口径），原 default=datetime.now 为本地时区；
+    # DB 侧 DDL 默认值由迁移 0a1b2c3d4e5f 改为 CURRENT_TIMESTAMP。
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime, nullable=False, default=utc_now, server_default=sa.func.now()
+    )

@@ -6,7 +6,6 @@ import uuid
 from datetime import datetime
 
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import JSON
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -24,7 +23,10 @@ class DeadLetterEvent(Base):
     idempotency_key: Mapped[str | None] = mapped_column(sa.String(64))
     event_type: Mapped[str] = mapped_column(sa.String(30), nullable=False)
     # purchase / sale / waste / stocktake
-    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    # BUG-48：改用跨方言 sa.JSON —— 原 postgresql.JSON 是 PG 方言类型，
+    # 在 SQLite 上建列类型名同为 JSON 但走 NUMERIC affinity，纯数字 payload
+    # 会被转数值导致读回 json.loads 报错；generic JSON 双方言行为一致。
+    payload: Mapped[dict] = mapped_column(sa.JSON, nullable=False)
     error_message: Mapped[str] = mapped_column(sa.Text, nullable=False)
     retry_count: Mapped[int] = mapped_column(sa.Integer, default=0)
     max_retries: Mapped[int] = mapped_column(sa.Integer, default=3)

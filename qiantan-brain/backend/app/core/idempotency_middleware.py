@@ -6,6 +6,7 @@ import hashlib
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from typing import Any
 
 import jwt
@@ -17,6 +18,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import settings
+from app.core.timezone import utc_now
 from app.database import get_db
 from app.models.idempotency import IdempotencyRecord
 
@@ -24,6 +26,20 @@ from app.models.idempotency import IdempotencyRecord
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS", "TRACE"}
 _KEY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 _MAX_BODY_BYTES = 10 * 1024 * 1024
+# BUG-28：102「处理中」占位的处理超时。正常请求远不会跑这么久；占位行
+# 超时仍存在即视为进程崩溃/kill 残留（异常路径清理不会执行），允许同键
+# 重试接管，而不是永久 409「相同请求正在处理中」。
+_PROCESSING_TIMEOUT_SECONDS = 600
+
+
+def _is_stale_processing(created_at: datetime | None) -> bool:
+    """102 占位是否超时（崩溃残留判定）。created_at 为 DB naive UTC。"""
+    if created_at is None:
+        # 无时间戳无法判定时长——宁可放行重试也不永久卡死重试链路。
+        return True
+    return (utc_now() - created_at) > timedelta(seconds=_PROCESSING_TIMEOUT_SECONDS)
+
+
 # 敏感响应路径：响应体包含 JWT/令牌等凭据，不允许明文写入幂等表。
 # 这些路径仍保留幂等记录（用于并发冲突检测），但 response_body 不缓存明文。
 _SENSITIVE_NO_BODY_PATHS = {
@@ -31,6 +47,9 @@ _SENSITIVE_NO_BODY_PATHS = {
     "/api/v1/auth/refresh",
     "/api/v1/staff/login",
     "/api/admin/login",
+    # 签发 JWT 的端点：响应含 token，禁止明文写入幂等表（BUG-020）
+    "/api/v1/auth/switch-merchant",
+    "/api/v1/auth/password-login",
 }
 
 
@@ -189,12 +208,39 @@ class IdempotencyMiddleware:
                     )
                     return
                 if existing.status_code == 102:
-                    await _send_json(
-                        send,
-                        409,
-                        {"code": 409, "message": "相同请求正在处理中"},
-                    )
-                    return
+                    # BUG-28：超时的 102 占位 = 崩溃残留，删除后放行本次请求；
+                    # 未超时视为真正并发处理中，维持 409。
+                    if _is_stale_processing(existing.created_at):
+                        await db.delete(existing)
+                        await db.commit()
+                        # 重绑 record：后续响应落库/异常清理按主键回查新行。
+                        record = IdempotencyRecord(
+                            idempotency_key=key,
+                            tenant_id=principal,
+                            operation=operation,
+                            request_hash=request_hash,
+                            status_code=102,
+                        )
+                        db.add(record)
+                        try:
+                            await db.commit()
+                            await db.refresh(record)
+                        except IntegrityError:
+                            # 并发对手刚重建同键：退回「处理中」409。
+                            await db.rollback()
+                            await _send_json(
+                                send,
+                                409,
+                                {"code": 409, "message": "相同请求正在处理中"},
+                            )
+                            return
+                    else:
+                        await _send_json(
+                            send,
+                            409,
+                            {"code": 409, "message": "相同请求正在处理中"},
+                        )
+                        return
                 cached = existing.response_body or "null"
                 response_headers = []
                 if existing.content_type:

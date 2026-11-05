@@ -6,6 +6,7 @@ variance calculation → adjustment record generation → loss tracking.
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
@@ -26,10 +27,13 @@ class StocktakeSession(Base):
     status: Mapped[str] = mapped_column(
         sa.String(20), default="in_progress"
     )  # in_progress / completed / cancelled
-    total_book_qty: Mapped[float | None] = mapped_column(sa.Numeric(12, 2))
-    total_actual_qty: Mapped[float | None] = mapped_column(sa.Numeric(12, 2))
-    total_variance: Mapped[float | None] = mapped_column(sa.Numeric(12, 2))
-    total_loss_amount: Mapped[float | None] = mapped_column(sa.Numeric(12, 2))
+    # BUG-47：数量/金额列按全仓红线统一 Decimal 注解（Numeric 列运行时读回
+    # 本就是 Decimal；原 Mapped[float] 注解误导调用方按 float 传参引入二进制
+    # 浮点精度隐患，mypy 也不按 Decimal 检查）。
+    total_book_qty: Mapped[Decimal | None] = mapped_column(sa.Numeric(12, 2))
+    total_actual_qty: Mapped[Decimal | None] = mapped_column(sa.Numeric(12, 2))
+    total_variance: Mapped[Decimal | None] = mapped_column(sa.Numeric(12, 2))
+    total_loss_amount: Mapped[Decimal | None] = mapped_column(sa.Numeric(12, 2))
     notes: Mapped[str | None] = mapped_column(sa.Text)
     started_at: Mapped[datetime] = mapped_column(sa.DateTime, server_default=sa.func.now())
     completed_at: Mapped[datetime | None] = mapped_column(sa.DateTime)
@@ -58,11 +62,12 @@ class StocktakeItem(Base):
     product_id: Mapped[int] = mapped_column(
         sa.Integer, sa.ForeignKey("product_categories.id"), nullable=False
     )
-    book_qty: Mapped[float] = mapped_column(sa.Numeric(10, 2), nullable=False)
+    # BUG-47：同上，Decimal 注解（Numeric(10,2)）。
+    book_qty: Mapped[Decimal] = mapped_column(sa.Numeric(10, 2), nullable=False)
     # Rows are created when the session starts so book_qty is a real snapshot.
     # actual_qty/variance stay NULL until the operator submits this line.
-    actual_qty: Mapped[float | None] = mapped_column(sa.Numeric(10, 2))
-    variance: Mapped[float | None] = mapped_column(sa.Numeric(10, 2))
+    actual_qty: Mapped[Decimal | None] = mapped_column(sa.Numeric(10, 2))
+    variance: Mapped[Decimal | None] = mapped_column(sa.Numeric(10, 2))
     unit: Mapped[str] = mapped_column(sa.String(20), nullable=False, default="斤")
     # Possible cause: natural_loss / unrecorded_sale / weighing_error / theft / unknown
     variance_reason: Mapped[str | None] = mapped_column(sa.String(50))

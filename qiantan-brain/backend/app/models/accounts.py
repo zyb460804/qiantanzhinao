@@ -133,7 +133,11 @@ class CustomerCreditProfile(Base):
         sa.Numeric(12, 2)
     )  # 信用额度（NULL=无限制）
     default_credit_days: Mapped[int | None] = mapped_column(sa.Integer)  # 默认账期（天）
-    is_blocked: Mapped[bool] = mapped_column(sa.Boolean, default=False)  # 停止赊账
+    # BUG-19：server_default 用 sa.false() 布尔字面量（同 suppliers.is_blacklisted，
+    # 防字符串 'false' 默认值被读成真值）。
+    is_blocked: Mapped[bool] = mapped_column(
+        sa.Boolean, default=False, server_default=sa.false()
+    )  # 停止赊账
     block_reason: Mapped[str | None] = mapped_column(sa.String(200))
     notes: Mapped[str | None] = mapped_column(sa.Text)
     created_at: Mapped[datetime] = mapped_column(

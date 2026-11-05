@@ -89,6 +89,12 @@ class VoiceUploadData(BaseModel):
     event: dict | None = None
     events: list[dict] = Field(default_factory=list)
     warning: str | None = None
+    # 语音问经营（2026-11）：intent_hint ∈ {ledger, question}；question 分支
+    # parsed/events 恒空，advisor 携带军师问数结果
+    # {question, answer:{analysis,strategy,benefit,fallback}}（LLM 不可用时
+    # fallback=True 的关键词降级话术）。
+    intent_hint: str | None = None
+    advisor: dict | None = None
 
 
 class VoiceParseTextData(BaseModel):
@@ -103,6 +109,9 @@ class VoiceParseTextData(BaseModel):
     event: dict | None = None
     events: list[dict] = Field(default_factory=list)
     warning: str | None = None
+    # 语音问经营（2026-11）：同 VoiceUploadData.intent_hint / advisor。
+    intent_hint: str | None = None
+    advisor: dict | None = None
 
 
 class VoiceTodayCountData(BaseModel):

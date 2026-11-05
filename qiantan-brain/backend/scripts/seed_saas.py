@@ -21,6 +21,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.database import async_session, init_db
 from app.models.saas import (
@@ -37,14 +38,12 @@ PLAN_FREE_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 PLAN_PRO_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 PLAN_ENTERPRISE_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 
-DEMO_TENANT_ID = uuid.UUID("aaa00000-0000-0000-0000-000000000001")
-DEMO_SUBSCRIPTION_ID = uuid.UUID("aaa00000-0000-0000-0000-000000000002")
-
 # 平台管理员
 # 修复（审计 P1-6/P0-2）：生产环境强制通过环境变量传入，不提供默认值；
 # 仅开发环境（APP_ENV 未设置或为 development）允许默认口令便于本地试用。
+# 2026-10-05：与管理小程序登录页统一账号 —— admin / admin123（两处一致）。
 _APP_ENV = os.getenv("APP_ENV", "development").lower()
-ADMIN_EMAIL = os.getenv("PLATFORM_ADMIN_EMAIL", "admin@qiantan.com")
+ADMIN_EMAIL = os.getenv("PLATFORM_ADMIN_EMAIL", "admin")
 if _APP_ENV in ("production", "staging"):
     ADMIN_PASSWORD = os.environ.get("PLATFORM_ADMIN_PASSWORD") or ""
     if not ADMIN_PASSWORD:
@@ -53,7 +52,7 @@ if _APP_ENV in ("production", "staging"):
             "禁止使用默认口令。"
         )
 else:
-    ADMIN_PASSWORD = os.getenv("PLATFORM_ADMIN_PASSWORD", "Admin123!")
+    ADMIN_PASSWORD = os.getenv("PLATFORM_ADMIN_PASSWORD", "admin123")
 
 
 def _bcrypt_hash(password: str) -> str:
@@ -129,48 +128,42 @@ async def seed_plans(db) -> None:
 
 
 async def seed_demo_tenant(db) -> None:
-    """创建演示租户 + 订阅（幂等）。"""
-    existing = await db.get(Tenant, DEMO_TENANT_ID)
-    if existing is not None:
-        print("  [=] Demo tenant already exists, skip")
-        return
+    """确保真实演示租户（slug=default）有套餐与订阅（幂等）。
+
+    BUG-21：原实现再造一套 slug=demo 的平行演示租户 + pro 订阅，与现行
+    演示数据完全脱节（真实商户全挂在 slug=default 的默认租户下，该租户
+    plan_id=NULL 直接触发 BUG-12 的 fail-open 配额）。改为：
+      - 演示租户 = 默认租户（复用 app.routers.auth._get_or_create_default_tenant，
+        含 free 套餐兜底绑定，与迁移 b3c4d5e6f7a8 同一固定 UUID）；
+      - 订阅幂等性交给 DB：直接 INSERT 一条 trialing 订阅，若该租户已有
+        有效订阅（trialing/active/past_due），uq_one_active_sub 部分唯一
+        索引触发 IntegrityError → 回滚跳过（已有即不重插）。
+    """
+    from app.routers.auth import _get_or_create_default_tenant
+
+    tenant = await _get_or_create_default_tenant(db)
+    await db.commit()
+    print(f"  [=] Tenant: {tenant.name} (slug={tenant.slug})")
+    print(f"  [.] Tenant plan_id={tenant.plan_id} (free 兜底见 auth._bind_free_plan)")
 
     now = datetime.now(UTC)
-    tenant = Tenant(
-        id=DEMO_TENANT_ID,
-        name="演示租户",
-        slug="demo",
-        plan_id=PLAN_PRO_ID,
-        status="active",
-        contact_email="demo@qiantan.com",
-        trial_ends_at=now + timedelta(days=14),
-    )
-    db.add(tenant)
-    print(f"  [+] Tenant: {tenant.name} (slug={tenant.slug})")
-
     subscription = Subscription(
-        id=DEMO_SUBSCRIPTION_ID,
-        tenant_id=DEMO_TENANT_ID,
-        plan_id=PLAN_PRO_ID,
+        tenant_id=tenant.id,
+        plan_id=tenant.plan_id or PLAN_FREE_ID,
         billing_cycle="monthly",
-        status="active",
+        status="trialing",
         current_period_start=now,
         current_period_end=now + timedelta(days=30),
         auto_renew=True,
     )
     db.add(subscription)
-    print("  [+] Subscription: pro (monthly, active)")
-
-    # 初始用量记录
-    today_str = now.strftime("%Y-%m-%d")
-    for metric, value in [("api_calls", 0), ("storage_mb", 0), ("merchant_count", 1)]:
-        db.add(UsageRecord(
-            tenant_id=DEMO_TENANT_ID,
-            metric=metric,
-            recorded_date=today_str,
-            value=value,
-        ))
-    print("  [+] Usage records: api_calls=0, storage_mb=0, merchant_count=1")
+    try:
+        await db.commit()
+        print("  [+] Subscription: trialing (monthly)")
+    except IntegrityError:
+        # uq_one_active_sub 冲突 = 该租户已有有效订阅（幂等跳过）。
+        await db.rollback()
+        print("  [=] Valid subscription already exists, skip")
 
 
 async def seed_platform_admin(db) -> None:
@@ -216,7 +209,7 @@ async def main():
     print("\n" + "=" * 60)
     print("[OK] SaaS seed complete!")
     print("     Plans: free / pro / enterprise")
-    print("     Demo tenant slug: demo")
+    print("     Demo tenant slug: default (真实演示租户，BUG-21 对齐)")
     print(f"     Admin login: {ADMIN_EMAIL}")
     print("=" * 60)
 

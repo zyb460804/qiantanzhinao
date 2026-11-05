@@ -8,12 +8,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.error_codes import BizHTTPException, ErrorCode
+from app.core.sanitize import sanitize_display_name as _sanitize_display_name
 from app.core.security import get_current_merchant
 from app.core.timezone import utc_now
 from app.database import get_db
 from app.models.catalog import ProductSKU
 from app.models.device import Device, PriceDisplay
 from app.models.merchant import Merchant
+from app.routers.staff import require_permission  # MOD-12④：设备管理端点权限
 from app.schemas.common import AnyResponse
 from app.schemas.device import (
     DeviceHeartbeatRequest,
@@ -58,6 +60,8 @@ async def register_device(
     body: RegisterDeviceRequest,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12④：设备管理操作挂 change_price（owner/manager，防收银员越权停用设备）
+    _perm=Depends(require_permission("change_price")),
 ):
     if body.serial_number:
         duplicate = await db.scalar(
@@ -73,10 +77,19 @@ async def register_device(
                 detail="该序列号已注册",
             )
 
+    # B-F01（QA 2026-10-10）：设备名净化（此前 XSS 载荷原样落库并回显于列表）。
+    device_name = _sanitize_display_name(body.device_name)
+    if not device_name:
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="设备名称不能为空",
+        )
+
     d = Device(
         merchant_id=merchant.id,
         device_type=body.device_type,
-        device_name=body.device_name,
+        device_name=device_name,
         serial_number=body.serial_number,
         firmware_version=body.firmware_version,
         config=body.config,
@@ -125,6 +138,8 @@ async def deactivate_device(
     device_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12④：设备管理操作挂 change_price（owner/manager，防收银员越权停用设备）
+    _perm=Depends(require_permission("change_price")),
 ):
     d = await db.get(Device, device_id)
     if not d or d.merchant_id != merchant.id:
@@ -139,6 +154,8 @@ async def activate_device(
     device_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # MOD-12④：设备管理操作挂 change_price（owner/manager，防收银员越权停用设备）
+    _perm=Depends(require_permission("change_price")),
 ):
     """重新启用已停用的设备，保留历史心跳/固件信息。
 

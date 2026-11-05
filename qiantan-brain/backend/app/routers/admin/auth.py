@@ -10,7 +10,7 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,8 +43,21 @@ router = APIRouter(prefix="/api/admin", tags=["admin-auth"])
 
 
 class LoginRequest(BaseModel):
-    email: EmailStr
+    """登录账号（email 列存什么就填什么——演示统一 admin / admin123，
+    也可以仍是完整邮箱；密码另送，bcrypt 常数校验在路由内完成）。"""
+
+    email: str
     password: str
+
+    @field_validator("email")
+    @classmethod
+    def _validate_account(cls, v: str) -> str:
+        account = v.strip()
+        if not account:
+            raise ValueError("账号不能为空")
+        if len(account) > 120:
+            raise ValueError("账号长度不能超过 120 个字符")
+        return account
 
 
 class AdminInfo(BaseModel):

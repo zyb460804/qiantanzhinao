@@ -43,6 +43,36 @@ class WechatLoginRequest(BaseModel):
         return code
 
 
+class PasswordLoginRequest(BaseModel):
+    """账号密码登录（演示/开发环境专用，路由层 fail-closed 门控）。
+
+    username trim 后非空、≤64 字符且仅限字母/数字/下划线/连字符；
+    密码只做长度上限校验（明文即刻常数时间比较，不落库不落日志）。
+    """
+
+    username: str
+    password: str
+
+    @field_validator("username")
+    @classmethod
+    def _validate_username(cls, v: str) -> str:
+        username = v.strip()
+        if not username:
+            raise ValueError("账号不能为空")
+        if len(username) > 64:
+            raise ValueError("账号长度不能超过 64 个字符")
+        if not re.fullmatch(r"[A-Za-z0-9_\-]+", username):
+            raise ValueError("账号仅允许字母、数字、下划线和连字符")
+        return username
+
+    @field_validator("password")
+    @classmethod
+    def _validate_password(cls, v: str) -> str:
+        if len(v) > 128:
+            raise ValueError("密码长度不能超过 128 个字符")
+        return v
+
+
 class RefreshRequest(BaseModel):
     """refresh token 换新 access token（可选，当前用 access token 换发）。"""
 

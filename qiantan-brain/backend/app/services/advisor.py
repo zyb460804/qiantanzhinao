@@ -519,10 +519,23 @@ async def build_daily_advice(db: AsyncSession, merchant_id: uuid.UUID) -> dict:
             "message": f"记账满{COLD_START_MIN_DATA_DAYS}天后解锁每日进货建议",
         }
 
-    # 2. 在售商品
-    products = (
+    # 2. 在售商品 —— 限定为该商户有库存流水的商品。
+    #    product_categories 是全局品类字典（跨商户共享），只按 is_active 过滤会把
+    #    其他商户的商品也纳入（实测 128 品类 → 单摊 128 条建议撑爆参谋页）。
+    #    商户维度锚点：inventory_records.product_id（ORM 参数化查询）。
+    active_products = (
         (await db.execute(select(ProductCategory).where(ProductCategory.is_active))).scalars().all()
     )
+    merchant_product_ids = set(
+        (
+            await db.execute(
+                select(InventoryRecord.product_id).where(InventoryRecord.merchant_id == merchant_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    products = [p for p in active_products if p.id in merchant_product_ids]
 
     if not products:
         return {"recommendations": [], "message": "暂无商品品类数据"}

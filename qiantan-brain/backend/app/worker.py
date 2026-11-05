@@ -37,6 +37,7 @@ from app.core.timezone import utc_now
 from app.database import async_session
 from app.models.auth import AuthRevokedToken
 from app.models.dead_letter import DeadLetterEvent
+from app.models.idempotency import IdempotencyRecord
 from app.models.merchant import Merchant
 from app.models.push import PushConsent
 from app.models.saas import (
@@ -265,6 +266,71 @@ async def clean_expired_tokens():
             logger.info("cleaned %d expired revoked tokens", count)
 
 
+# BUG-28：幂等记录 TTL —— 2xx 缓存保留 7 天（客户端重放窗口过后无保留
+# 价值）；102「处理中」占位 60 分钟后删除（正常请求远不会跑这么久，属
+# 崩溃/kill 残留；中间件侧另有 10 分钟 stale 接管兜底，此处只防表无界
+# 增长拖慢 uq_idempotency_per_tenant_operation 唯一索引）。
+IDEMPOTENCY_COMPLETED_TTL_DAYS = 7
+IDEMPOTENCY_PROCESSING_TTL_MINUTES = 60
+
+
+async def clean_stale_idempotency_records(session_factory=async_session) -> dict:
+    """每天清理过期幂等记录（completed 7 天 / processing 60 分钟）。
+
+    按主键分批删除（ORM session.delete），单批 500 行，防止大表一次性
+    锁行过久；返回清理计数。session_factory 可注入供测试。
+    """
+    stats = {"processing": 0, "completed": 0}
+    processing_cutoff = utc_now() - timedelta(minutes=IDEMPOTENCY_PROCESSING_TTL_MINUTES)
+    completed_cutoff = utc_now() - timedelta(days=IDEMPOTENCY_COMPLETED_TTL_DAYS)
+    async with session_factory() as db:
+        while True:
+            rows = (
+                (
+                    await db.execute(
+                        select(IdempotencyRecord)
+                        .where(
+                            IdempotencyRecord.status_code.in_((102,)),
+                            IdempotencyRecord.created_at < processing_cutoff,
+                        )
+                        .limit(500)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if not rows:
+                break
+            for row in rows:
+                await db.delete(row)
+            await db.commit()
+            stats["processing"] += len(rows)
+        while True:
+            rows = (
+                (
+                    await db.execute(
+                        select(IdempotencyRecord)
+                        .where(
+                            IdempotencyRecord.status_code.not_in((102,)),
+                            IdempotencyRecord.created_at < completed_cutoff,
+                        )
+                        .limit(500)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if not rows:
+                break
+            for row in rows:
+                await db.delete(row)
+            await db.commit()
+            stats["completed"] += len(rows)
+    if any(stats.values()):
+        logger.info("idempotency record cleanup: %s", stats)
+    return stats
+
+
 async def archive_audit_logs():
     """每天归档超过保留期的审计日志（保留天数由 settings.audit_archive_days 控制）。"""
     async with async_session() as db:
@@ -413,6 +479,15 @@ def start_scheduler():
         CronTrigger(hour=5, minute=0),
         id="clean_expired_tokens",
         name="过期 Token 清理",
+        replace_existing=True,
+    )
+
+    # BUG-28：每天 05:30：清理过期幂等记录（102 占位 60 分钟 / 2xx 缓存 7 天）
+    scheduler.add_job(
+        clean_stale_idempotency_records,
+        CronTrigger(hour=5, minute=30),
+        id="clean_stale_idempotency_records",
+        name="幂等记录清理",
         replace_existing=True,
     )
 

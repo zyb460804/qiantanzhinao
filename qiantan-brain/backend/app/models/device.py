@@ -56,7 +56,11 @@ class PriceDisplay(Base):
     sku_id: Mapped[uuid.UUID] = mapped_column(
         sa.Uuid, sa.ForeignKey("product_skus.id"), nullable=False
     )
-    current_price: Mapped[Decimal | None] = mapped_column(sa.Numeric(10, 2), default=Decimal("0"))
+    # BUG-45：server_default 与迁移库 DDL（DEFAULT '0'）对齐，旁路 INSERT 省略
+    # 该列时两条建表路径行为一致。
+    current_price: Mapped[Decimal | None] = mapped_column(
+        sa.Numeric(10, 2), default=Decimal("0"), server_default="0"
+    )
     price_source: Mapped[str] = mapped_column(
         sa.String(20), default="manual"
     )  # manual/ai_discount/clearance

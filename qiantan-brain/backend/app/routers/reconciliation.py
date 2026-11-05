@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.error_codes import BizHTTPException, ErrorCode
+from app.core.sanitize import sanitize_display_name as _sanitize_display_name
 from app.core.security import get_current_merchant
 from app.database import get_db
 from app.models.audit import AuditLog
@@ -94,9 +95,11 @@ async def create_channel(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
+    # B-F01（QA 2026-10-10）：渠道名净化（此前 <script> 载荷可作 channel 落库，
+    # 并进对账列表/导出）。
     c = PaymentChannel(
         merchant_id=merchant.id,
-        channel=body.channel,
+        channel=_sanitize_display_name(body.channel),
         sub_mch_id=body.sub_mch_id,
         fee_rate=Decimal(str(body.fee_rate)),
     )
@@ -374,14 +377,24 @@ async def resolve_difference(
 @router.get("/tasks", response_model=AnyResponse)
 async def list_tasks(
     limit: int = 30,
+    start: date | None = None,
+    end: date | None = None,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")
+    filters = [ReconciliationTask.merchant_id == merchant.id]
+    # date 为 Date 列，直接按业务日期比较，无时区换算
+    if start:
+        filters.append(ReconciliationTask.date >= start)
+    if end:
+        filters.append(ReconciliationTask.date <= end)
     tasks = (
         (
             await db.execute(
                 select(ReconciliationTask)
-                .where(ReconciliationTask.merchant_id == merchant.id)
+                .where(*filters)
                 .order_by(ReconciliationTask.date.desc())
                 .limit(limit)
             )

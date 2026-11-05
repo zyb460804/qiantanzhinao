@@ -42,6 +42,10 @@ class ProductSKU(Base):
     )  # 该 SKU 的账本标准单位（斤/个/盒…）
     shelf_life_hours: Mapped[int] = mapped_column(sa.Integer, default=72)
     default_sale_price: Mapped[Decimal | None] = mapped_column(sa.Numeric(10, 2))
+    # MOD-30：商品条码（EAN-13/UPC 等包装条码）——「扫码识货」此前无落库字段，
+    # 条码→商品映射不可能建立。非唯一索引：同商户内按条码查 SKU 即可，
+    # 不强制唯一（散装称重码/店内外码复用场景允许重复，匹配时取首个）。
+    barcode: Mapped[str | None] = mapped_column(sa.String(32))
     is_active: Mapped[bool] = mapped_column(sa.Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime, server_default=sa.func.now(), nullable=False
@@ -142,7 +146,30 @@ class UnitConversion(Base):
         sa.DateTime, server_default=sa.func.now(), nullable=False
     )
     __table_args__ = (
-        sa.UniqueConstraint("merchant_id", "from_unit", "to_unit", "sku_id", name="uq_unit_conv"),
+        # BUG-20：原 UniqueConstraint 四列含可空 sku_id，NULL 不参与唯一性比较，
+        # 「sku_id NULL=通用换算」行在 DB 端不兜底。改为两条部分唯一索引
+        # （迁移 e7f8a9b0c1d2 同步对齐，DDL 一字不差）：
+        #   - 通用换算行（sku_id NULL）按 (merchant, from, to) 唯一；
+        #   - SKU 级行按 (merchant, from, to, sku) 唯一。
+        sa.Index(
+            "uq_unit_conv_generic",
+            "merchant_id",
+            "from_unit",
+            "to_unit",
+            unique=True,
+            sqlite_where=sa.text("sku_id IS NULL"),
+            postgresql_where=sa.text("sku_id IS NULL"),
+        ),
+        sa.Index(
+            "uq_unit_conv_per_sku",
+            "merchant_id",
+            "from_unit",
+            "to_unit",
+            "sku_id",
+            unique=True,
+            sqlite_where=sa.text("sku_id IS NOT NULL"),
+            postgresql_where=sa.text("sku_id IS NOT NULL"),
+        ),
         {"comment": "单位换算因子：to_base=数量×factor（筐→斤按商品定），sku 为空即通用换算"},
     )
 
@@ -182,7 +209,12 @@ class Supplier(Base):
     )  # 综合评分 0.00-100.00
     total_orders: Mapped[int] = mapped_column(sa.Integer, default=0)  # 累计采购批次数
     is_active: Mapped[bool] = mapped_column(sa.Boolean, default=True)
-    is_blacklisted: Mapped[bool] = mapped_column(sa.Boolean, default=False)
+    # BUG-19：server_default 用 sa.false() 布尔字面量——迁移侧曾落字符串
+    # 'false'（SQLite 不做布尔强转，旁路 INSERT 省略该列读回 text 'false'，
+    # bool('false')=True，未拉黑被读成已拉黑）。
+    is_blacklisted: Mapped[bool] = mapped_column(
+        sa.Boolean, default=False, server_default=sa.false()
+    )
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime, server_default=sa.func.now(), nullable=False
     )

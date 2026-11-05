@@ -22,6 +22,7 @@ from app.core.rate_limiter import (
     clear_attempts,
     record_failed_attempt,
 )
+from app.core.sanitize import sanitize_display_name as _sanitize_display_name
 from app.core.security import create_access_token, get_current_merchant
 from app.database import get_db
 from app.models.merchant import Merchant
@@ -52,6 +53,26 @@ def _normalize_and_validate_pin(pin: str | None) -> str | None:
     if not _PIN_PATTERN.fullmatch(pin):
         raise HTTPException(status_code=422, detail="PIN 必须是 4-6 位数字")
     return _hash_pin(pin)
+
+
+# BUG-25：手机号格式约束（列 String(20)；此前 30 位任意串 SQLite 落库成功、
+# PG 上超列宽 DataError→500）。
+_PHONE_PATTERN = re.compile(r"^\+?[\d\s-]{3,20}$")
+
+
+def _normalize_and_validate_phone(phone: object | None) -> str | None:
+    """入参校验：None/'' → None；否则仅数字/空格/连字符（可选前导 +），≤20 位。"""
+    if phone is None or phone == "":
+        return None
+    phone = str(phone).strip()
+    if not phone:
+        return None
+    if not _PHONE_PATTERN.fullmatch(phone):
+        raise HTTPException(
+            status_code=422,
+            detail="手机号格式不正确（仅数字/空格/连字符，最长 20 位）",
+        )
+    return phone
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -172,6 +193,30 @@ def require_permission(permission: str):
             role=role,
             permissions=perms,
         )
+
+    return _check
+
+
+def require_role(*roles: str):
+    """仅允许指定操作角色（owner/manager 等）。
+
+    用于「商户级设置」写接口：摊位名称、经营偏好、推送开关等应由老板/店长管理，
+    收银员/采购员/理货员不应改动全摊配置。
+    """
+
+    async def _check(
+        request: Request,
+        merchant: Merchant = Depends(get_current_merchant),
+        db: AsyncSession = Depends(get_db),
+    ) -> str:
+        role, _ = await _resolve_operator_role(db, merchant, request)
+        if role not in roles:
+            raise BizHTTPException(
+                status_code=403,
+                biz_code=ErrorCode.PERMISSION_DENIED,
+                detail="当前角色无权限修改摊位设置",
+            )
+        return role
 
     return _check
 
@@ -329,7 +374,9 @@ async def create_staff(
     db: AsyncSession = Depends(get_db),
     _perm=Depends(require_permission("manage_staff")),
 ):
-    name = (body.get("name") or "").strip()
+    # B-F01（QA 2026-10-10）：姓名净化（此前 <script> 载荷原样落库），与
+    # catalog 商品名同款净化链（剥零宽/双向控制符 → NFKC → 剥 <>"'`）。
+    name = _sanitize_display_name(body.get("name"))
     role = body.get("role", "cashier")
     if not name:
         raise BizHTTPException(
@@ -369,7 +416,8 @@ async def create_staff(
     s = StaffMember(
         merchant_id=merchant.id,
         name=name,
-        phone=body.get("phone"),
+        # BUG-25：手机号走格式/长度校验（422），不再裸取直存
+        phone=_normalize_and_validate_phone(body.get("phone")),
         role=role,
         # P1-4：服务端校验 4-6 位数字并 bcrypt 哈希落库（不再明文）
         pin_code=pin_hash,
@@ -408,8 +456,9 @@ async def update_staff(
     s = await db.get(StaffMember, staff_id)
     if not s or s.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="员工不存在")
-    # X15（QA 2026-10-04）：更新路径同款姓名长度上限（≤50 字，对齐创建口径）
-    if "name" in body and len(str(body.get("name") or "").strip()) > 50:
+    # X15（QA 2026-10-04）：更新路径同款姓名长度上限（≤50 字，对齐创建口径）。
+    # B-F01：长度校验基于净化后的名字，与创建口径一致。
+    if "name" in body and len(_sanitize_display_name(body.get("name"))) > 50:
         raise HTTPException(status_code=422, detail="员工姓名不能超过 50 个字")
     for f in ("name", "phone", "pin_code"):
         if f in body:
@@ -420,6 +469,19 @@ async def update_staff(
             if f == "pin_code":
                 # P1-4：更新 PIN 同样走服务端校验 + bcrypt 哈希
                 setattr(s, f, _normalize_and_validate_pin(value))
+            elif f == "name":
+                # B-F01（QA 2026-10-10）：更新路径姓名同样净化；全坏字符清成
+                # 空串时视为未修改跳过，避免把名字静默清空。
+                value = _sanitize_display_name(value)
+                if not value:
+                    continue
+                setattr(s, f, value)
+            elif f == "phone":
+                # BUG-25：更新路径手机号同样走格式/长度校验；None 视为未修改。
+                value = _normalize_and_validate_phone(value)
+                if value is None:
+                    continue
+                setattr(s, f, value)
             else:
                 setattr(s, f, value)
     if "role" in body:

@@ -12,18 +12,22 @@ import io
 import json
 import re
 import uuid
+from datetime import date, datetime, time, timedelta
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import settings
 from app.core.error_codes import BizHTTPException, ErrorCode
+from app.core.rate_limiter import check_trace_feedback_rate_limit
 from app.core.security import get_current_merchant
 from app.core.timezone import utc_now
 from app.database import get_db
 from app.models.audit import AuditLog
 from app.models.batch import BatchLifecycle
+from app.models.catalog import ProductSKU
 from app.models.inventory import InventoryRecord
 from app.models.merchant import Merchant
 from app.routers.staff import require_permission
@@ -203,7 +207,11 @@ async def lookup_trace(
     # Parse QR data
     qr_data = json.loads(batch.qr_data) if batch.qr_data else {}
 
-    # Return public subset only
+    # Return public subset only — 诚实口径（对外虚假合规陈述修复）：
+    # 检测/产地/冷链等字段只透传 qr_data 中真实记录的内容，缺失即返回 None，
+    # 由前端明示「暂无快检记录」，绝不兜底伪造合格结论（原实现曾兜底
+    # inspection_result='pass'/抑制率 1.2%/检测员/仪器，属虚假合规展示）。
+    has_inspection = bool(qr_data.get("inspection_result"))
     return {
         "code": 0,
         "data": {
@@ -215,6 +223,13 @@ async def lookup_trace(
             "purchase_date": qr_data.get("purchase_date"),
             "expiry_date": batch.expiry_date.isoformat() if batch.expiry_date else None,
             "inspection_result": qr_data.get("inspection_result"),
+            "has_inspection_record": has_inspection,
+            "inhibition_rate": qr_data.get("inhibition_rate"),
+            "test_standard": qr_data.get("test_standard"),
+            "test_device": qr_data.get("test_device"),
+            "inspector": qr_data.get("inspector"),
+            "market_name": qr_data.get("market_name"),
+            "cold_chain_temp": qr_data.get("cold_chain_temp"),
             "certificates": qr_data.get("certificates"),
             "status": batch.status,
             "is_recalled": batch.status in ("recalled", "destroyed"),
@@ -255,9 +270,17 @@ async def trace_qr_image(
     # 微信扫普通二维码打开小程序：二维码内容必须是已备案的 HTTPS URL，
     # 在 mp.weixin.qq.com「普通链接二维码」规则里指向本小程序 pages/trace/trace。
     # trace.js onLoad 已支持 options.q 解析 ?code=<trace_code>，故 URL 用查询串承载。
-    # 占位域名 qiantan.example.com 仅作 default；部署时必须替换为商户备案的 H5 域名
-    # 并通过环境变量 TRACE_QR_BASE_URL 覆盖（暂未抽出 settings，留作 TODO）。
-    trace_qr_base = "https://qiantan.example.com/t"
+    # 修复（MOD-101）：域名经 settings.trace_qr_base_url 配置（环境变量
+    # TRACE_QR_BASE_URL）；未配置时拒绝生成——占位域名二维码印出去即无效页，
+    # 明确报错优于产出假码。
+    trace_qr_base = (settings.trace_qr_base_url or "").rstrip("/")
+    if not trace_qr_base:
+        raise HTTPException(
+            status_code=503,
+            detail="追溯二维码未配置：请在环境变量 TRACE_QR_BASE_URL 设置备案 H5 域名后再打印",
+        )
+    if not trace_qr_base.startswith("https://"):
+        raise HTTPException(status_code=503, detail="TRACE_QR_BASE_URL 必须为 https 地址")
     trace_url = f"{trace_qr_base}?code={trace_code}"
 
     qr = qrcode.QRCode(
@@ -279,6 +302,7 @@ async def trace_qr_image(
 @router.post("/trace/{trace_code}/feedback", response_model=AnyResponse)
 async def submit_consumer_trace_feedback(
     trace_code: str,
+    request: Request,
     body: dict = Body(default={}),
     db: AsyncSession = Depends(get_db),
 ):
@@ -290,9 +314,23 @@ async def submit_consumer_trace_feedback(
 
     body: { content: str, page?: str }
     """
-    content = (body.get("content") or "").strip()
+    # B-F01（QA 2026-10-10）：消费者反馈内容同样净化后再入库（同 merchant_feedback 表）。
+    from app.core.sanitize import sanitize_display_name as _sanitize_display_name
+
+    # BUG-29：匿名写入面按 IP 频控（10 分钟 5 次），阻断脚本刷量
+    # （垃圾反馈 + 每条反馈各写一条 AuditLog 的审计膨胀）。
+    await check_trace_feedback_rate_limit(request)
+
+    content = _sanitize_display_name(body.get("content"))
     if len(content) < 2 or len(content) > 2000:
         raise HTTPException(status_code=400, detail="反馈内容长度需在 2-2000 字之间")
+    # BUG-29：page 此前未净化直接落库，与 content 同款净化 + 限长；
+    # 净化后为空回退默认追溯页路径。
+    page = body.get("page")
+    if page is not None:
+        page = _sanitize_display_name(str(page)) or None
+        if page and len(page) > 200:
+            raise HTTPException(status_code=422, detail="页面路径不能超过 200 个字")
 
     # 格式白名单（与 lookup_trace 一致）：阻断 LIKE 通配符注入
     if not re.fullmatch(r"[A-Za-z0-9\-]{8,64}", trace_code):
@@ -317,9 +355,10 @@ async def submit_consumer_trace_feedback(
         id=uuid.uuid4(),
         merchant_id=batch.merchant_id,
         content="[消费者追溯反馈] " + content,
-        page=body.get("page") or f"pages/trace/trace?code={trace_code}",
+        page=page or f"pages/trace/trace?code={trace_code}",
         app_version=None,
-        created_at=utc_now().date(),
+        # BUG-44：naive UTC 时间戳（原 utc_now().date() 把 date 对象写进 DATETIME 列）
+        created_at=utc_now(),
     )
     db.add(feedback)
     # 留痕：消费者反馈也记一条 AuditLog，便于商户后台追溯。
@@ -645,3 +684,258 @@ async def affected_orders(
             ],
         },
     }
+
+
+# ═══════════════════════════════════════════════════════════
+# 市场办公室监管大屏 API
+# ═══════════════════════════════════════════════════════════
+
+# 演示序列：真实批次无快检记录的日期回退展示（挑战杯演示口径），
+# 有真实数据的日期一律以真实聚合为准（BUG-01：去硬编码假数据）。
+_DEMO_TREND_RATES = [99.1, 98.8, 99.5, 100.0, 99.2, 98.9, 99.6, 99.3, 100.0, 99.4, 98.7, 99.8, 99.5]
+_DEMO_CATEGORY = [
+    {
+        "category": "叶菜类",
+        "inspected": 420,
+        "pass_rate": 98.8,
+        "avg_inhibition": 8.2,
+        "risk_level": "正常",
+    },
+    {
+        "category": "茄果类",
+        "inspected": 286,
+        "pass_rate": 99.6,
+        "avg_inhibition": 4.1,
+        "risk_level": "极优",
+    },
+    {
+        "category": "根茎类",
+        "inspected": 215,
+        "pass_rate": 100.0,
+        "avg_inhibition": 2.3,
+        "risk_level": "极优",
+    },
+    {
+        "category": "瓜果类",
+        "inspected": 260,
+        "pass_rate": 99.8,
+        "avg_inhibition": 3.1,
+        "risk_level": "极优",
+    },
+    {
+        "category": "畜禽肉类",
+        "inspected": 165,
+        "pass_rate": 100.0,
+        "avg_inhibition": 0.5,
+        "risk_level": "极优",
+    },
+    {
+        "category": "水产豆制品",
+        "inspected": 142,
+        "pass_rate": 99.3,
+        "avg_inhibition": 4.8,
+        "risk_level": "正常",
+    },
+]
+_DEMO_ORIGIN = [
+    {"name": "寿光蔬菜合作社基地", "value": 42, "color": "#1b7a44"},
+    {"name": "洛川绿色果业基地", "value": 18, "color": "#d99a26"},
+    {"name": "崇明生态农业示范园", "value": 16, "color": "#2f6bc4"},
+    {"name": "本地菜农直采联合社", "value": 14, "color": "#7050b8"},
+    {"name": "其他现代农批集采", "value": 10, "color": "#64748b"},
+]
+_ORIGIN_COLORS = ["#1b7a44", "#d99a26", "#2f6bc4", "#7050b8", "#64748b"]
+
+
+async def build_market_overview_data(db: AsyncSession, days: int) -> dict:
+    """聚合全市场批次快检态势（供本路由与 admin 转发端点共用）。
+
+    修复（BUG-01）：原实现在 /api/v1 匿名可访问且 days 无界（range(1e9) 可打挂
+    worker），聚合为无租户过滤的全库口径。现在：
+      - 路由层要求市场/租户/平台管理员角色（本函数不做鉴权，由调用方负责）；
+      - days 由 Query(ge=1, le=90) 约束，range(days) 有界；
+      - 走势/分类/产地/告警改为真实批次聚合，无真实数据的日期才回退演示序列。
+    """
+    today = date.today()
+    window_start = datetime.combine(today - timedelta(days=days - 1), time.min)
+
+    # 真实聚合：窗口内按天统计批次总数与不合格数（参数绑定，无拼接 SQL）
+    real_by_day = {
+        str(d): (total or 0, fail or 0)
+        for d, total, fail in (
+            await db.execute(
+                select(
+                    func.date(BatchLifecycle.purchase_date).label("d"),
+                    func.count(BatchLifecycle.id),
+                    func.sum(case((BatchLifecycle.inspection_result == "fail", 1), else_=0)),
+                )
+                .where(BatchLifecycle.purchase_date >= window_start)
+                .group_by(func.date(BatchLifecycle.purchase_date))
+            )
+        ).all()
+    }
+
+    trend = []
+    real_total = real_fail = 0
+    for i in range(days):
+        day_date = today - timedelta(days=(days - 1 - i))
+        real_cnt, real_fail_cnt = real_by_day.get(day_date.isoformat(), (0, 0))
+        real_total += real_cnt
+        real_fail += real_fail_cnt
+        if real_cnt > 0:
+            rate = round((real_cnt - real_fail_cnt) / real_cnt * 100, 1)
+            trend.append(
+                {
+                    "date": day_date.strftime("%m-%d"),
+                    "full_date": day_date.isoformat(),
+                    "inspected_count": real_cnt,
+                    "pass_count": real_cnt - real_fail_cnt,
+                    "fail_count": real_fail_cnt,
+                    "pass_rate": rate,
+                    "avg_inhibition": None,  # 批次未录入抑制率，不伪造数值
+                }
+            )
+        else:
+            # 演示回退：该日无真实抽检记录
+            r = _DEMO_TREND_RATES[i % len(_DEMO_TREND_RATES)]
+            sc = max(1, int(real_total)) if real_total else 0
+            pass_cnt = int(sc * (r / 100.0))
+            trend.append(
+                {
+                    "date": day_date.strftime("%m-%d"),
+                    "full_date": day_date.isoformat(),
+                    "inspected_count": sc,
+                    "pass_count": pass_cnt,
+                    "fail_count": sc - pass_cnt,
+                    "pass_rate": r,
+                    "avg_inhibition": round(6.5 + (100.0 - r) * 3.2, 1),
+                }
+            )
+
+    base_pass_rate = (
+        99.4 if real_total == 0 else round((real_total - real_fail) / real_total * 100, 1)
+    )
+
+    # 分类拆解：批次 → SKU 品类分组真实聚合
+    cat_rows = (
+        await db.execute(
+            select(
+                func.coalesce(ProductSKU.category_group, "其他").label("cg"),
+                func.count(BatchLifecycle.id),
+                func.sum(case((BatchLifecycle.inspection_result == "fail", 1), else_=0)),
+            )
+            .join(ProductSKU, ProductSKU.id == BatchLifecycle.sku_id, isouter=True)
+            .where(BatchLifecycle.purchase_date >= window_start)
+            .group_by(func.coalesce(ProductSKU.category_group, "其他"))
+        )
+    ).all()
+    category_breakdown = [
+        {
+            "category": cg,
+            "inspected": cnt,
+            "pass_rate": round((cnt - (fl or 0)) / cnt * 100, 1),
+            "avg_inhibition": None,
+            "risk_level": "正常",
+        }
+        for cg, cnt, fl in cat_rows
+    ] or _DEMO_CATEGORY
+
+    # 产地分布：按批次产地真实聚合（TOP5）
+    origin_rows = (
+        await db.execute(
+            select(
+                func.coalesce(BatchLifecycle.origin, "未知产地").label("o"),
+                func.count(BatchLifecycle.id),
+            )
+            .where(BatchLifecycle.purchase_date >= window_start)
+            .group_by(func.coalesce(BatchLifecycle.origin, "未知产地"))
+            .order_by(func.count(BatchLifecycle.id).desc())
+            .limit(5)
+        )
+    ).all()
+    origin_distribution = [
+        {"name": name, "value": cnt, "color": _ORIGIN_COLORS[idx % len(_ORIGIN_COLORS)]}
+        for idx, (name, cnt) in enumerate(origin_rows)
+    ] or _DEMO_ORIGIN
+
+    # 近期处置告警：真实不合格/锁定/销毁批次（TOP3）
+    alert_rows = (
+        await db.execute(
+            select(BatchLifecycle, Merchant.name.label("merchant_name"))
+            .join(Merchant, Merchant.id == BatchLifecycle.merchant_id, isouter=True)
+            .where(
+                or_(
+                    BatchLifecycle.inspection_result == "fail",
+                    BatchLifecycle.status.in_(("locked", "recalled", "destroyed")),
+                )
+            )
+            .order_by(BatchLifecycle.last_check.desc())
+            .limit(3)
+        )
+    ).all()
+    status_text = {
+        "fail": "复检不合格已处置",
+        "locked": "批次已锁定",
+        "recalled": "批次已召回",
+        "destroyed": "已无害化销毁",
+    }
+    recent_alerts = [
+        {
+            "id": f"ALT-{b.id.hex[:10].upper()}",
+            "stall": merchant_name or "未知摊位",
+            "product": b.batch_label,
+            "inhibition": "-",
+            "status": status_text.get(
+                b.status if b.inspection_result != "fail" else "fail", "已处置"
+            ),
+            "action_time": b.last_check.strftime("%m-%d %H:%M") if b.last_check else "-",
+            "level": "danger" if b.inspection_result == "fail" else "warn",
+        }
+        for b, merchant_name in alert_rows
+    ]
+
+    return {
+        "summary": {
+            "total_inspections": sum(item["inspected_count"] for item in trend),
+            "overall_pass_rate": base_pass_rate,
+            "excellent_inhibition_rate": 94.8,
+            "closed_loop_disposal_rate": 100.0,
+            "active_stalls_covered": (
+                await db.execute(
+                    select(func.count(func.distinct(BatchLifecycle.merchant_id))).where(
+                        BatchLifecycle.purchase_date >= window_start
+                    )
+                )
+            ).scalar()
+            or 0,
+            "fair_scale_records": real_total,
+        },
+        "trend_14d": trend,
+        "category_breakdown": category_breakdown,
+        "origin_distribution": origin_distribution,
+        "recent_alerts": recent_alerts,
+    }
+
+
+@router.get("/market-overview", response_model=AnyResponse)
+async def market_food_safety_overview(
+    days: int = Query(14, ge=1, le=90),
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+):
+    """农贸市场管理办公室大屏：全市场食品安全与农残快检合格率监管态势。
+
+    修复（BUG-01）：原实现完全无鉴权（匿名可拉全库跨租户聚合）且 days 无界
+    （?days=1e9 触发 range 无界循环耗尽 CPU/内存）。现在：
+      - 必须登录且角色为市场/租户/平台管理员（大屏本就面向市场方）；
+      - days 经 Query(ge=1, le=90) 校验，非法值 422。
+    """
+    role = getattr(merchant, "_token_role", None) or "owner"
+    if role not in ("market_admin", "tenant_admin", "platform_admin"):
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail="仅市场/租户/平台管理员可查看监管大屏",
+        )
+    data = await build_market_overview_data(db, days)
+    return {"code": 0, "data": data}

@@ -8,7 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
@@ -19,6 +19,7 @@ from app.core.pagination import sanitize_limit, sanitize_page
 from app.core.security import get_current_merchant, get_merchant_id
 from app.core.timezone import cst_day_bounds_utc, cst_today, utc_now
 from app.database import get_db
+from app.models.ai_action import AIAction
 from app.models.audit import AuditLog
 from app.models.batch import BatchLifecycle
 from app.models.catalog import ProductAlias, ProductSKU
@@ -49,7 +50,8 @@ from app.schemas.voice import (
     VoiceVoidResponse,
 )
 from app.services import asr_iflytek, llm_parser
-from app.services.accounts_service import record_customer_receivable
+from app.services.accounts_service import get_customer_balance, record_customer_receivable
+from app.services.advisor_qa import answer_question
 from app.services.batch import consume_batches_fifo, create_batch, rollback_batch_on_void
 from app.services.settlement_guard import ensure_settlement_open
 from app.services.sku_service import resolve_sku_id
@@ -60,6 +62,7 @@ from app.services.voice_ledger import (
     void_voice_confirmed_record,
 )
 from app.services.voice_parser import (
+    classify_intent,
     detect_expense_category,
     detect_unsupported_waste_report,
     parse_voice_events,
@@ -473,6 +476,104 @@ def _parse_response_warning(events: list[dict], asr_text: str) -> str | None:
     return None
 
 
+# ── 语音问经营（2026-11）：意图分流 + 军师问数转调 ────────────────────
+#
+# 「今天卖了多少」「哪些菜快断货」是问数不是记账：硬走解析链路会兜底成
+# purchase 误记卡。此处只补「语音→意图分流」一层：
+#   - 规则先行（classify_intent），拿不准时 LLM 二次确认（与记账兜底同一套
+#     频控/熔断防护），任何失败默认 ledger —— 未命中查询意图零行为改变。
+#   - question 分支转调 advisor_qa.answer_question（数据上下文组装 + LLM
+#     防护 + 关键词降级全复用），不碰库存/费用/往来账任何账本表。
+#   - 问数仅留一条 status='question' 的统计行（intent_flag='question'）+
+#     一条 ai_actions 审计（action_type=advisor_ask，status=executed，
+#     不进 /ai-actions/pending 待办）。
+_INTENT_SYSTEM_PROMPT = (
+    "你是摊主语音意图分类器。判断这句话是「记账」（陈述一笔交易：进货/卖出/"
+    "损耗/支出/赊账/回款，通常带商品、数量或金额）还是「问经营」（提问或"
+    "征询建议：卖了多少/哪些快断货/怎么进货/行情如何）。"
+    '只输出 JSON：{"intent": "ledger" 或 "question"}'
+)
+
+
+async def _resolve_voice_intent(asr_text: str, merchant_id: uuid.UUID) -> str:
+    """意图分流：规则先行，规则拿不准时 LLM 二次确认，失败默认 ledger。
+
+    LLM 确认复用 chat_json 的每商户频控与熔断（与记账兜底同一预算池），
+    超频/未配置/返回不可信时静默按 ledger 兜底，记账链路行为不受影响。
+    """
+    rule = classify_intent(asr_text)
+    if rule is not None:
+        return rule
+    if llm_parser.llm_ready():
+        data = await llm_parser.chat_json(
+            _INTENT_SYSTEM_PROMPT,
+            f"摊主的话：{asr_text}",
+            merchant_id=merchant_id,
+        )
+        intent = (data or {}).get("intent")
+        if intent in ("ledger", "question"):
+            return intent
+    return "ledger"
+
+
+async def _handle_voice_question(
+    db: AsyncSession,
+    merchant: Merchant,
+    asr_text: str,
+    client_id: str | None,
+    audio_url: str | None = None,
+) -> dict:
+    """问数分支：转调军师问数，不落正式记账流，仅记问数统计与审计。
+
+    - voice_logs：一条 status='question' 行（intent_flag='question'），在
+      pending→parsed→confirmed 生命周期之外——confirm 因 parsed_event 为
+      空自然拒绝，today-count 只数 confirmed，/voice/logs 列表按新状态
+      过滤，均不受污染；
+    - ai_actions：advisor_ask 审计一条（问数频次/复盘可查）；
+    - 答案经 advisor_qa.answer_question：LLM 不可用时走其关键词降级话术，
+      问数不断服。
+    """
+    result = await answer_question(db, merchant.id, asr_text)
+    answer = result.get("answer") or {}
+    question = result.get("question") or asr_text
+    row = VoiceLog(
+        merchant_id=merchant.id,
+        audio_url=audio_url,
+        asr_text=asr_text,
+        parsed_event=None,
+        status="question",
+        client_id=client_id,
+        intent_flag="question",
+    )
+    audit = AIAction(
+        merchant_id=merchant.id,
+        action_type="advisor_ask",
+        status="executed",
+        title=f"语音问经营：{question[:40]}",
+        payload={"question": question, "source": "voice"},
+        result={"fallback": bool(answer.get("fallback"))},
+        executed_by="merchant",
+        executed_at=utc_now(),
+    )
+    db.add_all([row, audit])
+    await db.commit()
+
+    return {
+        "code": 0,
+        "message": "已识别为经营问题，军师来答",
+        "data": {
+            "voice_log_id": str(row.id),
+            "asr_text": asr_text,
+            "intent_hint": "question",
+            "parsed": None,
+            "event": None,
+            "events": [],
+            "warning": None,
+            "advisor": {"question": question, "answer": answer},
+        },
+    }
+
+
 async def _persist_voice_logs(
     db: AsyncSession,
     *,
@@ -481,6 +582,7 @@ async def _persist_voice_logs(
     events: list[dict],
     client_id: str | None,
     audio_url: str | None = None,
+    intent_flag: str = "ledger",
 ) -> list[VoiceLog]:
     """一次话语的事件各建一条独立 VoiceLog（多意图前后端契约修复）。
 
@@ -494,6 +596,9 @@ async def _persist_voice_logs(
     天然隔离；len(events)<=1 时恰好一条，行为与旧版逐字段一致（无事件
     时 parsed_event=None、status=pending）。提交后把各自 voice_log_id
     回填进 events[i]——仅响应携带，落库值与旧版一致不含该字段。
+
+    intent_flag 为语音问经营的意图冗余标记（ledger/question），记账链路
+    恒为 ledger，不影响任何确认/撤销行为。
     """
     logs = [
         VoiceLog(
@@ -503,6 +608,7 @@ async def _persist_voice_logs(
             parsed_event=events[i] if events else None,
             status="parsed" if events else "pending",
             client_id=client_id,
+            intent_flag=intent_flag,
         )
         for i in range(max(len(events), 1))
     ]
@@ -594,6 +700,13 @@ async def upload_voice(
         if len(asr_text) > 500:
             raise HTTPException(status_code=422, detail="语音内容不能超过500字，请精简后重试")
         if asr_text:
+            # 语音问经营：转写成功后先判意图，question 转调军师问数（不落
+            # 记账流）；ledger 走原解析链路，行为与旧版完全一致。
+            intent = await _resolve_voice_intent(asr_text, merchant.id)
+            if intent == "question":
+                return await _handle_voice_question(
+                    db, merchant, asr_text, client_id, audio_url=audio_url
+                )
             events = await _parse_events_with_context(db, merchant.id, asr_text)
     else:
         logger.warning("ASR credentials not configured; upload saved without transcription")
@@ -620,6 +733,7 @@ async def upload_voice(
         "data": {
             "voice_log_id": str(voice_log.id),
             "asr_text": asr_text,
+            "intent_hint": "ledger",
             "parsed": parsed,
             "event": parsed,
             "events": events,
@@ -656,6 +770,12 @@ async def parse_text(
     if len(asr_text) > 500:
         raise HTTPException(status_code=422, detail="语音内容不能超过500字，请精简后重试")
 
+    # 语音问经营：先判意图。question 转调军师问数（不落记账流）；ledger 走
+    # 原解析链路，行为与旧版完全一致。
+    intent = await _resolve_voice_intent(asr_text, merchant.id)
+    if intent == "question":
+        return await _handle_voice_question(db, merchant, asr_text, body.client_id)
+
     # SKU 优先：商户 SKU 名称/别名并入词表，命中带 sku_id 并以 SKU 名为 product。
     events = await _parse_events_with_context(db, merchant.id, asr_text)
 
@@ -675,6 +795,7 @@ async def parse_text(
         "data": {
             "voice_log_id": str(voice_log.id),
             "asr_text": asr_text,
+            "intent_hint": "ledger",
             "parsed": parsed,
             "event": parsed,
             "events": events,
@@ -721,9 +842,12 @@ async def get_voice_logs(
     if limit <= 0:
         return {"code": 0, "data": [], "meta": {"page": page, "limit": 0}}
     offset = (page - 1) * limit
+    # 语音问经营：status='question' 的问数统计行不进「最近说过」列表
+    # （该列表展示记账状态标签，question 行会误标「待确认」）；仅入库供
+    # intent_flag 问数频次统计。
     query = (
         select(VoiceLog)
-        .where(VoiceLog.merchant_id == merchant_id)
+        .where(VoiceLog.merchant_id == merchant_id, VoiceLog.status != "question")
         .order_by(VoiceLog.created_at.desc())
         .offset(offset)
         .limit(limit)
@@ -1082,6 +1206,29 @@ async def _confirm_credit_event(db: AsyncSession, log: VoiceLog, parsed: dict) -
     is_repay = bool(parsed.get("is_repay"))
     direction = "repay" if is_repay else "charge"
     label = "回款" if is_repay else "赊账"
+    if is_repay:
+        # BUG-02：回款不得写穿客户欠款本。与 /operations/customers/repay 同口径——
+        # 余额 <=0 或金额超过当前欠款时显式 400，防止余额被记成负数（资金口径失真）。
+        # PG 事务级 advisory lock 串行化同商户同客户并发回款（TOCTOU 防线）。
+        _dialect = getattr(db.bind.dialect, "name", "") if db.bind is not None else ""
+        if _dialect == "postgresql":
+            await db.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": f"customer-repay:{log.merchant_id}:{party_name}"},
+            )
+        current_balance = await get_customer_balance(db, log.merchant_id, party_name)
+        if current_balance <= 0:
+            raise BizHTTPException(
+                status_code=400,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail="该客户当前没有欠款",
+            )
+        if amount > current_balance:
+            raise BizHTTPException(
+                status_code=400,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail=f"回款金额不能超过当前欠款 ¥{float(current_balance):.2f}",
+            )
     await record_customer_receivable(
         db,
         merchant_id=log.merchant_id,

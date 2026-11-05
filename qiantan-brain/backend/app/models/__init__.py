@@ -16,6 +16,7 @@ from app.models.catalog import (
     Unit,
     UnitConversion,
 )
+from app.models.customer import CustomerStallCode
 from app.models.dead_letter import DeadLetterEvent
 from app.models.device import (
     Device,
@@ -32,6 +33,7 @@ from app.models.feedback import MerchantFeedback
 from app.models.helper_share import HelperShare
 from app.models.idempotency import IdempotencyRecord
 from app.models.inventory import CurrentInventory, InventoryRecord
+from app.models.loyalty import LoyaltyEvent, LoyaltyLedger
 from app.models.market import (
     Market,
     MarketComplaint,
@@ -98,9 +100,13 @@ __all__ = [
     "IdempotencyRecord",
     "SaleOrder",
     "SaleOrderItem",
+    "CustomerStallCode",
     "Payment",
     "DailySettlement",
     "Reconciliation",
+    # 熟客集点卡
+    "LoyaltyLedger",
+    "LoyaltyEvent",
     "AIAction",
     "DeadLetterEvent",
     "ProductSKU",

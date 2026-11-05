@@ -76,12 +76,16 @@ async def test_expense_zero_amount_gets_amount_invalid_422(client):
 
 
 async def test_invoice_zero_amount_gets_amount_invalid_400(client):
-    """发票金额为 0（400 路径）→ 40002，与 422 路径同语义同码。"""
+    """发票金额为 0（400 路径）→ 40002，与 422 路径同语义同码。
+
+    BUG-11 后发票金额与费用同口径补上限（0 < x ≤ 1000000），提示文案随之
+    更新为区间形式。
+    """
     res = await client.post(
         "/api/v1/expenses/invoices",
         json={"invoice_number": "T-EC-001", "amount": 0},
     )
-    _assert_envelope(res, 400, 40002, "发票金额必须大于0")
+    _assert_envelope(res, 400, 40002, "发票金额必须在 0（不含）到 1000000 之间")
 
 
 async def test_waste_zero_quantity_gets_quantity_invalid(client):
