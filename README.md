@@ -15,11 +15,11 @@
 
 ## 技术栈
 
-- **小程序**：微信小程序原生 · 24 个页面
+- **小程序**：微信小程序原生 · 32 个注册页面（含 styleguide 组件总览页）
 - **管理后台**：React 18 + Vite + Ant Design 5
-- **后端**：FastAPI + Python 3.13 + SQLAlchemy 2.0 · 250+ 端点
+- **后端**：FastAPI + Python 3.13 + SQLAlchemy 2.0 · 30 个路由模块 / 292 个 API 路由
 - **数据库**：PostgreSQL 16（生产）/ SQLite（本地开发）
-- **测试**：1198 个测试全部通过
+- **测试**：1628 个 pytest 测试全部通过
 
 ## 快速启动
 

@@ -81,3 +81,14 @@ htmlcov/
 # QA 端到端驱动工作区（2026-09-08，勿入库：state.json 含有效 JWT token
 # 等真实凭证，driver.py 硬编码本机绝对路径 E:/千摊/...）
 /qa/
+
+# Playwright MCP 会话缓存（2026-11-05：page-*.yml 快照含 Authorization/Bearer
+# token 等真实凭证，严禁入库；console-*.log 亦为本地调试输出）
+.playwright-mcp/
+
+# 本地打包 / 导出产物（可随时从源码重新生成）
+*.zip
+
+# 工作区根的一次性预览稿（非项目源码，2026-10-17 起的 UI 预览产物）
+/pelican-*.html
+/pelican-*-preview.png
