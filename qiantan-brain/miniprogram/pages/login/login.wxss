@@ -1,47 +1,48 @@
 /* 登录页 — 鲜·晨光菜市 设计语言（绿主色 / 纸面卡片） */
 page { background: var(--canvas); min-height: 100%; }
-.login-page { display: flex; flex-direction: column; align-items: center; padding: 100rpx 48rpx 0; min-height: 100%; background: var(--canvas); }
-.login-hero { display: flex; flex-direction: column; align-items: center; margin-bottom: 64rpx; }
-.login-eyebrow { color: var(--green-700); font-size: 30rpx; font-weight: 800; letter-spacing: 6rpx; }
-.login-title { margin-top: 18rpx; color: var(--ink); font-size: 52rpx; font-weight: 850; letter-spacing: 2rpx; }
-.login-desc { margin-top: 14rpx; color: var(--muted); font-size: 24rpx; }
+.login-page { display: flex; flex-direction: column; align-items: center; padding: var(--sp-96) var(--sp-48) 0; min-height: 100%; background: var(--canvas); }
+.login-hero { display: flex; flex-direction: column; align-items: center; margin-bottom: var(--sp-64); }
+.login-eyebrow { color: var(--brand-ink); font-size: var(--fs-lgp); font-weight: var(--fw-semibold); letter-spacing: 6rpx; }
+.login-title { margin-top: var(--sp-16); color: var(--ink); font-size: var(--fs-num-2); font-weight: var(--fw-semibold); letter-spacing: 2rpx; }
+.login-desc { margin-top: var(--sp-12); color: var(--muted); font-size: var(--fs-sm); }
 
 .login-card {
   width: 100%;
-  display: flex; flex-direction: column; gap: 26rpx;
-  padding: 44rpx 40rpx 40rpx;
+  display: flex; flex-direction: column; gap: var(--sp-24);
+  padding: var(--sp-40) var(--sp-40) var(--sp-40);
   background: var(--paper);
   border: 1rpx solid var(--ring);
   border-radius: var(--r-xl);
   box-shadow: var(--shadow);
 }
-.login-field { display: flex; flex-direction: column; gap: 10rpx; }
-.login-label { color: var(--ink-2); font-size: 24rpx; font-weight: 700; }
+.login-field { display: flex; flex-direction: column; gap: var(--sp-8); }
+.login-label { color: var(--ink-2); font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
 .login-input {
-  height: 88rpx; padding: 0 24rpx;
-  color: var(--ink); font-size: 28rpx;
+  height: 88rpx; padding: 0 var(--sp-24);
+  color: var(--ink); font-size: var(--fs-base);
   background: var(--paper-2);
   border: 1rpx solid var(--line); border-radius: var(--r-md);
 }
 .login-placeholder { color: var(--muted); }
 .login-error {
-  padding: 14rpx 20rpx;
-  color: var(--tomato-ink); font-size: 24rpx;
+  padding: var(--sp-12) var(--sp-20);
+  color: var(--tomato-ink); font-size: var(--fs-sm);
   background: var(--tomato-soft);
   border-radius: var(--r-sm);
 }
 .login-btn {
-  height: 92rpx; margin-top: 6rpx;
-  color: #fff; font-size: 30rpx; font-weight: 800; line-height: 92rpx;
+  height: 92rpx; margin-top: var(--sp-4);
+  color: var(--white); font-size: var(--fs-lgp); font-weight: var(--fw-semibold); line-height: 92rpx;
   background: var(--green-700); border-radius: var(--r-pill);
   box-shadow: var(--glow-primary);
 }
 .login-btn::after { border: 0; }
 .login-btn:active { transform: scale(0.98); opacity: 0.9; }
-.login-tip { display: flex; justify-content: center; padding: 4rpx 0 0; }
-.login-tip text { color: var(--green-800); font-size: 24rpx; font-weight: 700; }
-.login-trust { display: flex; justify-content: center; align-items: center; gap: 12rpx; margin-top: 18rpx; }
-.login-trust-item { color: var(--muted); font-size: 22rpx; }
-.login-trust-sep { color: var(--line); font-size: 22rpx; }
-.login-alt { display: flex; justify-content: center; padding: 8rpx 0 0; }
-.login-alt text { color: var(--muted); font-size: 24rpx; text-decoration: underline; }
+.login-tip { display: flex; justify-content: center; padding: var(--sp-4) 0 0; }
+.login-tip text { color: var(--brand-ink); font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
+.login-trust { display: flex; justify-content: center; align-items: center; gap: var(--sp-12); margin-top: var(--sp-16); }
+.login-trust-item { color: var(--muted); font-size: var(--fs-xs); }
+.login-trust-sep { color: var(--line); font-size: var(--fs-xs); }
+/* 热区：整行可点，纵向撑到 44pt（88rpx） */
+.login-alt { display: flex; justify-content: center; align-items: center; min-height: 88rpx; padding: var(--sp-8) 0 0; }
+.login-alt text { color: var(--muted); font-size: var(--fs-sm); text-decoration: underline; }

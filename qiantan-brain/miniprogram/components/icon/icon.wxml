@@ -2,5 +2,6 @@
   class="ui-icon ui-icon--{{size}} ui-icon--{{name}}"
   style="{{color ? 'background-color:' + color : ''}}"
   role="img"
-  aria-label="{{name}}"
+  aria-hidden="{{ariaHidden}}"
+  aria-label="{{iconLabel}}"
 ></view>

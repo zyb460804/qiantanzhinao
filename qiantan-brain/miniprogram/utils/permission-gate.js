@@ -13,15 +13,28 @@ function allowed(required, staffMode, hasPermission) {
 function guard(required, fallbackTab) {
   var app = getApp();
   if (allowed(required, app.isStaffMode(), app.hasPermission.bind(app))) return true;
-  wx.showToast({ title: '当前身份无此权限', icon: 'none' });
+  // 立即开启 mask 遮罩阻断所有用户交互触摸，消除窗口期内的误触与越权操作
+  wx.showToast({ title: '当前身份无此权限', icon: 'none', mask: true, duration: 1500 });
+  var pages = typeof getCurrentPages === 'function' ? getCurrentPages() : [];
+  var top = pages.length ? pages[pages.length - 1] : null;
+  var selfRoute = top ? top.route : '';
+  if (top && typeof top.setData === 'function') {
+    top.setData({ permissionDenied: true, loading: false });
+  }
+  var fired = false;
   setTimeout(function () {
+    if (fired) return;
+    fired = true;
+    var cur = typeof getCurrentPages === 'function' ? getCurrentPages() : [];
+    var curTop = cur.length ? cur[cur.length - 1] : null;
+    if (!curTop || curTop.route !== selfRoute) return; // 当前页已不是触发 guard 的页，放弃回退
     wx.navigateBack({
       delta: 1,
       fail: function () {
         wx.switchTab({ url: fallbackTab || '/pages/index/index' });
       },
     });
-  }, 700);
+  }, 400);
   return false;
 }
 

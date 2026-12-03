@@ -1,4 +1,4 @@
-<!-- 文档展示页 · v5.1 折叠面板版 -->
+<!-- 文档展示页 · TDesign 折叠面板版 -->
 <view class="page-shell doc-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <view class="page-hero doc-hero rise">
     <text class="eyebrow">文档手册</text>
@@ -6,17 +6,17 @@
     <text class="hero-desc" wx:if="{{docVersion}}">版本 {{docVersion}} · 生效 {{docEffectiveDate || '—'}}</text>
   </view>
 
-  <view class="ui-acc doc-acc">
-    <view wx:for="{{sections}}" wx:key="h" class="ui-acc-item {{docOpen === index ? 'is-open' : ''}}">
-      <view class="ui-acc-head" bindtap="toggleAcc" data-i="{{index}}">
-        <text>{{item.h}}</text>
-        <text class="ui-acc-arrow">›</text>
-      </view>
-      <view class="ui-acc-body"><view class="ui-acc-inner">{{item.body}}</view></view>
-    </view>
+  <view class="card doc-collapse-wrap">
+    <t-collapse value="{{collapseValue}}" bind:change="onCollapseChange">
+      <t-collapse-panel wx:for="{{sections}}" wx:key="h" value="{{index}}" header="{{item.h}}">
+        <view class="doc-panel-body">{{item.body}}</view>
+      </t-collapse-panel>
+    </t-collapse>
   </view>
 
   <view class="doc-footer">
     <text class="doc-meta">由千摊智脑提供 · 版本 {{docVersion || '1.0'}} · 生效 {{docEffectiveDate || '—'}}</text>
   </view>
 </view>
+
+<ui-host id="ui-host" />

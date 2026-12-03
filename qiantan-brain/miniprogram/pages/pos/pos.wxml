@@ -3,13 +3,14 @@
     <view class="row-between">
       <view class="hero-left-row">
         <text class="eyebrow">收银台 · 毫秒开单</text>
-        <view class="net-pulse-pill {{networkOnline ? 'online' : 'offline'}}">
+        <!-- P2-1 单屏：原「云端在线」与「应急收款码」两个功能重复的 pill 合并为一个，消除 375px 折行 -->
+        <view class="net-pulse-pill pos-status-pill hit-44 {{networkOnline ? 'online' : 'offline'}}" bindtap="openOfflineQrModal">
           <view class="npp-dot"></view>
-          <text class="npp-text">{{networkOnline ? '云端在线' : '离线缓冲'}}</text>
+          <text class="npp-text">{{networkOnline ? '在线 · 点单码' : '离线 · 点单码'}}</text>
         </view>
       </view>
-      <view class="elder-toggle-chip {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
-        <text>{{elderMode ? '✓ 大字关怀已开启' : 'Aa 大字关怀'}}</text>
+      <view class="elder-toggle-chip hit-44 {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
+        <text>{{elderMode ? '✓ 大字关怀' : 'Aa 大字'}}</text>
       </view>
     </view>
     <view class="pos-top"><view><text class="pos-label">本单应收</text><text class="pos-amount">¥{{payableText}}</text></view></view>
@@ -18,13 +19,13 @@
 
   <!-- 蓝牙电子计价秤状态条 -->
   <view class="ble-bar {{bleConnected ? 'online' : ''}}">
-    <view class="ble-info" bindtap="toggleBleScale">
+    <view class="ble-info hit-44" bindtap="toggleBleScale">
       <icon name="spark" size="sm" color="{{bleConnected ? 'var(--green-700)' : 'var(--muted)'}}" />
       <text class="ble-text">{{bleConnected ? '计价秤 · 实时上秤 ' + bleWeight + ' 斤' : '蓝牙电子计价秤（未连接）'}}</text>
     </view>
     <view class="ble-actions">
-      <text class="ble-sim-btn" catchtap="openScaleSimulator">大赛模拟秤</text>
-      <text class="ble-action" bindtap="toggleBleScale">{{bleConnected ? '断开' : '搜索 ›'}}</text>
+      <text class="ble-sim-btn hit-44" catchtap="openScaleSimulator" wx:if="{{demoBuild}}">模拟秤</text>
+      <text class="ble-action hit-44" bindtap="toggleBleScale">{{bleConnected ? '断开' : '搜索 ›'}}</text>
     </view>
   </view>
 
@@ -50,14 +51,14 @@
       <text class="section-caption">库存与售价来自真实账本</text>
     </view>
     <view class="view-mode-tabs">
-      <view class="vm-tab {{productViewMode==='grid'?'active':''}}" data-mode="grid" bindtap="switchProductView">⊞ 宫格</view>
-      <view class="vm-tab {{productViewMode==='scroll'?'active':''}}" data-mode="scroll" bindtap="switchProductView">↔ 横滑</view>
+      <view class="vm-tab hit-44 {{productViewMode==='grid'?'active':''}}" data-mode="grid" bindtap="switchProductView">⊞ 宫格</view>
+      <view class="vm-tab hit-44 {{productViewMode==='scroll'?'active':''}}" data-mode="scroll" bindtap="switchProductView">↔ 横滑</view>
     </view>
   </view>
 
   <!-- 升级小功能：高频常售商品“智能记忆置顶热词” -->
   <view class="frequent-pins-bar" wx:if="{{frequentProducts.length > 0}}">
-    <text class="fpb-label">🔥 常售速选:</text>
+    <text class="fpb-label">常售速选:</text>
     <scroll-view scroll-x class="fpb-scroll">
       <view class="fpb-row">
         <view wx:for="{{frequentProducts}}" wx:key="product_id" class="fpb-chip" data-id="{{item.product_id}}" bindtap="addFrequentProduct">
@@ -78,7 +79,7 @@
 
   <!-- 视图 1：大拇指触控高频宫格模式 (Steven Hoober Thumb Zone) -->
   <view class="product-grid" wx:if="{{products.length && productViewMode === 'grid'}}">
-    <view class="product-grid-card" wx:for="{{products}}" wx:key="product_id" data-index="{{index}}" bindtap="addProduct">
+    <view class="product-grid-card" wx:for="{{products}}" wx:key="product_id" data-index="{{index}}" bindtap="addProduct" bindlongpress="openSpecSheet">
       <view class="pg-card-top">
         <text class="pg-name">{{item.sku_name || item.product_name}}</text>
         <text class="pg-badge-est" wx:if="{{item.price_is_estimated}}">参考</text>
@@ -92,54 +93,154 @@
         <view class="pg-add-btn">＋</view>
       </view>
       <text wx:if="{{item.priceWarn}}" class="price-warn pg-warn">价格异常</text>
+      <!-- V6 规格收银：有分级价的商品出角标，点角标/长按卡选规格（直点仍按标准价加购） -->
+      <view class="pg-spec-badge" wx:if="{{item.specCount}}" catchtap="openSpecSheet" data-index="{{index}}">{{item.specCount}} 规格</view>
     </view>
   </view>
 
   <!-- 视图 2：横滑快捷栏模式 -->
   <scroll-view scroll-x class="product-scroll" wx:if="{{products.length && productViewMode === 'scroll'}}">
     <view class="product-row">
-      <view class="product-card" wx:for="{{products}}" wx:key="product_id" data-index="{{index}}" bindtap="addProduct">
+      <view class="product-card" wx:for="{{products}}" wx:key="product_id" data-index="{{index}}" bindtap="addProduct" bindlongpress="openSpecSheet">
         <text class="product-name">{{item.sku_name || item.product_name}}</text>
         <text class="product-stock">余 {{item.current_qty}}{{item.unit}}</text>
-        <text class="product-price">{{item.priceText}}/{{item.unit}}<text wx:if="{{item.priceWarn}}" class="price-warn">价格异常</text></text>
+        <text class="product-price">¥{{item.priceText}}/{{item.unit}}<text wx:if="{{item.priceWarn}}" class="price-warn">价格异常</text></text>
         <text class="estimate" wx:if="{{item.price_is_estimated}}">参考售价</text>
+        <view class="pg-spec-badge pg-spec-badge-card" wx:if="{{item.specCount}}" catchtap="openSpecSheet" data-index="{{index}}">{{item.specCount}} 规格</view>
       </view>
     </view>
   </scroll-view>
-  <view class="empty-state" wx:if="{{!products.length}}" bindtap="retryLoad"><text>{{loading ? '正在读取库存…' : (loadError ? (networkOnline ? '加载失败，点这里重试' : '网络异常，请检查网络') : (productQuery ? '未找到匹配的商品' : '暂无可售库存，请先采购入库'))}}</text></view>
+  <!-- 商品加载态：骨架屏 -->
+  <view wx:if="{{loading && !products.length}}" class="skeleton-wrap">
+    <view class="sk-grid"><view class="sk-card"></view><view class="sk-card"></view></view>
+    <view class="sk-grid"><view class="sk-card"></view><view class="sk-card"></view></view>
+  </view>
+  <!-- 商品加载失败 -->
+  <view class="state-error" wx:elif="{{loadError && !products.length}}">
+    <view class="state-error-icon"><icon name="alert" size="52" /></view>
+    <text class="state-error-title">商品加载失败</text>
+    <text class="state-error-desc">{{networkOnline ? '服务器开小差了，点击重试' : '网络已断开，请检查网络后重试'}}</text>
+    <view class="state-error-action"><button class="btn-primary btn-sm" bindtap="retryLoad">重新加载</button></view>
+  </view>
+  <!-- 搜索无结果 -->
+  <view class="empty-state" wx:elif="{{!loading && !loadError && productQuery && !products.length}}">
+    <icon name="search" size="72" color="var(--muted)" class="empty-icon" />
+    <text class="empty-title">没有找到"{{productQuery}}"</text>
+    <text class="empty-desc">换个关键词试试，或清空搜索查看全部</text>
+  </view>
+  <!-- 真空态：无可售库存 -->
+  <view class="empty-state" wx:elif="{{!loading && !loadError && !products.length}}">
+    <icon name="box" size="72" color="var(--muted)" class="empty-icon" />
+    <text class="empty-title">暂无可售库存</text>
+    <text class="empty-desc">请先在采购页完成入库，商品将自动出现在此</text>
+  </view>
 
   <!-- ====== 购物车 ====== -->
-  <view class="section-head"><text class="section-title">本单商品</text><text class="section-caption">点数量可输入精确称重结果</text></view>
-  <view class="cart" wx:if="{{cart.length}}">
-    <view class="cart-item" wx:for="{{cart}}" wx:key="product_id">
-      <view class="cart-main"><text class="cart-name">{{item.product_name}}</text><text class="cart-price">¥{{item.unitPriceText}}/{{item.unit}} · 小计 ¥{{item.lineTotalText}}<text wx:if="{{item.priceWarn}}" class="price-warn">价格异常</text></text></view>
-      <view class="qty">
-        <view class="qty-btn" data-index="{{index}}" data-delta="-1" bindtap="changeQty">−</view>
-        <text class="qty-text" data-index="{{index}}" bindtap="editQty">{{item.quantity}}{{item.unit}}</text>
-        <view class="qty-btn" data-index="{{index}}" data-delta="1" bindtap="changeQty">＋</view>
+  <view class="section-head row-between">
+    <view class="col">
+      <text class="section-title">本单商品</text>
+      <text class="section-caption">点数量可输入精确称重结果</text>
+    </view>
+    <!-- N9 G3：称重计价码扫码加购（.btn-sm 热区 ≥64rpx，金额位一律忽略） -->
+    <button class="btn-sm btn-secondary" bindtap="scanAddToCart" loading="{{scanning}}" disabled="{{scanning}}">扫码加购</button>
+  </view>
+
+  <!-- N9 G3：扫码解析 / 查 SKU 失败与结算对话框 接入 TDesign t-dialog -->
+  <t-dialog 
+    visible="{{!!scanNotice}}" 
+    title="{{scanNotice.title}}" 
+    content="{{scanNotice.desc}}" 
+    confirm-btn="{{scanNotice.retry ? '重新扫码' : '知道了'}}" 
+    cancel-btn="{{scanNotice.retry ? '去登记条码' : ''}}" 
+    bind:confirm="onScanDialogConfirm" 
+    bind:cancel="onScanDialogCancel" 
+  />
+  <!-- ====== 小票撕边流水单 ====== -->
+  <view class="ticket-slip" wx:if="{{cart.length}}">
+    <view class="ticket-tear-edge top"></view>
+    <view class="ticket-head">
+      <view class="ticket-stall-title">{{merchantName || '我的摊位'}}</view>
+      <view class="ticket-slip-sub">收银流水小票 · 点击条目可用下方大键盘调数量</view>
+      <view class="ticket-dash-line"></view>
+    </view>
+
+    <view class="cart-item {{selectedCartIndex === index ? 'selected-for-keypad' : ''}}" wx:for="{{cart}}" wx:key="_cart_key" data-index="{{index}}" bindtap="selectCartItem">
+      <view class="cart-main">
+        <view class="cart-name-row">
+          <text class="cart-name">{{item.product_name}}</text>
+          <text class="cart-spec" wx:if="{{item.spec_name}}">{{item.spec_name}}</text>
+          <text class="cart-focus-tag" wx:if="{{selectedCartIndex === index}}">当前大键盘聚焦</text>
+        </view>
+        <text class="cart-price">¥{{item.unitPriceText}}/{{item.unit}} · 小计 ¥{{item.lineTotalText}}<text wx:if="{{item.colloquialWeight}}">（{{item.colloquialWeight}}）</text><text wx:if="{{item.priceWarn}}" class="price-warn">价格异常</text></text>
+      </view>
+      <view class="qty" catchtap="stopMaskTap">
+        <view class="qty-btn" data-index="{{index}}" data-delta="-1" catchtap="changeQty">−</view>
+        <text class="qty-text" data-index="{{index}}" catchtap="editQty">{{item.quantity}}{{item.unit}}</text>
+        <view class="qty-btn" data-index="{{index}}" data-delta="1" catchtap="changeQty">＋</view>
       </view>
     </view>
+
+    <view class="ticket-dash-line"></view>
     <view class="summary-line"><text>商品金额</text><text>¥{{grossText}}</text></view>
     <view class="summary-line discount" bindtap="editDiscount"><text>整单优惠（点此修改）</text><text>-¥{{discountText}}</text></view>
 
-    <!-- 快捷抹零条 -->
+    <!-- 快捷抹零与定额反算条 -->
     <view class="maling-strip" wx:if="{{payableAmount > 0}}">
-      <text class="maling-label">快捷抹零:</text>
-      <view class="maling-btn" data-type="fen" bindtap="quickMaling">抹分</view>
-      <view class="maling-btn" data-type="jiao" bindtap="quickMaling">抹角到元</view>
-      <view class="maling-btn reset" wx:if="{{discountAmount > 0}}" bindtap="resetMaling">重置</view>
+      <text class="maling-label">快捷工具:</text>
+      <view class="maling-btn hit-44" data-type="fen" bindtap="quickMaling">抹分</view>
+      <view class="maling-btn hit-44" data-type="jiao" bindtap="quickMaling">抹角到元</view>
+      <view class="maling-btn hit-44" bindtap="reverseWeighCartItem">按元反算斤两</view>
+      <view class="maling-btn reset hit-44" wx:if="{{discountAmount > 0}}" bindtap="resetMaling">重置</view>
     </view>
 
     <view class="summary-line loyalty" wx:if="{{loyaltyDiscount > 0}}"><text>熟客集点抵扣</text><text>-¥{{loyaltyDiscountText}}</text></view>
-
-    <view class="summary-line total"><text>应收</text><text>¥{{payableText}}</text></view>
+    <view class="summary-line total"><text>应收金额</text><text class="total-payable-val">¥{{payableText}}</text></view>
+    <view class="ticket-tear-edge bottom"></view>
   </view>
   <view class="empty-state" wx:else><text>点击上方商品开始开单</text></view>
 
-  <!-- ====== 收款方式 ====== -->
-  <view class="section-head">
+  <!-- ====== 大触控防湿手收银数字键盘 ====== -->
+  <view class="pos-keyboard-section" wx:if="{{cart.length > 0}}">
+    <view class="pk-section-head">
+      <view class="pk-head-left">
+        <icon name="spark" size="sm" color="var(--green-700)" />
+        <text class="pk-head-title">防湿手大触控收银键盘</text>
+      </view>
+      <text class="pk-mode-tag">{{selectedCartIndex >= 0 ? '调选中项数量' : '按键改末项 / 立即结账'}}</text>
+    </view>
+    <pos-keyboard 
+      confirmText="{{paymentMethod === 'credit' && !multiPay ? '确认赊账' : '立即结账'}}"
+      confirmSubText="¥{{payableText}}"
+      confirmDisabled="{{!cart.length || submitting}}"
+      bind:input="onKeyboardInput"
+      bind:delete="onKeyboardDelete"
+      bind:clear="onKeyboardClear"
+      bind:confirm="checkout"
+    />
+  </view>
+
+  <view class="section-head row-between">
     <text class="section-title">收款方式</text>
-    <text class="link" bindtap="toggleMultiPay">{{multiPay ? '切换单一支付' : '切换组合支付'}}</text>
+    <view style="display:flex; align-items:center; gap:20rpx;">
+      <text class="link hit-44" bindtap="openPaymentPopup">弹窗选方式 ›</text>
+      <text class="link hit-44" bindtap="toggleMultiPay">{{multiPay ? '切换单一支付' : '切换组合支付'}}</text>
+    </view>
+  </view>
+
+  <!-- N9-F1 收款语音播报开关：插件未配置时自动降级为触觉 + 视觉反馈 -->
+  <view class="pay-voice-row">
+    <text class="pay-voice-label">收款反馈</text>
+    <view class="pay-voice-switch {{paymentVoiceOn ? 'on' : ''}}" bindtap="togglePaymentVoice">
+      <view class="pay-voice-dot"></view>
+      <text>{{paymentVoiceOn ? '语音播报开' : '语音播报关'}}</text>
+    </view>
+  </view>
+
+  <!-- N9-F1 到账卡：2.6s 自动收起，onUnload 清理计时器 -->
+  <view class="payment-banner" wx:if="{{paymentBanner}}">
+    <text class="payment-banner-text">已收 ¥</text>
+    <text class="payment-banner-amount">{{paymentBanner.amount}}</text>
+    <text class="payment-banner-text">元</text>
   </view>
 
   <!-- 单一支付 -->
@@ -148,7 +249,7 @@
   </view>
 
   <!-- ====== 熟客集点（轻营销闭环）：选熟客徽标 + 集满解锁用点抵扣 ====== -->
-  <view class="loyalty-bar" wx:if="{{cart.length > 0 && loyaltySettings && (multiPay ? paySplit.credit <= 0 : paymentMethod !== 'credit')}}">
+  <view class="loyalty-bar" wx:if="{{cart.length > 0 && loyaltySettings && (multiPay ? !(paySplit.credit > 0) : paymentMethod !== 'credit')}}">
     <view class="lb-left" bindtap="openLoyaltyCustomer">
       <text class="lb-title">熟客集点</text>
       <block wx:if="{{loyaltyCustomer}}">
@@ -169,7 +270,7 @@
   <view class="cash-calc" wx:if="{{paymentMethod === 'cash' && !multiPay && payableAmount > 0}}">
     <view class="cash-calc-head">
       <view class="cch-title-wrap">
-        <text class="cch-icon">💵</text>
+        <icon name="coin" size="40" color="var(--brand-ink)" class="cch-icon" />
         <text class="cash-calc-title">现金找零速算器</text>
       </view>
       <text class="cash-calc-clear" bindtap="clearCashReceived" wx:if="{{cashReceived > 0}}">清空重算</text>
@@ -182,7 +283,7 @@
     <view class="cash-change-box" wx:if="{{cashReceived > 0}}">
       <view class="ccb-main-row">
         <text class="cash-received-label">实收现金 ¥{{cashReceived}}</text>
-        <text class="cash-change-text {{cashChangeDue ? 'good' : 'warn'}}">{{cashChangeDue ? '👉 需找零 ¥' + cashChangeText : '⚠️ 还差 ¥' + cashChangeText}}</text>
+        <text class="cash-change-text {{cashChangeDue ? 'good' : 'warn'}}">{{cashChangeDue ? '需找零 ¥' + cashChangeText : '还差 ¥' + cashChangeText}}</text>
       </view>
       <text class="cash-breakdown-note" wx:if="{{cashChangeDue && cashBreakdownText}}">{{cashBreakdownText}}</text>
     </view>
@@ -207,7 +308,7 @@
   </view>
 
   <!-- ====== 挂单列表 ====== -->
-  <view class="section-head held-head" bindtap="toggleHeldOrders">
+  <view class="section-head held-head hit-44" bindtap="toggleHeldOrders">
     <text class="section-title">挂单列表 {{heldOrders.length ? '(' + heldOrders.length + ')' : ''}}</text>
     <text class="section-caption">{{showHeld ? '点击收起' : '点击展开'}}</text>
   </view>
@@ -223,7 +324,7 @@
   </view>
 
   <!-- ====== 顾客自助单（扫码点单，待确认）====== -->
-  <view class="section-head cust-order-head {{customerOrderCount ? 'has-badge' : ''}}" bindtap="toggleCustomerOrders">
+  <view class="section-head cust-order-head hit-44 {{customerOrderCount ? 'has-badge' : ''}}" bindtap="toggleCustomerOrders">
     <view class="coc-left">
       <text class="section-title">自助单 {{customerOrderCount ? '(' + customerOrderCount + ')' : ''}}</text>
       <view class="coc-badge" wx:if="{{customerOrderCount}}">{{customerOrderCount}}</view>
@@ -248,64 +349,112 @@
     </view>
   </view>
 
+  <!-- ====== N7 F-01：已接单·待收款自助单（补收款 / 作废引导）====== -->
+  <block wx:if="{{unpaidCustomerOrders.length}}">
+    <view class="section-head cust-order-head has-badge">
+      <view class="coc-left">
+        <text class="section-title">待收款自助单 ({{unpaidCustomerOrders.length}})</text>
+        <view class="coc-badge">{{unpaidCustomerOrders.length}}</view>
+      </view>
+      <text class="section-caption">已接单 · 收款未完成</text>
+    </view>
+    <view class="cust-order-list">
+      <view class="cust-order-item" wx:for="{{unpaidCustomerOrders}}" wx:key="order_id">
+        <view class="co-main">
+          <view class="co-row1">
+            <text class="co-no">{{item.order_no}}</text>
+            <text class="co-tag">已接单·待收款</text>
+          </view>
+          <text class="co-items">{{item.itemsText}}</text>
+          <text class="co-meta">{{item.created_at_display}}{{item.customer_note ? ' · 留言：' + item.customer_note : ''}}</text>
+          <text class="co-act" data-id="{{item.order_id}}" catchtap="resumeCustomerPay">继续收款 ›</text>
+          <text class="co-act" data-id="{{item.order_id}}" catchtap="voidConfirmedCustomer">作废 / 无法收款时点此 ›</text>
+        </view>
+        <view class="co-right">
+          <text class="co-amount">¥{{item.total_amount}}</text>
+        </view>
+      </view>
+    </view>
+  </block>
+
   <!-- ====== 日结 ====== -->
   <view class="settlement-card" wx:if="{{settlement}}">
     <text class="settlement-title">今日日结 · {{settlement.status}}</text>
     <view class="settlement-grid">
-      <text>销售 ¥{{settlement.total_sales}}</text><text>微信 ¥{{settlement.wechat_amount}}</text>
-      <text>现金 ¥{{settlement.cash_amount}}</text><text>赊账 ¥{{settlement.credit_amount}}</text>
-      <text wx:if="{{settlement.refund_amount}}">退款 ¥{{settlement.refund_amount}}</text>
-      <text wx:if="{{settlement.waste_cost}}">报损 ¥{{settlement.waste_cost}}</text>
-      <text wx:if="{{settlement.purchase_paid}}">采购付款 ¥{{settlement.purchase_paid}}</text>
-      <text wx:if="{{settlement.customer_repay}}">客户回款 ¥{{settlement.customer_repay}}</text>
+      <text>销售 ¥{{settlement.total_salesText}}</text><text>微信 ¥{{settlement.wechat_amountText}}</text>
+      <text>现金 ¥{{settlement.cash_amountText}}</text><text>赊账 ¥{{settlement.credit_amountText}}</text>
+      <text wx:if="{{settlement.refund_amount}}">退款 ¥{{settlement.refund_amountText}}</text>
+      <text wx:if="{{settlement.waste_cost}}">报损 ¥{{settlement.waste_costText}}</text>
+      <text wx:if="{{settlement.purchase_paid}}">采购付款 ¥{{settlement.purchase_paidText}}</text>
+      <text wx:if="{{settlement.customer_repay}}">客户回款 ¥{{settlement.customer_repayText}}</text>
     </view>
-    <text class="diff {{settlement.isBalanced ? 'ok' : 'warn'}}">差异 ¥{{settlement.diff_amount}}</text>
-    <text class="settlement-extra" wx:if="{{settlement.estimated_gross_profit}}">预计毛利 ¥{{settlement.estimated_gross_profit}} · 现金净流入 ¥{{settlement.net_cash_flow}}</text>
+    <text class="diff {{settlement.isBalanced ? 'ok' : 'warn'}}">差异 ¥{{settlement.diff_amountText}}</text>
+    <text class="settlement-extra" wx:if="{{settlement.estimated_gross_profit}}">预计毛利 ¥{{settlement.estimated_gross_profitText}} · 现金净流入 ¥{{settlement.net_cash_flowText}}</text>
   </view>
   <button wx:if="{{canSettle}}" class="close-day" bindtap="closeDay" loading="{{submitting}}">{{settlement && settlement.status === 'closed' ? '重开今日日结（补录用）' : '确认今日日结'}}</button>
 
-  <!-- ====== 订单查询（修复 MOD-29：pos.js 完整的日期区间/客户名筛选状态机此前
-       无任何 WXML 绑定，属死代码——「查一次 30 天前的赊账单」无入口） ====== -->
-  <view class="section-head"><text class="section-title">订单查询</text><text class="section-caption">点击订单可退款 · 赊账可复制对账单</text></view>
-  <view class="order-filter-bar">
-    <view class="of-chips">
-      <text class="chip {{orderPeriod==='all'?'active':''}}" data-period="all" bindtap="setOrderPeriod">全部</text>
-      <text class="chip {{orderPeriod==='today'?'active':''}}" data-period="today" bindtap="setOrderPeriod">今日</text>
-      <text class="chip {{orderPeriod==='7d'?'active':''}}" data-period="7d" bindtap="setOrderPeriod">近7天</text>
-      <text class="chip {{orderPeriod==='30d'?'active':''}}" data-period="30d" bindtap="setOrderPeriod">近30天</text>
-    </view>
-    <view class="of-row">
-      <picker mode="date" value="{{orderStart}}" bindchange="onOrderDateStart"><view class="of-date">{{orderStart || '开始日期'}}</view></picker>
-      <text class="of-sep">至</text>
-      <picker mode="date" value="{{orderEnd}}" bindchange="onOrderDateEnd"><view class="of-date">{{orderEnd || '结束日期'}}</view></picker>
-    </view>
-    <view class="of-search">
-      <input class="of-input" placeholder="按客户名查账（如：30 天前的赊账单）" value="{{orderCustomerKw}}" bindinput="onOrderKwInput" confirm-type="search" />
-      <text wx:if="{{orderFilterActive}}" class="of-clear" bindtap="clearOrderFilter">清除筛选</text>
-    </view>
-  </view>
-  <view class="record-list">
-    <view class="pos-record" wx:for="{{records}}" wx:key="order_id">
-      <view class="rec-body" data-id="{{item.order_id}}" bindtap="openRefund">
-        <text class="rec-title">{{item.order_no}}{{item.customer_name ? ' · ' + item.customer_name : ''}}<text wx:if="{{item.source === 'customer'}}" class="rec-src-tag">自助</text></text>
-        <text class="rec-time">{{item.created_at_display}}</text>
+  <!-- ====== 订单查询（P2-1 单屏：整块收进 t-drawer 默认收起，页面只留带 t-badge 角标的入口） ====== -->
+  <view class="pos-order-entry" bindtap="openOrderDrawer">
+    <t-badge count="{{records.length}}" max-count="99" color="#d93a2b">
+      <view class="pos-order-entry-inner">
+        <text class="pos-order-entry-title">订单查询</text>
+        <text class="pos-order-entry-sub">点击订单可退款 · 赊账可复制对账单</text>
       </view>
-      <view class="rec-side">
-        <text class="rec-amount">¥{{item.total_amount}}</text>
-        <text class="rec-status {{item.status === 'refunded' ? 'refunded' : ''}}">{{item.status === 'paid' ? '已付' : item.status === 'credit' ? '赊账' : item.status === 'partial' ? '部分' : item.status === 'refunded' ? '已退' : item.status === 'partial_refund' ? '部分退' : item.status === 'held' ? '挂单' : item.status === 'pending' ? '待传' : item.status === 'pending_confirm' ? '待确认' : item.status === 'failed' ? '同步失败' : item.status === 'cancelled' ? '已取消' : item.status}}</text>
-        <view class="rec-tags-row">
-          <view class="rec-remind-tag" wx:if="{{item.status === 'credit'}}" data-order="{{item}}" catchtap="copyCreditReminder">对账单 ›</view>
-          <view class="rec-ticket-tag" data-order="{{item}}" catchtap="viewOrderReceipt">小票 ›</view>
-        </view>
-      </view>
-    </view>
+    </t-badge>
+    <text class="pos-order-entry-arrow">查看 ›</text>
   </view>
-  <view wx:if="{{orderTotal != null}}" style="padding:20rpx 24rpx;color:#8a8a8a;font-size:24rpx;line-height:1.4;">共 {{orderTotal}} 笔订单<text wx:if="{{orderHasMore}}">，仅显示前 {{records.length}} 笔（可在上方按日期 / 客户名筛选缩小范围）</text></view>
 
-  <!-- ====== 退款弹窗 ====== -->
-  <view class="refund-mask" wx:if="{{showRefund}}" catchtap="closeRefund">
-    <view class="refund-modal" catchtap="stopMaskTap">
-      <text class="refund-title">退款 · {{refundOrder.order_no}}</text>
+  <view class="order-drawer-host">
+    <t-drawer visible="{{showOrderDrawer}}" placement="right" title="订单查询" bind:close="onOrderDrawerClose">
+      <scroll-view scroll-y class="order-drawer-scroll">
+        <view class="order-filter-bar">
+          <!-- P2-1：原 4 个横滑 chip 收敛为 2 个 pill + 1 个带订单计数的 t-dropdown-menu -->
+          <view class="of-chips">
+            <text class="chip {{orderPeriod==='all'?'active':''}}" data-period="all" bindtap="setOrderPeriod">全部</text>
+            <text class="chip {{orderPeriod==='today'?'active':''}}" data-period="today" bindtap="setOrderPeriod">今日</text>
+          </view>
+          <t-dropdown-menu class="order-period-menu">
+            <t-dropdown-item label="订单周期 · {{orderTotal != null ? orderTotal : records.length}}笔" value="{{orderPeriod}}" options="{{orderPeriodOptions}}" bind:change="onOrderPeriodDropdownChange" />
+          </t-dropdown-menu>
+          <view class="of-row">
+            <view class="of-date" bindtap="pickOrderDateStart">{{orderStart || '开始日期'}}</view>
+            <text class="of-sep">至</text>
+            <view class="of-date" bindtap="pickOrderDateEnd">{{orderEnd || '结束日期'}}</view>
+          </view>
+          <view class="of-search">
+            <input class="of-input" placeholder="按客户名查账（如：30 天前的赊账单）" value="{{orderCustomerKw}}" bindinput="onOrderKwInput" confirm-type="search" />
+            <text wx:if="{{orderFilterActive}}" class="of-clear" bindtap="clearOrderFilter">清除筛选</text>
+          </view>
+        </view>
+        <view class="record-list">
+          <view class="pos-record" wx:for="{{records}}" wx:key="order_id">
+            <view class="rec-body" data-id="{{item.order_id}}" bindtap="openRefund">
+              <text class="rec-title">{{item.order_no}}{{item.customer_name ? ' · ' + item.customer_name : ''}}<text wx:if="{{item.source === 'customer'}}" class="rec-src-tag">自助</text></text>
+              <text class="rec-time">{{item.created_at_display}}</text>
+            </view>
+            <view class="rec-side">
+              <text class="rec-amount">¥{{item.total_amount}}</text>
+              <text class="rec-status {{item.status === 'refunded' ? 'refunded' : ''}}">{{item.status === 'paid' ? '已付' : item.status === 'credit' ? '赊账' : item.status === 'partial' ? '部分' : item.status === 'refunded' ? '已退' : item.status === 'partial_refund' ? '部分退' : item.status === 'held' ? '挂单' : item.status === 'pending' ? '待传' : item.status === 'pending_confirm' ? '待确认' : item.status === 'failed' ? '同步失败' : item.status === 'cancelled' ? '已取消' : item.status}}</text>
+              <view class="rec-tags-row">
+                <view class="rec-remind-tag" wx:if="{{item.status === 'credit'}}" data-order="{{item}}" catchtap="copyCreditReminder">对账单 ›</view>
+                <view class="rec-ticket-tag" data-order="{{item}}" catchtap="viewOrderReceipt">小票 ›</view>
+              </view>
+            </view>
+          </view>
+        </view>
+        <view wx:if="{{orderTotal != null}}" style="padding:20rpx 24rpx;color:var(--muted);font-size:24rpx;line-height:1.4;">共 {{orderTotal}} 笔订单<text wx:if="{{orderHasMore}}">，仅显示前 {{records.length}} 笔（可在上方按日期 / 客户名筛选缩小范围）</text></view>
+        <text class="order-drawer-close" bindtap="onOrderDrawerClose">收起订单</text>
+      </scroll-view>
+    </t-drawer>
+  </view>
+
+  <!-- ====== 退款弹窗 接入 TDesign t-popup ====== -->
+  <t-popup visible="{{showRefund}}" placement="bottom" bind:visible-change="onRefundVisibleChange">
+    <view class="refund-modal">
+      <view class="sheet-head">
+        <text class="refund-title">退款 · {{refundOrder.order_no}}</text>
+        <text class="sheet-close" bindtap="closeRefund">✕</text>
+      </view>
       <text class="refund-amount">金额 ¥{{refundOrder.total_amount}}</text>
       <view class="refund-field">
         <text class="refund-label">退款原因</text>
@@ -333,12 +482,15 @@
         <button class="refund-confirm" disabled="{{!refundReason || refundSubmitting || (refundPartial && refundItemsLoading)}}" loading="{{refundSubmitting}}" bindtap="confirmRefund">{{refundSubmitting ? '退款中…' : (refundPartial ? '确认部分退款' : '确认退款')}}</button>
       </view>
     </view>
-  </view>
+  </t-popup>
 
-  <!-- ====== 同步失败离线单：查看原因 / 单笔重试 / 删除 ====== -->
-  <view class="refund-mask" wx:if="{{showFailedOrders}}" catchtap="closeFailedOrders">
-    <view class="refund-modal" catchtap="stopMaskTap">
-      <text class="refund-title">同步失败的离线单</text>
+  <!-- ====== 同步失败离线单：接入 TDesign t-popup ====== -->
+  <t-popup visible="{{showFailedOrders}}" placement="bottom" bind:visible-change="onFailedOrdersVisibleChange">
+    <view class="refund-modal">
+      <view class="sheet-head">
+        <text class="refund-title">同步失败的离线单</text>
+        <text class="sheet-close" bindtap="closeFailedOrders">✕</text>
+      </view>
       <text class="failed-tip">这些单没能入账。可逐笔重试；确认不要了再删除，删除后不会入账。</text>
       <scroll-view scroll-y class="failed-list">
         <view class="failed-item" wx:for="{{failedOrders}}" wx:key="client_id">
@@ -355,19 +507,19 @@
         <button class="refund-confirm" bindtap="deleteAllFailed">全部删除</button>
       </view>
     </view>
-  </view>
+  </t-popup>
 
-  <!-- ====== 竞赛级虚拟蓝牙电子秤模拟器 ====== -->
-  <view class="scale-sim-mask" wx:if="{{showScaleSimulator}}" catchtap="closeScaleSimulator">
-    <view class="scale-sim-sheet" catchtap="stopMaskTap">
+  <!-- ====== 演示用虚拟计价秤（仅开发版可见）====== -->
+  <t-popup visible="{{showScaleSimulator}}" placement="bottom" bind:visible-change="onScaleSimulatorVisibleChange">
+    <view class="scale-sim-sheet">
       <view class="scale-sim-head">
         <view class="scale-sim-title-wrap">
           <icon name="spark" size="md" color="var(--green-700)" />
-          <text class="scale-sim-title">大赛演示 · 虚拟蓝牙计价秤</text>
+          <text class="scale-sim-title">虚拟计价秤（演示）</text>
         </view>
         <text class="scale-sim-close" bindtap="closeScaleSimulator">✕</text>
       </view>
-      <text class="scale-sim-desc">路演答辩无实物秤时，点选快捷重量模拟传感器称重流实时灌入购物车：</text>
+      <text class="scale-sim-desc">没有实物秤时，点选快捷重量模拟称重读数，灌入购物车：</text>
       <view class="scale-display">
         <text class="scale-lcd-unit">秤盘净重</text>
         <text class="scale-lcd-val">{{bleWeight || '0.00'}} <text class="scale-lcd-jin">斤</text></text>
@@ -382,11 +534,11 @@
         <button class="scale-zero-btn" data-weight="0.00" bindtap="simulateScaleWeight">秤盘清零 / 去皮</button>
       </view>
     </view>
-  </view>
+  </t-popup>
 
-  <!-- ====== 电子收银小票与溯源凭据卡 ====== -->
-  <view class="receipt-mask" wx:if="{{showReceiptModal}}" catchtap="closeReceiptModal">
-    <view class="receipt-sheet" catchtap="stopMaskTap">
+  <!-- ====== 电子收银小票与溯源凭据卡 接入 TDesign t-popup ====== -->
+  <t-popup visible="{{showReceiptModal}}" placement="bottom" bind:visible-change="onReceiptVisibleChange">
+    <view class="receipt-sheet">
       <view class="receipt-paper">
         <view class="receipt-stall">{{receiptData.stall}}</view>
         <view class="receipt-sub">智慧生鲜收银凭证 · 阳光溯源电子联</view>
@@ -408,9 +560,9 @@
         </view>
 
         <view class="receipt-totals">
-          <view class="receipt-tot-line" wx:if="{{receiptData.discount > 0}}"><text>原价合计</text><text>¥{{receiptData.gross}}</text></view>
-          <view class="receipt-tot-line discount" wx:if="{{receiptData.discount > 0}}"><text>优惠/抹零</text><text>-¥{{receiptData.discount}}</text></view>
-          <view class="receipt-tot-line payable"><text>实收金额</text><text class="receipt-tot-val">¥{{receiptData.payable}}</text></view>
+          <view class="receipt-tot-line" wx:if="{{receiptData.discount > 0}}"><text>原价合计</text><text>¥{{receiptData.grossText || receiptData.gross}}</text></view>
+          <view class="receipt-tot-line discount" wx:if="{{receiptData.discount > 0}}"><text>优惠/抹零</text><text>-¥{{receiptData.discountText || receiptData.discount}}</text></view>
+          <view class="receipt-tot-line payable"><text>实收金额</text><text class="receipt-tot-val">¥{{receiptData.payableText || receiptData.payable}}</text></view>
         </view>
         <view class="receipt-loyalty" wx:if="{{receiptData.loyaltyText}}"><text>{{receiptData.loyaltyText}}</text></view>
 
@@ -423,16 +575,17 @@
       </view>
       <view class="receipt-actions">
         <button class="receipt-btn-copy" bindtap="copyReceiptText">复制小票发顾客</button>
+        <button class="receipt-btn-print" bindtap="printThermalReceipt">蓝牙打印</button>
         <button class="receipt-btn-close" bindtap="closeReceiptModal">关闭</button>
       </view>
     </view>
-  </view>
+  </t-popup>
 
   <!-- ====== 黄金拇指吸底结算操作栏 (Steven Hoober Thumb Zone) ====== -->
   <view class="pos-sticky-bar" wx:if="{{cart.length > 0}}">
     <view class="psb-left" bindtap="scrollToCart">
       <view class="psb-cart-pill">
-        <text class="psb-cart-icon">🛒</text>
+        <icon name="cart" size="34" color="var(--on-dark-86)" class="psb-cart-icon" />
         <text class="psb-badge-num">{{cart.length}}</text>
       </view>
       <view class="psb-amt-col">
@@ -466,4 +619,101 @@
     <text class="fbt-icon">↑</text>
     <text class="fbt-text">回顶</text>
   </view>
+
+  <!-- 点单码立牌（顾客扫码自助下单，不含支付能力） -->
+  <t-popup visible="{{offlineQrVisible}}" placement="bottom" bind:visible-change="onOfflineQrVisibleChange">
+    <view class="sheet offline-qr-sheet" catchtap="noop">
+      <view class="sheet-head">
+        <text class="sheet-title">点单码 · 顾客扫码自助下单</text>
+        <text class="sheet-close" bindtap="closeOfflineQrModal">✕</text>
+      </view>
+      <view class="offline-qr-body">
+        <view class="qr-stall-info">
+          <text class="qr-stall-name">{{merchantName || '我的摊位'}}</text>
+          <text class="qr-status-pill">{{networkOnline ? '云端在线' : '离线记账模式'}}</text>
+        </view>
+        <view class="qr-code-box">
+          <view class="qr-poster-preview-wrap" wx:if="{{stallPosterPath}}">
+            <image class="qr-poster-img" src="{{stallPosterPath}}" mode="aspectFit" bindtap="previewFullPoster" />
+          </view>
+          <view class="qr-visual-card" wx:else>
+            <view class="qr-badge"><text>微信扫码点单</text></view>
+            <view class="qr-placeholder-box">
+              <text class="qr-center-mark">摊</text>
+              <!-- 错误态与加载态分离：fail-closed 拒绝生成假码海报时如实给原因 -->
+              <text class="qr-placeholder-text">{{stallPosterError || '正在生成点单立牌…'}}</text>
+            </view>
+            <text class="qr-amount-hint" wx:if="{{cart.length > 0}}">应收金额：<text class="qr-amount-num">¥{{payableText}}</text></text>
+            <text class="qr-amount-hint" wx:else>顾客扫码即可看到今日菜单</text>
+          </view>
+        </view>
+        <view class="qr-notice-box">
+          <text class="qr-notice-title">断网时怎么记账</text>
+          <text class="qr-notice-desc">这个二维码是点单码，不含支付功能。顾客当面付完款（现金，或扫你自己的收款码）后，点下方按钮先记一笔离线账，联网后自动入账。</text>
+        </view>
+        <view class="qr-actions">
+          <button class="btn-primary qr-save-btn" bindtap="saveStallPosterToAlbum" wx:if="{{stallPosterPath}}">
+            保存点单立牌到相册 (可打印)
+          </button>
+          <button class="btn-primary qr-confirm-btn" bindtap="confirmOfflinePaid" wx:if="{{cart.length > 0}}"
+                  disabled="{{multiPay || paymentMethod === 'credit'}}">
+            顾客已付款 ¥{{payableText}} · 记离线账
+          </button>
+          <text class="qr-amount-hint" wx:if="{{cart.length > 0 && (multiPay || paymentMethod === 'credit')}}">组合支付 / 赊账不适用离线记账，请先在下方选择现金、微信或支付宝。</text>
+          <button class="btn-secondary qr-close-btn" bindtap="closeOfflineQrModal">
+            关闭窗口
+          </button>
+        </view>
+      </view>
+    </view>
+  </t-popup>
+
+  <!-- 隐藏式 Canvas 2D 离线海报绘制节点 -->
+  <canvas type="2d" id="stallQrCanvas" class="offscreen-poster-canvas"></canvas>
+
+  <!-- ====== V6 规格收银：规格选择浮层（长按商品卡/点角标唤起）接入 TDesign t-popup ====== -->
+  <t-popup visible="{{showSpecSheet}}" placement="bottom" bind:visible-change="onSpecSheetVisibleChange">
+    <view class="spec-sheet" catchtap="stopMaskTap">
+      <view class="spec-sheet-head">
+        <text class="spec-sheet-title">{{specSheet.productName}} · 选规格</text>
+        <text class="spec-sheet-close" bindtap="closeSpecSheet">✕</text>
+      </view>
+      <text class="spec-sheet-sub">点标准价直接加购；同品分级卖（大果/精品）在此选规格价</text>
+      <view class="spec-option" bindtap="selectStandardSpec">
+        <text class="spec-opt-name">标准价</text>
+        <view class="spec-opt-right">
+          <text class="spec-opt-price">¥{{specSheet.standardPriceText}}/{{specSheet.unit}}</text>
+        </view>
+      </view>
+      <view class="spec-option" wx:for="{{specSheet.options}}" wx:key="spec_id" data-index="{{index}}" bindtap="selectSpec">
+        <text class="spec-opt-name">{{item.name}}</text>
+        <view class="spec-opt-right">
+          <text class="spec-opt-delta" wx:if="{{item.deltaText}}">{{item.deltaText}}</text>
+          <text class="spec-opt-price">¥{{item.priceText}}/{{specSheet.unit}}</text>
+        </view>
+      </view>
+    </view>
+  </t-popup>
+
+  <!-- ====== 支付方式选择抽屉 接入 TDesign t-popup ====== -->
+  <t-popup visible="{{showPaymentPopup}}" placement="bottom" bind:visible-change="onPaymentPopupVisibleChange">
+    <view class="pay-popup-sheet">
+      <view class="sheet-head">
+        <text class="sheet-title">选择收款方式</text>
+        <text class="sheet-close" bindtap="closePaymentPopup">✕</text>
+      </view>
+      <view class="pay-popup-grid">
+        <view wx:for="{{paymentMethods}}" wx:key="key" class="pay-popup-card {{paymentMethod === item.key && !multiPay ? 'active' : ''}}" data-method="{{item.key}}" bindtap="selectPopupPayment">
+          <text class="pay-popup-label">{{item.label}}</text>
+          <text class="pay-popup-desc">{{item.key === 'wechat' ? '微信扫码/收款' : item.key === 'alipay' ? '支付宝收款' : item.key === 'cash' ? '现金收银找零' : '赊账挂账记录'}}</text>
+        </view>
+      </view>
+      <view class="pay-popup-actions">
+        <button class="btn-secondary hit-44" bindtap="toggleMultiPayAndClose">{{multiPay ? '当前为组合支付（点击切单一）' : '切换为多渠道组合支付'}}</button>
+      </view>
+    </view>
+  </t-popup>
 </view>
+
+<!-- 全站统一交互层宿主：ui.* 弹层的渲染容器，必须挂在使用 ui.* 的页面末尾 -->
+<ui-host id="ui-host" />

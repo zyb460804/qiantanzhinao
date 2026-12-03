@@ -6,11 +6,13 @@
  * 本模块收敛两套规则的并集，文案取 advisor 版（重叠规则以 advisor 文案为准）。
  *
  * 规则并集（按优先级排序，最多返回 3 条）：
- *   1. expiry    临期批次 > 0            → 库存        （danger）
- *   2. low       余量较少品类 > 0         → 参谋建议     （warn，仅 index 原有）
- *   3. risk      风险分 ≥ 60             → 经营镜像     （warn）
- *   4. no_record 今日无经营流水           → 语音记账     （warn）
- *   5. weather   降雨概率 > 60%           → 决策沙盘     （info，仅 advisor 原有）
+ *   1. expiry          临期批次 > 0            → 库存        （danger）
+ *   2. customer_order  顾客自助单待确认 > 0    → 收银台      （danger，仅 index 原有）
+ *   3. preorder_overdue 预订逾期未取 > 0       → 预订留货    （warn，仅 index 原有）
+ *   4. low       余量较少品类 > 0         → 参谋建议     （warn，仅 index 原有）
+ *   5. risk      风险分 ≥ 60             → 经营镜像     （warn）
+ *   6. no_record 今日无经营流水           → 语音记账     （warn）
+ *   7. weather   降雨概率 > 60%           → 决策沙盘     （info，仅 advisor 原有）
  *
  * 卡片字段：
  *   - severity: 'danger' | 'warn' | 'info' 语义级别，由消费方映射到各自的样式 tone
@@ -43,6 +45,8 @@ function countLowStock(items) {
  * @param {object|null} [data.weather]     /env/today 结果（rainfall_prob）
  * @param {number|null} [data.voiceCount]  今日语音流水笔数（/voice/today-count）
  * @param {number|null} [data.recentCount] 最近流水条数（无 voiceCount 时的兜底信号）
+ * @param {number|null} [data.pendingCustomerOrders] 待确认顾客自助单笔数（null=未拉到，不判定）
+ * @param {number|null} [data.overduePreorders]      逾期未取预订笔数（null=未拉到，不判定）
  * @returns {Array<object>} 卡片数组，最多 3 条；无 dashboard 时返回 []
  */
 function buildPushCards(data) {
@@ -68,7 +72,40 @@ function buildPushCards(data) {
     });
   }
 
-  // 规则2：余量较少（index 文案）
+  // 规则2：顾客自助单待确认（index 待办与后端 customer_order 订阅消息同源）。
+  // 顾客在摊前等接单，属时效最高的 danger 项；入参为 null（未拉到）时不判定。
+  var pendingOrders = input.pendingCustomerOrders;
+  if (pendingOrders != null && Number(pendingOrders) > 0) {
+    cards.push({
+      id: 'customer_order',
+      severity: 'danger',
+      glyph: '单',
+      icon: 'box',
+      title: '有顾客扫码下单待确认',
+      desc: '顾客在摊前等待接单，去收银台确认并收款',
+      action: '去接单',
+      cta: '去接单',
+      route: 'pos',
+    });
+  }
+
+  // 规则3：预订逾期未取（preorders 页早已置顶展示，此处接入首页待办闭环）
+  var overduePreorders = input.overduePreorders;
+  if (overduePreorders != null && Number(overduePreorders) > 0) {
+    cards.push({
+      id: 'preorder_overdue',
+      severity: 'warn',
+      glyph: '订',
+      icon: 'calendar',
+      title: '有 ' + overduePreorders + ' 笔预订已过取货日',
+      desc: '联系熟客确认改期，或核销 / 取消该单',
+      action: '查看预订',
+      cta: '查看预订',
+      route: 'preorders',
+    });
+  }
+
+  // 规则4：余量较少（index 文案）
   var lowCount = countLowStock(input.inventory);
   if (lowCount > 0) {
     cards.push({
@@ -84,7 +121,7 @@ function buildPushCards(data) {
     });
   }
 
-  // 规则3：经营风险分偏高（advisor 文案）
+  // 规则5：经营风险分偏高（advisor 文案）
   var riskScore = Number(dashboard.risk_score) || 0;
   if (riskScore >= 60) {
     cards.push({
@@ -100,7 +137,7 @@ function buildPushCards(data) {
     });
   }
 
-  // 规则4：今日未记账（advisor 文案）。优先 voiceCount，缺省时用 recentCount 兜底。
+  // 规则6：今日未记账（advisor 文案）。优先 voiceCount，缺省时用 recentCount 兜底。
   var noRecord = false;
   if (input.voiceCount != null) {
     noRecord = Number(input.voiceCount) === 0;
@@ -121,7 +158,7 @@ function buildPushCards(data) {
     });
   }
 
-  // 规则5：降雨预警（advisor 文案）
+  // 规则7：降雨预警（advisor 文案）
   var rain = input.weather ? Number(input.weather.rainfall_prob) || 0 : 0;
   if (rain > 60) {
     cards.push({

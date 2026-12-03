@@ -3,8 +3,10 @@
  * 对接 /env/solar-term 节气接口 + /env/forecast 天气预报，融合农时饮食与社群营销。
  */
 var app = getApp();
+var ui = require('../../utils/ui');
 var skinBehavior = require('../../utils/skin-behavior');
 var haptic = require('../../utils/haptic');
+var storage = require('../../utils/storage');
 
 var WEEK_LABELS = ['一', '二', '三', '四', '五', '六', '日'];
 var WEEK_NAMES = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -102,18 +104,25 @@ Page({
         var sTerm = term.solar_term || '霜降';
         var pInfo = PENTADS[sTerm] || PENTADS['霜降'];
 
-        // 构造三层当令矩阵
-        var hotList = [
-          { name: sTerm === '霜降' ? '沙窝白萝卜' : '当令嫩蚕豆', tag: '爆款主打', score: '98分', advice: '备货系数 1.35x', priceTrend: '稳定略降', trendDir: 'down', desc: '当令盛产直采，市民抢购率极高' },
-          { name: sTerm === '霜降' ? '新鲜羊前腿肉' : '本地红番茄', tag: '高频刚需', score: '95分', advice: '早市备齐', priceTrend: '平稳走俏', trendDir: 'flat', desc: '节令应季进补，搭蔬菜组合客单高' }
-        ];
-        var freshList = [
-          { name: sTerm === '霜降' ? '临潼火晶蜜柿' : '早春鲜香椿', tag: '尝鲜尝新', score: '92分', advice: '毛利 42%', priceTrend: '新品高毛利', trendDir: 'up', desc: '时令头茬尝鲜，陈列在显眼货架' },
-          { name: sTerm === '霜降' ? '荔浦香糯芋艿' : '大棚小青瓜', tag: '特色尝鲜', score: '88分', advice: '毛利 36%', priceTrend: '小幅微涨', trendDir: 'up', desc: '品质出众，适合熟客社群推介' }
-        ];
-        var clearanceList = [
-          { name: sTerm === '霜降' ? '早秋露地空心菜' : '露天大白菜', tag: '过季易老', score: '68分', advice: '减量 25%', priceTrend: '供应收尾', trendDir: 'down', desc: '纤维渐粗不易保鲜，午后加速出清' }
-        ];
+        // N7 F-06：当令矩阵取后端 /env/solar-term 真实下发的 in_season_product_list
+        // （字符串数组），不再写死「98 分 / 备货系数 1.35x / 毛利 42%」等虚构指标；
+        // 后端未下发过季/清仓清单，换季出清梯队如实留空。
+        var realProducts = (Array.isArray(term.in_season_product_list) && term.in_season_product_list.length)
+          ? term.in_season_product_list.map(function (n) {
+              return typeof n === 'string' ? n : ((n && n.name) || String(n));
+            })
+          : String(pInfo.heroDiet || '').split('·').filter(function (x) { return !!x; });
+        var mkSeasonItem = function (name, tag, advice, trend) {
+          return { name: name, tag: tag, score: '—', advice: advice, priceTrend: trend,
+            trendDir: 'flat', desc: '节令当令商品（来自节气接口真实列表），指标以实际经营记录为准' };
+        };
+        var hotList = realProducts.slice(0, 2).map(function (n) {
+          return mkSeasonItem(n, '当令在售', '以实际库存为准', '以当日批发价为准');
+        });
+        var freshList = realProducts.slice(2, 4).map(function (n) {
+          return mkSeasonItem(n, '当令在售', '暂无数据', '以当日批发价为准');
+        });
+        var clearanceList = [];
 
         self.setData({
           solarTerm: sTerm,
@@ -144,33 +153,42 @@ Page({
       var plans = [];
       if (forecast && Array.isArray(forecast) && forecast.length > 0) {
         plans = forecast.slice(0, 4).map(function (fc) {
-          var d = new Date(fc.date);
-          var weekLabel = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()];
+          var dateRaw = String(fc.date || '').trim();
+          var d = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? new Date(dateRaw.replace(/-/g, '/')) : new Date(dateRaw);
+          var validDate = !isNaN(d.getTime());
+          var dow = validDate ? d.getDay() : -1;
+          var weekLabel = validDate ? ['日', '一', '二', '三', '四', '五', '六'][dow] : '—';
           var tempHigh = fc.temp_high;
-          var temp = Math.round(tempHigh !== undefined && tempHigh !== null && tempHigh !== '' ? Number(tempHigh) : 25);
-          if (!isFinite(temp)) temp = 25;
-          var isHot = temp >= 32;
+          // 温度缺失/非数值时如实显示 '--'，不再按假 25° 生成「高温天」提示
+          //（与 MOD-21 晨报 / MOD-08 盘点损益的去虚构口径一致）；提示只依赖
+          // 降雨/周末等仍可靠的信号
+          var hasTemp = tempHigh !== undefined && tempHigh !== null && tempHigh !== ''
+            && isFinite(Number(tempHigh));
+          var temp = hasTemp ? Math.round(Number(tempHigh)) : null;
+          var isHot = hasTemp && temp >= 32;
           var weatherType = fc.weather_type || '晴';
           var rain = fc.rainfall_prob || 0;
 
           var tip = '';
           if (rain > 50) {
             tip = '降雨概率高，客流减少，叶菜减量 15%，多备耐储品。';
-          } else if (isHot && (d.getDay() === 0 || d.getDay() === 6)) {
+          } else if (isHot && (dow === 0 || dow === 6)) {
             tip = '周末高温，家庭采购旺，备足水果和叶菜，早市加人。';
           } else if (isHot) {
             tip = '高温天，午后叶菜易损，早市多摆、晚市清货。';
-          } else if (d.getDay() === 0 || d.getDay() === 6) {
+          } else if (dow === 0 || dow === 6) {
             tip = '周末家庭采购，按常规量上浮 20%，主推套餐组合。';
+          } else if (!hasTemp) {
+            tip = '当日温度数据缺失，按常规补货，主推根茎耐储类。';
           } else {
             tip = '平稳日，按常规补货，主推根茎耐储类。';
           }
 
           return {
-            day: d.getDate(),
-            week: '周' + weekLabel,
+            day: validDate ? d.getDate() : '--',
+            week: validDate ? ('周' + weekLabel) : '—',
             weather: weatherType,
-            temp: temp + '°',
+            temp: hasTemp ? (temp + '°') : '--',
             hot: isHot,
             tip: tip,
             rain: rain > 50,
@@ -235,11 +253,12 @@ Page({
     var diet = this.data.heroDiet;
     var merchant = (app.globalData && app.globalData.merchantName) || '千摊智脑示范生鲜摊';
 
+    // N7 F-06：去掉「批批快检、农残阴性」等无真实快检汇总支撑的合规承诺，
+    // 保留节气 / 当令等真实信息，改为中性、可核验的表述。
     var copyText = '🌾【' + merchant + ' · 顺时而食今日菜市微刊】\n' +
       '今日【' + term + '】节气，俗话说：“' + proverb + '”。\n' +
       '🌱 当令精选直采：' + diet + ' 已新鲜到摊！\n' +
-      '⚡ 示范菜市品质承诺：批批快检、农残阴性、保质保量。\n' +
-      '🛒 欢迎街坊邻居微信订菜或到摊位选购，今日进店更有时令满减惊喜！';
+      '🛒 欢迎街坊邻居微信订菜或到摊位选购，菜品以当日实际到摊为准，明码标价、缺斤短两即时赔。';
 
     this.setData({
       showMarketingModal: true,
@@ -271,7 +290,8 @@ Page({
       : (this.data.inSeason || '').split('·').filter(Boolean);
     if (!products.length) { wx.showToast({ title: '暂无当令商品', icon: 'none' }); return; }
 
-    var draft = wx.getStorageSync('purchaseDraft') || [];
+    var draftKey = storage.purchaseDraftKey(app.getMerchantId());
+    var draft = wx.getStorageSync(draftKey) || [];
     var added = 0;
     products.forEach(function (product) {
       var productId = product && typeof product === 'object' ? (product.product_id || product.sku_id || '') : '';
@@ -288,12 +308,25 @@ Page({
       }
     });
 
-    wx.setStorageSync('purchaseDraft', draft);
+    wx.setStorageSync(draftKey, draft);
     haptic.success();
-    wx.showModal({
-      title: '时令备货建议', content: '已将 ' + added + ' 个【' + this.data.solarTerm + '】当令爆款加入采购清单（默认推荐基准量 15斤）。',
-      confirmText: '去查看', cancelText: '稍后',
-      success: function (r) { if (r.confirm) wx.navigateTo({ url: '/pages/purchase/purchase' }); },
+    ui.confirm({
+      title: '时令备货建议',
+      content: added > 0
+        ? '已将 ' + added + ' 个【' + this.data.solarTerm + '】当令爆款加入采购清单（默认推荐基准量 15斤）。'
+        : '该节气【' + this.data.solarTerm + '】当令商品已在采购清单中，是否前往查看？',
+      confirmText: '去查看', cancelText: '稍后'
+    }).then(function (ok) {
+      if (!ok) return;
+      wx.navigateTo({ url: '/pages/purchase/purchase' });
     });
+  },
+
+  addSeasonalToPurchase: function (e) {
+    return this.addToPurchase(e);
+  },
+
+  onUnload: function () {
+    require('../../utils/page-cleanup').cleanup(this);
   },
 });

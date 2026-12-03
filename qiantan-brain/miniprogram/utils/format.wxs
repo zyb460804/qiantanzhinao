@@ -34,8 +34,16 @@ var fixed = function (val, digits) {
   return parts[0] + '.' + decimals;
 };
 
+/** 取名称首字（供应商等首字圆徽标）：WXML 绑定不支持方法调用，
+ *  {{item.name.slice(0,1)}} 在真实运行时渲染为空串，统一走本函数 */
+var initial = function (s) {
+  if (s == undefined || s == null || s === '') return '';
+  return ('' + s).slice(0, 1);
+};
+
 module.exports = {
   percent: percent,
   join: join,
   fixed: fixed,
+  initial: initial,
 };

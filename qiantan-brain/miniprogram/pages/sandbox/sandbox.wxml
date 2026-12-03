@@ -7,14 +7,22 @@
     <text class="hero-desc">调整进货量、成本与售价，对比销量、净利润和损耗。</text>
     <view class="lab-steps"><text class="active">1 设置参数</text><text>2 运行模拟</text><text>3 对比方案</text></view>
   </view>
+  <!-- 顶部分段切换：经营推演 vs 损耗定价测算 (标杆对标美团开店宝/微信商业版) -->
+  <view class="seg-tabs sandbox-tabs">
+    <view class="seg-tab {{activeTab === 'simulate' ? 'active' : ''}}" data-tab="simulate" bindtap="switchTab">经营方案推演</view>
+    <view class="seg-tab {{activeTab === 'margin' ? 'active' : ''}}" data-tab="margin" bindtap="switchTab">生鲜损耗定价测算</view>
+  </view>
 
-  <view class="section-head"><text class="section-title">设置这次试算</text><text class="tag tag-green">约10秒</text></view>
+  <block wx:if="{{activeTab === 'simulate'}}">
 
-  <!-- 大赛路演：突发外部情景冲击预设 -->
+
+  <view class="section-head"><text class="section-title">设置这次试算</text><t-tag theme="primary" variant="light">约10秒</t-tag></view>
+
+  <!-- 常用情景预设（雨天/降温/竞品降价等外部冲击） -->
   <view class="scenario-strip">
     <view class="scenario-title-bar">
       <icon name="spark" size="sm" color="var(--corn)" />
-      <text class="scenario-bar-title">大赛路演 · 外部冲击情景预设</text>
+      <text class="scenario-bar-title">常用情景预设</text>
     </view>
     <scroll-view scroll-x class="scenario-scroll">
       <view class="scenario-row">
@@ -29,7 +37,7 @@
   <view class="config-panel">
     <view class="field-row">
       <view class="field-copy"><text class="field-label">选择商品</text><text class="field-help">使用当前库存商品</text></view>
-      <picker mode="selector" range="{{products}}" value="{{productIndex}}" bindchange="onProductChange"><view class="picker-value">{{products[productIndex] || '请选择'}}<text>⌄</text></view></picker>
+      <view class="picker-value" bindtap="onProductChange">{{products[productIndex] || '请选择'}}<text>⌄</text></view>
     </view>
     <view wx:if="{{productsEmpty}}" class="empty-state mini">
       <text class="empty-title">商品目录为空</text>
@@ -44,19 +52,21 @@
       <view class="price-field"><text class="field-label">进货单价</text><view class="money-input"><text>¥</text><input type="digit" value="{{unitCost}}" data-field="unitCost" bindinput="onFieldInput" placeholder="0.5"/><text class="unit">/斤</text></view></view>
       <view class="price-field"><text class="field-label">计划售价</text><view class="money-input"><text>¥</text><input type="digit" value="{{unitPrice}}" data-field="unitPrice" bindinput="onFieldInput" placeholder="2.0"/><text class="unit">/斤</text></view></view>
     </view>
-    <button class="run-button" bindtap="runSimulation" loading="{{loading}}" disabled="{{loading || productsEmpty}}"><text class="run-mark">算</text>{{loading ? '正在推演...' : '开始经营试算'}}</button>
+    <view style="margin-top: 16rpx;">
+      <t-button theme="primary" size="large" block="{{true}}" bindtap="runSimulation" loading="{{loading}}" disabled="{{loading || productsEmpty}}"><text class="run-mark">算</text>{{loading ? '正在推演...' : '开始经营试算'}}</t-button>
+    </view>
   </view>
 
   <!-- P0-2 UI 面：试算失败持久错误态（toast 3 秒即逝，老年用户常错过） -->
   <view class="sim-error" wx:if="{{simError && !loading}}">
     <text class="sim-error-title">这次试算没有成功</text>
     <text class="sim-error-desc">网络或服务暂时不可用，参数未丢失，点下方按钮再试一次。</text>
-    <button class="btn-sm btn-secondary" bindtap="runSimulation">再试一次</button>
+    <t-button theme="light" size="small" bindtap="runSimulation">再试一次</t-button>
   </view>
 
   <view wx:if="{{result && result.single}}">
-    <view class="section-head"><text class="section-title">本次结果</text><text class="tag {{result.single.comparison.improvement >= 0 ? 'tag-green' : 'tag-red'}}">{{result.single.comparison.verdict}}</text></view>
-    <view class="profit-card">
+    <view class="section-head"><text class="section-title">本次结果</text><t-tag theme="{{result.single.comparison.improvement >= 0 ? 'primary' : 'danger'}}" variant="light">{{result.single.comparison.verdict}}</t-tag></view>
+    <view class="profit-card card card--ticket">
       <text class="profit-label">预计净利润</text>
       <text class="profit-number {{result.single.output.net_profit >= 0 ? 'green' : 'red'}}">{{result.single.output.net_profit_text}}</text>
       <view class="profit-grid">
@@ -66,7 +76,7 @@
       </view>
       <view class="cost-lines"><view><text>进货成本</text><text>-¥{{result.single.output.total_cost}}</text></view><view><text>损耗损失</text><text>-¥{{result.single.output.waste_loss}}</text></view></view>
       <view class="recommendation"><text class="rec-mark">策</text><text>{{result.single.comparison.recommendation}}</text></view>
-      <button class="btn-sm btn-secondary result-action" bindtap="goPurchase">去采购</button>
+      <t-button theme="light" size="small" bindtap="goPurchase">去采购</t-button>
     </view>
   </view>
 
@@ -83,8 +93,115 @@
       </view>
       <view class="compare-table">
         <view class="table-row table-head"><text>方案</text><text>进货量</text><text>净收益</text><text>损耗率</text></view>
-        <view wx:for="{{result.multi}}" wx:key="name" class="table-row"><text class="scheme-name">{{item.name}}</text><text>{{item.purchase_qty}}斤</text><text class="{{item.net_profit >= 0 ? 'green' : 'red'}}">¥{{item.net_profit}}</text><text>{{fmt.percent(item.waste_rate)}}%</text></view>
+        <view wx:for="{{result.multi}}" wx:key="name" class="table-row"><text class="scheme-name">{{item.name}}</text><text>{{item.purchase_qty}}斤</text><text class="{{item.net_profit >= 0 ? 'green' : 'red'}}">{{item.net_profit < 0 ? '-¥' + fmt.fixed(-item.net_profit, 2) : '¥' + fmt.fixed(item.net_profit, 2)}}</text><text>{{fmt.percent(item.waste_rate)}}%</text></view>
+      </view>
+    </view>
+  </view>
+  </block>
+
+  <!-- 生鲜损耗与保鲜毛利测算器 (标杆对标美团开店宝/微信收款商业版) -->
+  <view class="margin-calc-panel" wx:if="{{activeTab === 'margin'}}">
+    <view class="section-head">
+      <text class="section-title">选择品类预设损耗</text>
+      <text class="section-caption">经验损耗率可微调</text>
+    </view>
+    <scroll-view scroll-x class="cat-scroll">
+      <view class="cat-chip-row">
+        <view wx:for="{{marginCategories}}" wx:key="id" class="cat-chip {{selectedCategoryIndex === index ? 'active' : ''}}" data-index="{{index}}" bindtap="onCategorySelect">
+          <text class="cat-name">{{item.name}}</text>
+          <text class="cat-loss">{{item.defaultLossRate * 100}}%损耗</text>
+        </view>
+      </view>
+    </scroll-view>
+    <view class="cat-hint-box" wx:if="{{marginCategories[selectedCategoryIndex]}}">
+      <icon name="info" size="xs" color="var(--green-800)" />
+      <text class="cat-hint-text">{{marginCategories[selectedCategoryIndex].hint}}</text>
+    </view>
+
+    <view class="config-panel margin-inputs">
+      <view class="price-field">
+        <text class="field-label">进货单价成本</text>
+        <view class="money-input">
+          <text>¥</text>
+          <input type="digit" value="{{marginCostPrice}}" bindinput="onMarginCostInput" bindblur="onMarginCostBlur" placeholder="2.0"/>
+          <text class="unit">/斤</text>
+        </view>
+      </view>
+
+      <view class="field-block">
+        <view class="slider-head">
+          <view>
+            <text class="field-label">预估自然损耗率</text>
+            <text class="field-help">含脱水、摘黄叶、切根压损</text>
+          </view>
+          <text class="quantity-value">{{marginMetrics.lossPercentText}}</text>
+        </view>
+        <slider min="0" max="40" value="{{marginLossRate * 100}}" bindchange="onMarginLossSlider" block-size="22" block-color="#1b7a44" activeColor="#1b7a44" backgroundColor="#e2e6df"/>
+        <view class="range-label"><text>0%(无损耗)</text><text>40%(重度损耗)</text></view>
+      </view>
+
+      <view class="field-block">
+        <view class="slider-head">
+          <view>
+            <text class="field-label">目标毛利率</text>
+            <text class="field-help">扣除损耗后的真实期望毛利</text>
+          </view>
+          <text class="quantity-value">{{marginMetrics.targetMarginPercentText}}</text>
+        </view>
+        <slider min="10" max="60" value="{{marginTargetRate * 100}}" bindchange="onMarginTargetSlider" block-size="22" block-color="#1b7a44" activeColor="#1b7a44" backgroundColor="#e2e6df"/>
+        <view class="range-label"><text>10%(薄利跑量)</text><text>60%(精品高毛利)</text></view>
+      </view>
+    </view>
+
+    <!-- 测算核心指标看板 -->
+    <view class="section-head">
+      <text class="section-title">测算结果看板</text>
+      <t-tag theme="primary" variant="light">保本实时推导</t-tag>
+    </view>
+
+    <view class="margin-result-card card card--ticket">
+      <view class="m-metric-hero">
+        <view class="m-hero-item">
+          <text class="m-hero-label">真实有效保本底价</text>
+          <text class="m-hero-val green">¥{{marginMetrics.breakevenText}}<text class="m-unit">/斤</text></text>
+          <text class="m-hero-sub">低于此价亏损进货本金</text>
+        </view>
+        <view class="m-hero-divider"></view>
+        <view class="m-hero-item">
+          <text class="m-hero-label">建议零售售价</text>
+          <text class="m-hero-val warn">¥{{marginMetrics.suggestedText}}<text class="m-unit">/斤</text></text>
+          <text class="m-hero-sub">保障 {{marginMetrics.actualMarginText}} 真实毛利</text>
+        </view>
+      </view>
+
+      <view class="m-detail-rows">
+        <view class="m-row">
+          <text class="m-label">预计单斤纯利</text>
+          <text class="m-val">+¥{{marginMetrics.profitPerUnitText}}/斤</text>
+        </view>
+        <view class="m-row">
+          <text class="m-label">晚市清仓保本底线</text>
+          <text class="m-val">{{marginMetrics.clearanceBreakeven > 0 ? ('¥' + marginMetrics.clearanceText + '/斤') : marginMetrics.clearanceText}}</text>
+        </view>
+      </view>
+
+      <view class="m-advice-box">
+        <text class="m-advice-title">💡 摊主保鲜与损耗建议</text>
+        <text class="m-advice-content" wx:if="{{marginLossRate >= 0.15}}">当前品类损耗较高（{{marginMetrics.lossPercentText}}），建议早市按建议售价 ¥{{marginMetrics.suggestedText}} 走量；下午喷淋保鲜；晚市 18:00 后可降至 ¥{{marginMetrics.breakevenText}} 快速清盘，避免隔夜全损。</text>
+        <text class="m-advice-content" wx:else>当前品类损耗相对可控（{{marginMetrics.lossPercentText}}），可主推按份/按斤组合促销，单斤保底利润可达 ¥{{marginMetrics.profitPerUnitText}}。</text>
+      </view>
+
+      <view style="display: flex; flex-direction: column; gap: 16rpx; margin-top: 24rpx;">
+        <t-button theme="primary" size="large" block="{{true}}" bindtap="applyToSimulation">
+          带入经营推演验证 ›
+        </t-button>
+
+        <t-button theme="light" size="large" block="{{true}}" bindtap="syncToPromoBoard">
+          📢 将当前测算推送到今日特价牌
+        </t-button>
       </view>
     </view>
   </view>
 </view>
+
+<ui-host id="ui-host" />

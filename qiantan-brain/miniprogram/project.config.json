@@ -43,8 +43,18 @@
   "simulatorPluginLibVersion": {},
   "packOptions": {
     "ignore": [
-      { "type": "folder", "value": ".mimosa" },
-      { "type": "folder", "value": "pages/.mimosa" }
+      {
+        "type": "folder",
+        "value": ".mimosa"
+      },
+      {
+        "type": "folder",
+        "value": "pages/.mimosa"
+      },
+      {
+        "type": "suffix",
+        "value": ".test.js"
+      }
     ],
     "include": []
   },

@@ -2,21 +2,34 @@
 <view class="page-shell stall-settings-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <!-- ① 基础信息 -->
   <view class="section-head"><text class="section-title">基础信息</text></view>
-  <view class="setting-group">
-    <view class="setting-row"><text class="setting-label">摊位名称</text><input class="setting-input" value="{{merchantName}}" bindinput="onNameChange" placeholder="输入摊位名称" /></view>
-    <view class="setting-row"><text class="setting-label">所在城市</text><picker range="{{cityOptions}}" value="{{cityIndex}}" bindchange="onCityChange"><text class="setting-val">{{cityOptions[cityIndex]}} ›</text></picker></view>
-    <view class="setting-row"><text class="setting-label">常用方言</text><picker range="{{dialects}}" value="{{dialectIndex}}" bindchange="onDialectChange"><text class="setting-val">{{dialects[dialectIndex]}} ›</text></picker></view>
-    <view class="setting-row"><text class="setting-label">营业时段</text><picker range="{{hoursOptions}}" value="{{hoursIndex}}" bindchange="onBusinessHoursChange"><text class="setting-val">{{hoursOptions[hoursIndex]}} ›</text></picker></view>
-    <view class="setting-row"><text class="setting-label">经营提醒</text><switch checked="{{notificationEnabled}}" bindchange="onNotificationToggle" color="#1b7a44" /></view>
+  <view class="setting-group card">
+    <t-cell-group>
+      <t-cell title="摊位名称">
+        <input slot="note" class="setting-input-cell" value="{{merchantName}}" bindinput="onNameChange" placeholder="输入摊位名称" />
+      </t-cell>
+      <t-cell title="所在城市" note="{{merchantCity || cityOptions[cityIndex]}}" arrow hover bindtap="onCityChange" />
+      <t-cell title="常用方言" note="{{dialects[dialectIndex]}}" arrow hover bindtap="onDialectChange" />
+      <t-cell title="营业时段" note="{{hoursOptions[hoursIndex]}}" arrow hover bindtap="onBusinessHoursChange" />
+      <t-cell title="经营提醒">
+        <t-switch slot="note" value="{{notificationEnabled}}" bind:change="onNotificationToggle" />
+      </t-cell>
+    </t-cell-group>
+  </view>
+
+  <!-- N7 F-04：摊位名称云同步失败持久提示位（不删提示，改为可重试常驻位）-->
+  <view class="setting-group" wx:if="{{nameSyncError}}">
+    <view class="setting-row"><text class="form-error">{{nameSyncError}}</text></view>
+    <view class="setting-row"><view class="btn-secondary" bindtap="retryNameSync">重试名称同步</view></view>
   </view>
 
   <!-- ①½ 经营目标 -->
   <view class="section-head"><text class="section-title">经营目标</text><text class="section-caption">首页展示今日营收进度</text></view>
-  <view class="setting-group">
-    <view class="setting-row">
-      <text class="setting-label">每日营收目标</text>
-      <input class="setting-input" type="digit" value="{{dailyTarget}}" bindinput="onDailyTargetInput" placeholder="0 或留空 = 不设目标" placeholder-class="setting-placeholder" />
-    </view>
+  <view class="setting-group card">
+    <t-cell-group>
+      <t-cell title="每日营收目标">
+        <input slot="note" class="setting-input-cell" type="digit" value="{{dailyTarget}}" bindinput="onDailyTargetInput" placeholder="0 或留空 = 不设目标" />
+      </t-cell>
+    </t-cell-group>
   </view>
 
   <!-- ①¾ 顾客扫码点单码 -->
@@ -35,28 +48,189 @@
     </view>
   </view>
 
+  <!-- ①⅞ N9 G1：证照台账（供应商选择 + 增删改 + 30/7/0 天分档） -->
+  <view class="section-head">
+    <text class="section-title">证照台账</text>
+    <text class="section-caption">供应商资质 · 到期分档提醒</text>
+  </view>
+  <view class="setting-group">
+    <view wx:if="{{certExpiringTotal > 0}}" class="banner {{certExpiringExpired > 0 ? 'banner-danger' : 'banner-warn'}} cert-top-banner">
+      <view class="badge badge--dot"></view>
+      <text>{{certExpiringTotal}} 张证照 30 天内到期{{certExpiringExpired > 0 ? '，其中 ' + certExpiringExpired + ' 张已过期' : ''}}，请及时更新</text>
+    </view>
+    <view wx:if="{{certError}}" class="banner banner-danger cert-top-banner"><text>{{certError}}</text></view>
+
+    <view class="setting-row">
+      <view class="setting-label">选择供应商</view>
+      <view class="setting-val grow pick-line" bindtap="onCertSupplierChange"><text>{{certSupplierNames[certSupplierIndex] || '暂无供应商'}} ›</text></view>
+    </view>
+
+    <view wx:if="{{certLoading}}" class="empty-inline"><text>正在读取证照…</text></view>
+    <block wx:else>
+      <t-empty wx:if="{{!certList.length}}" class="empty-mini">
+        <view slot="description">
+          <text class="empty-title">{{certSupplierId ? '该供应商暂无证照' : '请先选择供应商'}}</text>
+          <text class="empty-desc">登记营业执照、农残报告等到期日，按 30/7/0 天分档提醒</text>
+        </view>
+      </t-empty>
+      <view wx:for="{{certList}}" wx:key="_key" class="cert-item">
+        <view class="row-between">
+          <text class="t-card-title">{{item._typeLabel}}</text>
+          <view wx:if="{{item._level === 'expired'}}" class="stamp">已过期</view>
+        </view>
+        <view class="ui-kv"><text class="ui-kv-key">证照号</text><text class="ui-kv-val">{{item.no || '—'}}</text></view>
+        <view class="ui-kv"><text class="ui-kv-key">签发日</text><text class="ui-kv-val">{{item.issued_at || '—'}}</text></view>
+        <view class="ui-kv"><text class="ui-kv-key">到期日</text><text class="ui-kv-val">{{item.expires_at || '—'}}</text></view>
+        <view class="ui-kv" wx:if="{{item.note}}"><text class="ui-kv-key">备注</text><text class="ui-kv-val">{{item.note}}</text></view>
+        <view wx:if="{{item._banner}}" class="banner {{item._banner}} cert-item-banner"><text>{{item._levelText}}</text></view>
+        <view class="btn-row">
+          <button class="btn-sm btn-secondary" data-index="{{index}}" bindtap="openEditCert">编辑</button>
+          <button class="btn-sm btn-secondary" data-index="{{index}}" bindtap="removeCert">删除</button>
+        </view>
+      </view>
+      <view wx:if="{{certDirty}}" class="banner banner-warn cert-top-banner"><text>有未保存的修改，请点下方「保存证照台账」</text></view>
+      <view class="cert-actions">
+        <view class="btn-sm btn-secondary" bindtap="openAddCert">+ 新增证照</view>
+        <view class="btn-sm btn-primary" bindtap="saveCertificates">保存证照台账</view>
+      </view>
+      <view class="setting-row">
+        <text class="form-hint grow">证照属供应商主数据，也可到「供应商管理」逐家维护</text>
+        <view class="btn-sm btn-link" bindtap="goSupplierCerts">去管理 ›</view>
+      </view>
+      <view class="setting-row" wx:if="{{certError && certList.length}}">
+        <view class="btn-sm btn-secondary" bindtap="retryCertificates">重试证照</view>
+      </view>
+    </block>
+  </view>
+
+  <!-- 证照新增 / 编辑表单 -->
+  <view wx:if="{{showCertForm}}" class="qr-mask" bindtap="closeCertForm">
+    <view class="qr-sheet" catchtap="stopMaskTap">
+      <text class="qr-title">{{certEditIndex >= 0 ? '编辑证照' : '新增证照'}}</text>
+      <view class="cert-form-wrap">
+        <view class="form-field">
+          <text class="form-label">证照类型</text>
+          <view class="form-picker" bindtap="onCertTypeChange">{{certTypeLabels[certTypeIndex]}}</view>
+        </view>
+        <view class="form-field">
+          <text class="form-label">证照号 <text class="required">*</text></text>
+          <input class="form-input" value="{{certForm.no}}" data-field="no" bindinput="onCertFormField" placeholder="证照编号" placeholder-class="form-placeholder" />
+        </view>
+        <view class="form-field">
+          <text class="form-label">签发日</text>
+          <view class="form-picker" bindtap="onCertIssuedChange">{{certForm.issued_at || '选择签发日（可留空）'}}</view>
+        </view>
+        <view class="form-field">
+          <text class="form-label">到期日</text>
+          <view class="form-picker" bindtap="onCertExpiresChange">{{certForm.expires_at || '选择到期日（用于 30/7/0 天提醒）'}}</view>
+        </view>
+        <view class="form-field">
+          <text class="form-label">备注</text>
+          <input class="form-input" value="{{certForm.note}}" data-field="note" bindinput="onCertFormField" placeholder="选填" placeholder-class="form-placeholder" />
+        </view>
+        <text wx:if="{{certFormError}}" class="form-error">{{certFormError}}</text>
+      </view>
+      <view class="qr-actions">
+        <button class="qr-btn ghost" bindtap="closeCertForm">取消</button>
+        <button class="qr-btn primary" bindtap="saveCertForm">确定</button>
+      </view>
+    </view>
+  </view>
+
+  <!-- ② R2 G4：摊位分区（分区增删改 + SKU 指派） -->
+  <view class="section-head">
+    <text class="section-title">摊位分区</text>
+    <text class="section-caption">货位管理 · 按区盘点</text>
+  </view>
+  <view class="setting-group">
+    <view wx:if="{{zoneError}}" class="banner banner-danger cert-top-banner"><text>{{zoneError}}</text></view>
+    <view wx:if="{{zoneDirty}}" class="banner banner-warn cert-top-banner"><text>有未保存的修改，请点下方「保存分区设置」</text></view>
+
+    <view wx:if="{{zoneLoading}}" class="empty-inline"><text>正在读取分区设置…</text></view>
+    <block wx:else>
+      <t-empty wx:if="{{!zoneList.length}}" class="empty-mini">
+        <view slot="description">
+          <text class="empty-title">还没有分区</text>
+          <text class="empty-desc">点「新增分区」建立货架 / 摊位分区，再把商品指派进去</text>
+        </view>
+      </t-empty>
+      <view wx:for="{{zoneList}}" wx:key="id" class="zone-item">
+        <view class="row-between">
+          <text class="t-card-title">{{item.name}}</text>
+          <view class="btn-row">
+            <button class="btn-sm btn-secondary" data-index="{{index}}" bindtap="openEditZone">改名</button>
+            <button class="btn-sm btn-secondary" data-index="{{index}}" bindtap="removeZone">删除</button>
+          </view>
+        </view>
+      </view>
+      <view class="zone-actions">
+        <view class="btn-sm btn-secondary" bindtap="openAddZone">+ 新增分区</view>
+      </view>
+
+      <view class="section-head zone-sub-head">
+        <text class="section-title">商品指派</text>
+        <text class="section-caption">逐个商品选所属分区</text>
+      </view>
+      <view wx:if="{{!zoneSkuList.length}}" class="empty-inline">
+        <text>{{zoneError ? '商品列表不可用，可先管理分区' : '暂无可指派商品（先进货后才会出现）'}}</text>
+      </view>
+      <view wx:for="{{zoneSkuList}}" wx:key="product_id" class="zone-sku-row">
+        <text class="zone-sku-name">{{item.product_name}}</text>
+        <view class="setting-val grow pick-line" data-index="{{index}}" bindtap="onZoneAssignChange"><text>{{item.zone_name}} ›</text></view>
+      </view>
+
+      <view class="zone-actions">
+        <view class="btn-sm btn-primary" bindtap="saveZones">保存分区设置</view>
+        <view wx:if="{{zoneError}}" class="btn-sm btn-link" bindtap="retryZones">重试分区</view>
+      </view>
+      <view class="setting-row">
+        <text class="form-hint grow">分区配置保存在经营偏好中；库存 / 盘点页会自动按分区筛选，无需重复设置</text>
+      </view>
+    </block>
+  </view>
+
+  <!-- 分区新增 / 改名表单 -->
+  <view wx:if="{{zoneFormShow}}" class="qr-mask" bindtap="closeZoneForm">
+    <view class="qr-sheet" catchtap="stopMaskTap">
+      <text class="qr-title">{{zoneEditIndex >= 0 ? '分区改名' : '新增分区'}}</text>
+      <view class="cert-form-wrap">
+        <view class="form-field">
+          <text class="form-label">分区名称 <text class="required">*</text></text>
+          <input class="form-input" value="{{zoneFormName}}" bindinput="onZoneNameInput" placeholder="如：蔬菜区 / 冷柜 / 前摊" placeholder-class="form-placeholder" maxlength="20" />
+        </view>
+        <text wx:if="{{zoneFormError}}" class="form-error">{{zoneFormError}}</text>
+      </view>
+      <view class="qr-actions">
+        <button class="qr-btn ghost" bindtap="closeZoneForm">取消</button>
+        <button class="qr-btn primary" bindtap="saveZoneForm">确定</button>
+      </view>
+    </view>
+  </view>
+
   <!-- ② 建议偏好 -->
   <view class="section-head"><text class="section-title">建议偏好</text><text class="section-caption">影响 AI 参谋给的建议风格</text></view>
-  <view class="setting-group">
-    <radio-group class="risk-group" bindchange="onRiskChange">
-      <label class="risk-opt"><radio value="conservative" checked="{{riskProfile === 'conservative'}}" color="#1b7a44"/> 稳健经营 · 少压货、优先控制损耗</label>
-      <label class="risk-opt"><radio value="neutral" checked="{{riskProfile === 'neutral'}}" color="#1b7a44"/> 平衡经营 · 兼顾销量、利润与风险</label>
-      <label class="risk-opt"><radio value="aggressive" checked="{{riskProfile === 'aggressive'}}" color="#1b7a44"/> 进取经营 · 接受波动，争取更多销量</label>
-    </radio-group>
+  <view class="setting-group card">
+    <t-radio-group value="{{riskProfile}}" bind:change="onRiskChange">
+      <t-radio value="conservative" label="稳健经营 · 少压货、优先控制损耗" />
+      <t-radio value="neutral" label="平衡经营 · 兼顾销量、利润与风险" />
+      <t-radio value="aggressive" label="进取经营 · 接受波动，争取更多销量" />
+    </t-radio-group>
   </view>
 
   <!-- ③ 皮肤主题 -->
   <view class="section-head"><text class="section-title">皮肤主题</text><text class="section-caption">切换早市/夜市视觉</text></view>
-  <view class="setting-group">
-    <radio-group class="skin-group" bindchange="onSkinChange">
-      <label class="risk-opt"><radio value="auto" checked="{{skinManual === 'auto' || !skinManual}}" color="#1b7a44"/> 跟随时段（自动）</label>
-      <label class="risk-opt"><radio value="morning" checked="{{skinManual === 'morning'}}" color="#1b7a44"/> 早市（明亮）</label>
-      <label class="risk-opt"><radio value="noon" checked="{{skinManual === 'noon'}}" color="#1b7a44"/> 午市（推荐）</label>
-      <label class="risk-opt"><radio value="evening" checked="{{skinManual === 'evening'}}" color="#1b7a44"/> 夜市（暗色）</label>
-    </radio-group>
+  <view class="setting-group card">
+    <t-radio-group value="{{skinManual || 'auto'}}" bind:change="onSkinChange">
+      <t-radio value="auto" label="跟随时段（自动）" />
+      <t-radio value="morning" label="早市（明亮）" />
+      <t-radio value="noon" label="午市（推荐）" />
+      <t-radio value="evening" label="夜市（暗色）" />
+    </t-radio-group>
   </view>
 
-  <button class="btn-primary save-btn" bindtap="saveProfile">保存我的经营偏好</button>
+  <view class="save-btn-wrap">
+    <t-button theme="primary" size="large" block="{{true}}" bindtap="saveProfile">保存我的经营偏好</t-button>
+  </view>
 
   <!-- 点单码弹窗 -->
   <view class="qr-mask" wx:if="{{showStallQRModal}}" catchtap="closeStallQR">
@@ -65,14 +239,21 @@
       <text class="qr-code-text">码值：{{stallCode}}</text>
       <view class="qr-image-wrap">
         <text class="qr-loading" wx:if="{{stallQrLoading}}">生成中…</text>
-        <image wx:else class="qr-image" src="{{stallQrImageUrl}}" mode="aspectFit" />
+        <image wx:elif="{{stallQrImageUrl}}" class="qr-image" src="{{stallQrImageUrl}}" mode="aspectFit" />
+        <view wx:elif="{{stallQrMatrix && stallQrMatrix.length}}" class="qr-matrix-view">
+          <view wx:for="{{stallQrMatrix}}" wx:for-item="row" wx:key="index" class="qr-matrix-row">
+            <view wx:for="{{row}}" wx:key="index" class="qr-matrix-cell {{item ? 'dark' : ''}}"></view>
+          </view>
+        </view>
       </view>
-      <text class="qr-error" wx:if="{{stallQrError}}">{{stallQrError}}</text>
+      <text class="qr-error" wx:if="{{stallQrError && !stallQrMatrix.length}}">{{stallQrError}}</text>
       <text class="qr-tip">顾客扫码 → 选单提交 → 你在收银台「自助单」一键接单收款。打印张贴后即生效。</text>
       <view class="qr-actions">
-        <button class="qr-btn ghost" bindtap="saveStallQR">保存到相册</button>
+        <button class="qr-btn ghost" bindtap="saveStallQR">{{stallQrImageUrl ? '保存到相册' : '复制码值'}}</button>
         <button class="qr-btn primary" bindtap="closeStallQR">完成</button>
       </view>
     </view>
   </view>
 </view>
+
+<ui-host id="ui-host" />

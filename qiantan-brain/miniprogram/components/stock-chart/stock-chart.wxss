@@ -1,16 +1,20 @@
 /* stock-chart · 纯 CSS 版样式 */
-.sc-list { width: 100%; display: flex; flex-direction: column; gap: 20rpx; padding: 6rpx 0; }
-.sc-title { display: block; margin-bottom: 4rpx; color: var(--ink); font-size: 28rpx; font-weight: 700; }
-.sc-empty { padding: 40rpx 0; text-align: center; color: var(--muted); font-size: 24rpx; }
-.sc-row { display: flex; align-items: center; gap: 16rpx; }
+.sc-list { width: 100%; display: flex; flex-direction: column; gap: var(--sp-20); padding: var(--sp-4) 0; }
+.sc-title { display: block; margin-bottom: var(--sp-4); color: var(--ink); font-size: var(--fs-base); font-weight: var(--fw-semibold); }
+.sc-empty { padding: var(--sp-40) 0; text-align: center; color: var(--muted); font-size: var(--fs-sm); }
+.sc-row { display: flex; align-items: center; gap: var(--sp-16); }
 .sc-idx {
   flex: 0 0 44rpx; text-align: center;
-  font-family: var(--font-num); font-size: 22rpx; font-weight: 700; color: var(--muted);
+  font-family: var(--font-num); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--muted);
 }
-.sc-idx.is-hi { color: var(--green-800); }
-.sc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8rpx; }
-.sc-line1 { display: flex; align-items: baseline; justify-content: space-between; gap: 16rpx; }
-.sc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 24rpx; font-weight: 600; }
-.sc-qty { flex: 0 0 auto; font-family: var(--font-num); font-size: 24rpx; font-weight: 700; font-variant-numeric: tabular-nums; }
+/* N4：深色下 --green-800 压深色纸面不可读；--success-ink 浅色等价、深色亮绿 */
+.sc-idx.is-hi { color: var(--success-ink); }
+.sc-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-8); }
+.sc-line1 { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-16); }
+.sc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
+/* N4：数量文字此前用内联 style 取横条色（浅绿 #ddf4e3 / 麦穗金 #d99a26 在纸面上低对比），
+   改由 wxss 统一 --ink（白纸 16.694:1）。横条色仍由内联 background 保留，仅解耦文字角色。 */
+.sc-qty { flex: 0 0 auto; color: var(--ink); font-family: var(--font-num); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; font-size: var(--fs-sm); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 .sc-track { height: 12rpx; overflow: hidden; background: var(--paper-3); border-radius: var(--r-pill); }
-.sc-fill { height: 100%; border-radius: var(--r-pill); transition: width var(--dur-slow) var(--ease-expo); }
+/* N4：单条/超长数据下 pct 恒 ≤100（js 取 maxVal 归一），仍加 max-width 兜底，双保险防溢出 */
+.sc-fill { height: 100%; max-width: 100%; border-radius: var(--r-pill); transition: width var(--dur-slow) var(--ease-expo); }

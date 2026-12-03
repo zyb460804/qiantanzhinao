@@ -1,13 +1,24 @@
 /**
- * 决策沙盘页 — What-if 模拟 + 三种方案对比（纯 CSS 横条）
+ * 决策沙盘页 — What-if 模拟 + 三种方案对比（纯 CSS 横条）+ 生鲜损耗保本测算器
  */
 var app = getApp();
+var ui = require('../../utils/ui');
 var skinBehavior = require('../../utils/skin-behavior');
+var MarginCalc = require('../../utils/margin-calc');
 
 Page({
   behaviors: [skinBehavior],
 
   data: {
+    // 模式切换：'simulate' (方案推演) | 'margin' (生鲜损耗定价测算)
+    activeTab: 'simulate',
+    marginCategories: MarginCalc.PRESET_CATEGORIES,
+    selectedCategoryIndex: 0,
+    marginCostPrice: 2.0,
+    marginLossRate: 0.15,
+    marginTargetRate: 0.30,
+    marginMetrics: MarginCalc.calculateMarginMetrics({ costPrice: 2.0, lossRate: 0.15, targetMarginRate: 0.30 }),
+
     // 商品选择
     products: [],
     productIndex: 0,
@@ -27,7 +38,7 @@ Page({
     schemeBars: [],
     skinClass: '',
 
-    // 大赛路演：突发外部情景冲击预设
+    // 常用情景预设（雨天/降温/竞品降价等外部冲击）
     scenarioPresets: [
       {
         name: '🌧️ 突发大暴雨',
@@ -57,9 +68,23 @@ Page({
     selectedScenario: -1,
   },
 
+  onUnload: function () {
+    this._simSeq = (this._simSeq || 0) + 1;
+
+    // 统一清理本页可能存在的 timer 句柄与网络监听（utils/page-cleanup）
+
+    require('../../utils/page-cleanup').cleanup(this);
+
+  },
+
+
   onLoad: function () {
     this.applySkinClass(app.resolveSkin());
     this.loadProducts();
+  },
+
+  onShow: function () {
+    this.applySkinClass(app.resolveSkin());
   },
 
   onReady: function () {
@@ -132,11 +157,25 @@ Page({
 
   // ── 表单交互 ─────────────────────────────────────────
 
-  onProductChange: function (e) {
-    var idx = parseInt(e.detail.value);
-    this.setData({ productIndex: idx });
-    // 换商品后价格跟随该商品的历史进价/售价，避免沿用上一个商品的价格误导试算
-    this._prefillPrices(this.data.products[idx]);
+  onProductChange: function () {
+    var self = this;
+    var names = this.data.products || [];
+    if (!names.length) { ui.toast('商品列表暂不可用'); return Promise.resolve(null); }
+    var options = names.map(function (n, i) { return { label: n, value: String(i) }; });
+    return ui.pickFrom({
+      title: '选择商品',
+      options: options,
+      value: String(this.data.productIndex || 0),
+      searchable: names.length > 8,
+    }).then(function (r) {
+      if (!r) return null;
+      var idx = parseInt(r.value, 10);
+      if (!(idx >= 0) || idx >= names.length) idx = 0;
+      self.setData({ productIndex: idx });
+      // 换商品后价格跟随该商品的历史进价/售价，避免沿用上一个商品的价格误导试算
+      self._prefillPrices(names[idx]);
+      return null;
+    });
   },
 
   onSliderChange: function (e) {
@@ -163,10 +202,11 @@ Page({
     var unitCost = Number(this.data.unitCost);
     var unitPrice = Number(this.data.unitPrice);
     if (!pid) { wx.showToast({ title: '商品信息无效，请重新进入页面', icon: 'none' }); return; }
-    if (!isFinite(qty) || qty <= 0) { wx.showToast({ title: '进货量必须大于0', icon: 'none' }); return; }
-    if (!isFinite(unitCost) || unitCost <= 0) { wx.showToast({ title: '请输入有效进货单价', icon: 'none' }); return; }
-    if (!isFinite(unitPrice) || unitPrice <= 0) { wx.showToast({ title: '请输入有效计划售价', icon: 'none' }); return; }
+    if (!isFinite(qty) || qty <= 0 || qty > 100000) { wx.showToast({ title: '进货量须在 0~100000 之间', icon: 'none' }); return; }
+    if (!isFinite(unitCost) || unitCost <= 0 || unitCost > 1000000) { wx.showToast({ title: '请输入有效进货单价（≤1000000）', icon: 'none' }); return; }
+    if (!isFinite(unitPrice) || unitPrice <= 0 || unitPrice > 1000000) { wx.showToast({ title: '请输入有效计划售价（≤1000000）', icon: 'none' }); return; }
 
+    var seq = (this._simSeq = (this._simSeq || 0) + 1);
     this.setData({ loading: true, result: null, simError: false });
 
     // Step 1: 使用已验证的商品 ID，绝不回退到其他商品。
@@ -224,6 +264,7 @@ Page({
         };
       });
     }).then(function (combined) {
+      if (seq !== self._simSeq) return;
       // 主数字负数渲染为 -¥12.34（与方案横条 renderChart 同口径），避免「¥-12.34」
       var out = combined && combined.single && combined.single.output;
       if (out) {
@@ -234,6 +275,7 @@ Page({
       // 用 nextTick 确保 DOM 更新后再绘制图表
       wx.nextTick(function () { self.renderChart(); });
     }).catch(function (err) {
+      if (seq !== self._simSeq) return;
       // 修复（MOD-06）：移除客户端「拍脑袋系数」伪造模拟兜底（422/401/5xx/断网
       // 一概生成假结果且 simError 恒 false）——失败进入持久错误态，参数不丢可重试
       console.warn('simulate what-if failed:', err);
@@ -259,6 +301,154 @@ Page({
     var haptic = require('../../utils/haptic');
     haptic.medium();
     this.runSimulation();
+  },
+
+  // ── 生鲜损耗与保鲜毛利测算器交互 ─────────────────
+
+  switchTab: function (e) {
+    var tab = e.currentTarget.dataset.tab;
+    if (tab === this.data.activeTab) return;
+    var haptic = require('../../utils/haptic');
+    haptic.light();
+    this.setData({ activeTab: tab });
+    if (tab === 'margin') {
+      this._updateMarginMetrics();
+    }
+  },
+
+  _parseMarginCost: function (rawVal) {
+    var raw = Number(rawVal);
+    return isFinite(raw) ? Math.max(0, Math.min(1000000, raw)) : 0;
+  },
+
+  _updateMarginMetrics: function () {
+    var m = MarginCalc.calculateMarginMetrics({
+      costPrice: this._parseMarginCost(this.data.marginCostPrice),
+      lossRate: this.data.marginLossRate,
+      targetMarginRate: this.data.marginTargetRate,
+    });
+    this.setData({ marginMetrics: m });
+  },
+
+  onCategorySelect: function (e) {
+    var idx = Number(e.currentTarget.dataset.index);
+    var cat = this.data.marginCategories[idx];
+    if (!cat) return;
+    var haptic = require('../../utils/haptic');
+    haptic.light();
+    this.setData({
+      selectedCategoryIndex: idx,
+      marginLossRate: cat.defaultLossRate,
+    });
+    this._updateMarginMetrics();
+  },
+
+  onMarginCostInput: function (e) {
+    this.setData({ marginCostPrice: e.detail.value });
+    this._updateMarginMetrics();
+  },
+
+  onMarginCostBlur: function (e) {
+    var raw = e && e.detail && e.detail.value !== undefined ? e.detail.value : this.data.marginCostPrice;
+    var trimmed = String(raw == null ? '' : raw).trim();
+    if (trimmed === '') {
+      this.setData({ marginCostPrice: '' });
+      this._updateMarginMetrics();
+      return;
+    }
+    this.setData({ marginCostPrice: this._parseMarginCost(trimmed) });
+    this._updateMarginMetrics();
+  },
+
+  onMarginLossSlider: function (e) {
+    var val = Number(e.detail.value) || 0;
+    this.setData({ marginLossRate: val / 100 });
+    this._updateMarginMetrics();
+  },
+
+  onMarginTargetSlider: function (e) {
+    var val = Number(e.detail.value) || 0;
+    this.setData({ marginTargetRate: val / 100 });
+    this._updateMarginMetrics();
+  },
+
+  applyToSimulation: function () {
+    var haptic = require('../../utils/haptic');
+    haptic.success();
+    var suggested = this.data.marginMetrics.suggestedPrice;
+    var cost = this._parseMarginCost(this.data.marginCostPrice);
+    this.setData({
+      activeTab: 'simulate',
+      marginCostPrice: cost,
+      unitCost: cost,
+      unitPrice: suggested,
+    });
+    wx.showToast({ title: '已将保本定价带入推演', icon: 'success' });
+  },
+
+  syncToPromoBoard: function () {
+    var haptic = require('../../utils/haptic');
+    var storage = require('../../utils/storage');
+    haptic.success();
+
+    var metrics = this.data.marginMetrics || {};
+    var cost = this._parseMarginCost(this.data.marginCostPrice);
+    var pName = (this.data.products && this.data.products[this.data.productIndex]) || '测算生鲜品';
+    var suggested = metrics.suggestedPrice || this.data.unitPrice || 3.0;
+    var clearance = metrics.clearanceBreakeven || 0;
+    var promoVal = clearance > 0 ? clearance : Math.max(Math.round(suggested * 0.7 * 10) / 10, 0.1);
+
+    var promoItem = {
+      id: 'sb_' + Date.now() + '_' + Math.floor(Math.random() * 1000),
+      name: pName,
+      orig: String(suggested),
+      origNum: Number(suggested) || 0,
+      promo: String(promoVal),
+      promoNum: Number(promoVal) || 0,
+      unit: '斤',
+      costPrice: cost,
+      lossRate: this.data.marginLossRate,
+      breakevenPrice: metrics.breakevenPrice || cost,
+      clearanceBreakeven: clearance,
+      clearanceText: metrics.clearanceText || '',
+      ladderTier: 0,
+      source: 'sandbox',
+      updatedAt: Date.now()
+    };
+
+    try {
+      wx.setStorageSync(storage.KEYS.SANDBOX_PROMO_SYNC, promoItem);
+    } catch (e) {}
+
+    // 智能就地合并到本地特价牌缓存，支持免跳转直接持久化
+    try {
+      var boardKey = storage.KEYS.PROMO_BOARD || 'qiantan_promo_board';
+      var existing = wx.getStorageSync(boardKey) || [];
+      var matchIdx = -1;
+      for (var i = 0; i < existing.length; i++) {
+        if (existing[i].name === pName) {
+          matchIdx = i;
+          break;
+        }
+      }
+      if (matchIdx >= 0) {
+        existing[matchIdx] = Object.assign({}, existing[matchIdx], promoItem);
+      } else {
+        existing.push(promoItem);
+      }
+      wx.setStorageSync(boardKey, existing);
+    } catch (err) {}
+
+    ui.confirm({
+      title: '已同步至特价牌',
+      content: '商品「' + pName + '」已同步（建议价 ¥' + suggested + '，出清价 ¥' + promoVal + '），是否前往特价牌查看？',
+      confirmText: '前往查看',
+      cancelText: '留在沙盘',
+    }).then(function (ok) {
+      if (ok) {
+        wx.navigateTo({ url: '/pkg-settings/promo-board/promo-board' });
+      }
+    });
   },
 
   goPurchase: function () {

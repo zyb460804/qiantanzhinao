@@ -1,10 +1,13 @@
-.vb { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 250rpx; height: 250rpx; color: #fff; background: var(--green-800); border: 14rpx solid rgba(255,255,255,.78); border-radius: 50%; box-shadow: 0 18rpx 42rpx rgba(26, 69, 40,.3), 0 0 0 18rpx rgba(26, 69, 40,.08); transition: transform .15s ease; }
+.vb { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 250rpx; height: 250rpx; color: var(--white); background: var(--green-800); border: 14rpx solid var(--on-dark-78); border-radius: 50%; box-shadow: 0 18rpx 42rpx rgba(26, 69, 40,.3), 0 0 0 18rpx rgba(26, 69, 40,.08); transition: transform var(--dur-fast) ease; }
 .vb:active { transform: scale(.96); }
 .vb.listening { background: var(--tomato); box-shadow: 0 18rpx 42rpx rgba(200, 57, 43,.28), 0 0 0 18rpx rgba(200, 57, 43,.1); animation: pulse 1.35s ease-in-out infinite; }
-.vb.processing, .vb.uploading { color: var(--green-950); background: var(--corn); box-shadow: 0 18rpx 42rpx rgba(200, 144, 42,.28), 0 0 0 18rpx rgba(200, 144, 42,.1); }
+.vb.processing, .vb.uploading { color: var(--green-950); background: var(--corn); box-shadow: 0 18rpx 42rpx var(--corn-tint-28), 0 0 0 18rpx var(--corn-tint-10); }
 .vb.success { background: var(--green-700); }
 .vb.error { background: var(--tomato); }
-.vb-symbol { display: flex; align-items: center; justify-content: center; width: 66rpx; height: 66rpx; color: currentColor; background: rgba(255,255,255,.14); border-radius: 22rpx; font-size: 38rpx; line-height: 1; font-weight: 800; }
-.vb-hint { margin-top: 17rpx; font-size: 29rpx; font-weight: 700; }
-.vb-sub { margin-top: 4rpx; color: rgba(255,255,255,.62); font-size: 22rpx; }
+.vb-symbol { display: flex; align-items: center; justify-content: center; width: 66rpx; height: 66rpx; color: currentColor; background: var(--on-dark-16); border-radius: var(--r-xl); font-size: var(--fs-xl); line-height: 1; font-weight: var(--fw-semibold); }
+.vb-hint { margin-top: var(--sp-16); font-size: var(--fs-base); font-weight: var(--fw-semibold); }
+/* N4：白 60% 在 --green-800 上仅 4.531:1（小字临界）；提至 --on-dark-72 = 5.770:1 */
+.vb-sub { margin-top: var(--sp-4); color: var(--on-dark-72); font-size: var(--fs-xs); }
+/* N4 组件体检补齐：禁用态（新增类名，页面可传 state="disabled" 或叠 is-disabled；不删已有类名） */
+.vb.is-disabled, .vb.disabled { opacity: 0.45; pointer-events: none; }
 @keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.04); } }

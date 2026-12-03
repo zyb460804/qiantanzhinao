@@ -3,15 +3,21 @@
  * 主动推送不再硬编码 → 基于真实数据动态生成。
  */
 var app = getApp();
+var ui = require('../../utils/ui');
 var streamText = require('../../utils/stream-text').streamText;
 var PushRules = require('../../utils/push-rules');
+var weatherForecasting = require('../../utils/weather-forecasting');
 // 经营日报主动触达（PRD R2 授权时机② / R4 落地锚点中转）
 var push = require('../../utils/push');
 var haptic = require('../../utils/haptic');
+var TimeFormat = require('../../utils/time-format');
+var skinBehavior = require('../../utils/skin-behavior');
 
 Page({
+  behaviors: [skinBehavior],
   data: {
     skin: 'noon',
+    skinLabel: '',
     recommendations: [],
     recommendationIds: [],
     envSummary: null,
@@ -26,11 +32,17 @@ Page({
     aiActions: [],
     aiActionsHiddenCount: 0,   // 未声明时首帧求值 activePush.length + aiActions.length + undefined → NaN
     aiHistory: [],
+    // 布局 v9：长页折叠 —— 建议 / 动作记录默认 Top3，展开后全部可见（仅新增布尔，不改动业务字段）
+    recsExpanded: false, historyExpanded: false,
 
-    // 大赛路演：AI 经营军师实时问答
+    // 大赛路演：AI 经营军师实时问答。
+    // demo:true —— 预置卡内容为硬编码演示文案（含虚构精度数字），未运行任何
+    // 模型；徽标与 toast 按此标记如实呈现「示例问答」，不冒充真实推演结果
+    //（真实问数走 askFree → /advisor/ask，「已推演」只用于该路径）。
     qaPresets: [
       {
         tag: '暴雨防损',
+        demo: true,
         q: '明天预计中到大雨，叶菜怎么进货才能保本不烂？',
         analysis: '气象感知模型推算明日降雨概率 85%，晚市客流预计减少 40%，且高温高湿导致叶菜货架期缩短至 6 小时以内。',
         strategy: '易损叶菜类（青菜、生菜、空心菜）进货量按报童最优模型下调 35%；主推耐储根茎类（土豆、胡萝卜）；早市前打包整捆特惠速销。',
@@ -40,6 +52,7 @@ Page({
       },
       {
         tag: '价格战破局',
+        demo: true,
         q: '隔壁摊位西红柿降价至1.5元，我是否跟进降价？',
         analysis: '博弈模型测算：对手进货渠道为尾批残次果，若盲目跟降至 1.5 元（进价1.3元）毛利将归零。',
         strategy: '拒绝低价恶性内卷。主打优质沙瓤果（标价2.5元），同步推出「西红柿2斤 + 新鲜土鸡蛋1盒」立减3元连带套餐。',
@@ -49,6 +62,7 @@ Page({
       },
       {
         tag: '临期清仓',
+        demo: true,
         q: '下午5点还有40斤大白菜没卖完，怎么阶梯降价收摊？',
         analysis: '动态定价引擎显示离收市仅剩 2 小时，当前自然走量仅能消化 12 斤，剩余 28 斤隔夜损耗率将达 60%。',
         strategy: '17:00 启动第一梯次 8 折清货（1.6元/斤）；18:00 启动「买二送一」（折合1.2元/斤，仍高于进货成本0.8元）。',
@@ -57,25 +71,44 @@ Page({
         action: 'evening_clear'
       }
     ],
-    selectedQaIndex: 0,
+    selectedQaIndex: -1,
     currentQa: null,
+    // 预置问答答案文案是写死的演示内容：仅开发版默认展示，
+    // 体验版/正式版点示例问题会真跑一次问数（POST /advisor/ask）
+    demoBuild: false,
     freeQuestion: '', askSubmitting: false,
+    // C / P2-5：t-chat-sender 只保留发送按钮，去掉默认的图片/附件上传面板（本页无上传链路）
+    senderPresets: [{ name: 'send', type: 'icon' }],
   },
 
   // R4 落地闭环：订阅消息点击直接带 query 打开本页（页面新建时 onLoad 生效），
   // 参数 recommendation_id 优先，也接受建议对应商品名（product）。
   // P1-2 修复：不再在 onLoad 申请订阅授权——无用户手势，真机 wx.requestSubscribeMessage
   // 直接 fail；改到本页首个被点到的卡片交互（各 tap handler 入口调 _maybeRequestPushConsent）。
+  onUnload: function () {
+    // A1-03：显式取消流式打字 cancel 对象与锚点高亮定时器
+    // （page-cleanup 仅覆盖 TIMER_KEYS，_saysTimerId 是 {cancel} 对象、_anchorTimer 原不在白名单）
+    this._clearSaysTimer();
+    if (this._anchorTimer) { clearTimeout(this._anchorTimer); this._anchorTimer = null; }
+    // 统一清理本页可能存在的 timer 句柄与网络监听（utils/page-cleanup）
+    require('../../utils/page-cleanup').cleanup(this);
+    this._addBusy = false; // N5：请求在途时卸载，释放写操作锁
+  },
+
   onLoad: function (options) {
     var anchor = (options && (options.recommendation_id || options.product)) || '';
     if (anchor) this._pendingAnchor = anchor;
-    if (this.data.qaPresets && this.data.qaPresets.length) {
-      this.setData({ currentQa: this.data.qaPresets[0] });
+    var demoBuild = !!(app.isDevBuild && app.isDevBuild());
+    this.setData({ demoBuild: demoBuild });
+    if (demoBuild && this.data.qaPresets && this.data.qaPresets.length) {
+      this.setData({ currentQa: this.data.qaPresets[0], selectedQaIndex: 0 });
     }
   },
 
   onShow: function () {
-    this.applySkin(app.resolveSkin());
+    var skin = app.resolveSkin();
+    this.applySkin(skin);
+    this.setData({ skinLabel: app.getSkinLabel(skin) });
     // R4：首页日报卡片点单条建议 → switchTab 不能带参，锚点经 storage 中转（take 即清）
     var stored = push.takeAdvisorAnchor();
     if (stored) this._pendingAnchor = stored;
@@ -155,16 +188,6 @@ Page({
     this._saysTimerId = null;
   },
 
-  applySkin: function (skin) {
-    if (skin !== 'morning' && skin !== 'evening') skin = 'noon';
-    this.setData({
-      skin: skin,
-      skinLabel: app.getSkinLabel(skin),
-      uiDark: app.globalData.theme === 'dark',
-      elderMode: !!app.globalData.elderMode,
-    });
-  },
-
   // ── 每日建议 + 主动推送 (数据驱动) ────────
   loadAdvice: function () {
     var self = this;
@@ -183,7 +206,7 @@ Page({
       var advice = results[0];
       var dashboard = results[1];
       var weather = results[2];
-      var voiceCount = (results[3] && results[3].today_count) || 0;
+      var voiceCount = results[3] ? (Number(results[3].today_count) || 0) : null;
       var pendingActions = results[4] || [];
       var inventory = Array.isArray(results[5]) ? results[5] : [];
 
@@ -234,6 +257,12 @@ Page({
       // 单页最多渲染 12 条建议 / 5 个待办，超出折叠计数；全量数据保留供「加入采购」。
       var MAX_RECS = 12, MAX_ACTIONS = 5;
 
+      var threeKeyTasks = weatherForecasting.generateThreeKeyTasks(
+        weather,
+        { expiringCount: (dashboard && dashboard.expiring_count) || 0 },
+        { overdueCount: (dashboard && dashboard.overdue_credit_count) || 0, totalDebtAmount: (dashboard && dashboard.credit_balance) || 0 }
+      );
+
       self.setData({
         recommendations: recs,
         recommendationIds: ids,
@@ -242,6 +271,7 @@ Page({
         envSummary: env,
         envError: envError,
         activePush: pushCards,
+        threeKeyTasks: threeKeyTasks,
         pushLoading: false,
         aiActions: aiCards.slice(0, MAX_ACTIONS),
         aiActionsHiddenCount: Math.max(0, aiCards.length - MAX_ACTIONS),
@@ -261,7 +291,7 @@ Page({
     }).catch(function () {
       self.setData({ pushLoading: false });
       app.logError('advisor/loadAdvice', '加载建议失败', { silent: true });
-      wx.showToast({ title: '加载建议失败', icon: 'none' });
+      wx.showToast({ title: '建议没加载出来，请检查网络后下拉刷新', icon: 'none' });
     });
   },
 
@@ -294,12 +324,21 @@ Page({
           statusText: statusText,
           statusClass: a.status,
           resultText: resultText,
-          executedAt: a.executed_at ? a.executed_at.slice(5, 16).replace('T', ' ') : '',
+          executedAt: a.executed_at ? TimeFormat.cstTime(a.executed_at) : '',
         };
       });
       self.setData({ aiHistory: history });
     }).catch(function () { /* 静默处理 */ });
   },
+
+  // 布局 v9：建议 / 动作记录折叠开关（只翻转布尔，不改动问答链路/t-chat 组件接入）
+  toggleRecs: function () {
+    var expanded = !this.data.recsExpanded;
+    this.setData({ recsExpanded: expanded });
+    // 默认只渲染前 3 条时锚点可能落在折叠区，展开后补一次定位
+    if (expanded && this._pendingAnchor) this._tryLocateAnchor();
+  },
+  toggleHistory: function () { this.setData({ historyExpanded: !this.data.historyExpanded }); },
 
   // ── AI 动作卡片美化 ──────────────────────
   _beautifyAiAction: function (a) {
@@ -348,33 +387,32 @@ Page({
     var actionId = e.currentTarget.dataset.id;
     if (!actionId) return;
 
-    wx.showModal({
+    ui.confirm({
       title: '确认执行',
       content: '执行后将立即生效，确定吗？',
       confirmText: '执行',
       cancelText: '取消',
-      success: function (r) {
-        if (!r.confirm) return;
-        wx.showLoading({ title: '执行中…' });
-        app.request({
-          url: '/ai-actions/' + actionId + '/execute',
-          method: 'POST',
-          data: { status: 'executed' },
-        }).then(function () {
-          wx.hideLoading();
-          // 从列表中移除已执行的动作
-          var remaining = self.data.aiActions.filter(function (a) { return a.id !== actionId; });
-          self.setData({ aiActions: remaining });
-          // app.request 只 resolve 信封 data 层，message 在信封层取不到，统一兜底
-          wx.showToast({ title: '已执行', icon: 'success' });
-          // 刷新效果复盘列表，让摊主立即看到执行结果
-          self.loadAiHistory();
-        }).catch(function () {
-          wx.hideLoading();
-          wx.showToast({ title: '执行失败', icon: 'none' });
-          app.logError('advisor/executeAiAction', '执行AI动作失败', { silent: true });
-        });
-      },
+    }).then(function (ok) {
+      if (!ok) return;
+      wx.showLoading({ title: '执行中…' });
+      app.request({
+        url: '/ai-actions/' + actionId + '/execute',
+        method: 'POST',
+        data: { status: 'executed' },
+      }).then(function () {
+        wx.hideLoading();
+        // 从列表中移除已执行的动作
+        var remaining = self.data.aiActions.filter(function (a) { return a.id !== actionId; });
+        self.setData({ aiActions: remaining });
+        // app.request 只 resolve 信封 data 层，message 在信封层取不到，统一兜底
+        wx.showToast({ title: '已执行', icon: 'success' });
+        // 刷新效果复盘列表，让摊主立即看到执行结果
+        self.loadAiHistory();
+      }).catch(function () {
+        wx.hideLoading();
+        wx.showToast({ title: '执行没成功，请检查网络后重新点一次', icon: 'none' });
+        app.logError('advisor/executeAiAction', '执行AI动作失败', { silent: true });
+      });
     });
   },
 
@@ -386,25 +424,25 @@ Page({
     if (!actionId) return;
 
     // 二次确认：『忽略』是不可逆操作，紧邻『一键执行』，戴手套/手湿误触率高
-    wx.showModal({
+    ui.danger({
       title: '确认忽略',
       content: '忽略后无法撤销，确定吗？',
+      consequence: '该 AI 建议动作会被永久忽略并从待办列表移除，无法恢复。',
       confirmText: '忽略',
       cancelText: '取消',
-      success: function (r) {
-        if (!r.confirm) return;
-        app.request({
-          url: '/ai-actions/' + actionId + '/execute',
-          method: 'POST',
-          data: { status: 'rejected' },
-        }).then(function () {
-          var remaining = self.data.aiActions.filter(function (a) { return a.id !== actionId; });
-          self.setData({ aiActions: remaining });
-          wx.showToast({ title: '已忽略', icon: 'none' });
-        }).catch(function () {
-          wx.showToast({ title: '操作失败', icon: 'none' });
-        });
-      },
+    }).then(function (ok) {
+      if (!ok) return;
+      app.request({
+        url: '/ai-actions/' + actionId + '/execute',
+        method: 'POST',
+        data: { status: 'rejected' },
+      }).then(function () {
+        var remaining = self.data.aiActions.filter(function (a) { return a.id !== actionId; });
+        self.setData({ aiActions: remaining });
+        wx.showToast({ title: '已忽略', icon: 'none' });
+      }).catch(function () {
+        wx.showToast({ title: '忽略失败：请检查网络后重新点「忽略」，或下拉刷新建议列表', icon: 'none' });
+      });
     });
   },
 
@@ -422,10 +460,12 @@ Page({
     this._maybeRequestPushConsent();  // P1-2：首个卡片交互的授权时机钩子
     var route = e.currentTarget.dataset.route;
     if (!route) return;
-    if (route === 'voice' || route === 'inventory' || route === 'advisor') {
-      wx.switchTab({ url: '/pages/' + route + '/' + route });
+    var clean = String(route).replace(/^\/?pages\//, '').split('/')[0].split('?')[0];
+    if (clean === 'index' || clean === 'voice' || clean === 'inventory' || clean === 'advisor' || clean === 'profile') {
+      wx.switchTab({ url: '/pages/' + clean + '/' + clean });
     } else {
-      wx.navigateTo({ url: '/pages/' + route + '/' + route });
+      var url = String(route).indexOf('/') === 0 ? route : '/pages/' + route + '/' + route;
+      wx.navigateTo({ url: url });
     }
   },
 
@@ -436,7 +476,7 @@ Page({
     var type = e.currentTarget.dataset.type;
     if (!recId) return;
 
-    var fbMap = this.data.feedbackMap || {};
+    var fbMap = Object.assign({}, this.data.feedbackMap || {});
     fbMap[recId] = type;
     this.setData({ feedbackMap: fbMap });
 
@@ -460,18 +500,26 @@ Page({
     var recIds = this.data.recommendationIds;
 
     if (!recIds || recIds.length === 0) { wx.showToast({ title: '暂无可用的建议', icon: 'none' }); return; }
+    // N5：写操作加锁 + 在途提示，连点会重复 POST 生成/追加采购单
+    if (this._addBusy) return;
+    this._addBusy = true;
+    var self = this;
+    wx.showLoading({ title: '生成采购清单…' });
 
     app.request({ url: '/purchase/from-advice', method: 'POST', data: { recommendation_ids: recIds } })
       .then(function (res) {
+        wx.hideLoading();
+        self._addBusy = false;
         // 服务端已建/扩 draft 采购单（响应 data 只含 list_id/item_count/added_count/unmatched_items，
         // 不含 items）。早期版本试图读 res.items 构建 purchaseDraft 是永不执行的死代码，
         // 已移除——以服务端建单结果为准。
-        wx.showModal({
+        ui.confirm({
           title: '采购清单已生成', content: '共' + res.item_count + '项建议。是否前往采购清单？',
           confirmText: '去查看', cancelText: '稍后',
-          success: function (r) { if (r.confirm) wx.navigateTo({ url: '/pages/purchase/purchase' }); },
-        });
+        }).then(function (ok) { if (ok) wx.navigateTo({ url: '/pages/purchase/purchase' }); });
       }).catch(function (err) {
+        wx.hideLoading();
+        self._addBusy = false;
         var msg = (err && err.body && (err.body.detail || err.body.message)) || '加入采购清单失败，请重试';
         wx.showToast({ title: String(msg), icon: 'none' });
       });
@@ -485,6 +533,13 @@ Page({
 
   // ── 自由问数（机会 A，2026-10-24）：摊主用自己的话问，后端 LLM+摊位数据作答 ──
   onFreeQuestion: function (e) { this.setData({ freeQuestion: e.detail.value }); },
+
+  // C / P2-5：t-chat-sender 的 send 事件 -> 复用原有 askFree（问答链路不变）
+  onSenderSend: function (e) {
+    var v = e && e.detail && e.detail.value;
+    if (typeof v === 'string') this.setData({ freeQuestion: v.slice(0, 200) });
+    this.askFree();
+  },
 
   askFree: function () {
     var self = this;
@@ -516,12 +571,20 @@ Page({
     var idx = Number(e.currentTarget.dataset.index);
     var item = this.data.qaPresets[idx];
     if (!item) return;
+    if (!this.data.demoBuild) {
+      // 非开发版：示例问题只当提问模板用，点一下就真问一次，不展示写死的答案
+      this.setData({ freeQuestion: item.q, selectedQaIndex: -1 });
+      this.askFree();
+      return;
+    }
     this.setData({
       selectedQaIndex: idx,
       currentQa: item
     });
     haptic.medium();
-    wx.showToast({ title: '已完成研判分析', icon: 'none' });
+    // 预置卡是硬编码演示内容（demo:true），没有运行任何模型——如实说「示例
+    // 问答」，不谎称「已完成研判分析」（去虚构口径，同 MOD-21/N7 F-06）
+    wx.showToast({ title: '示例问答，试试输入你的问题', icon: 'none' });
   },
 
   // 修复（MOD-15）：三个快捷「一键」此前均为假实现却宣称已生效（无任何 API
@@ -530,32 +593,29 @@ Page({
     var action = e.currentTarget.dataset.action;
     haptic.medium();
     if (action === 'purchase_adjust') {
-      wx.showModal({
+      ui.confirm({
         title: '前往采购管理确认',
         content: '叶菜类采购调整需在采购管理中确认后才会写入清单。是否前往查看今日进货建议并采纳？',
         confirmText: '去采购',
-        success: function (res) {
-          if (res.confirm) wx.navigateTo({ url: '/pages/purchase/purchase' });
-        }
+      }).then(function (ok) {
+        if (ok) wx.navigateTo({ url: '/pages/purchase/purchase' });
       });
     } else if (action === 'bundle_sale') {
-      wx.showModal({
+      ui.confirm({
         title: '特惠连带建议',
         content: '连带销售方案为参考建议，需在「智能分析」页对定价建议一键改价后才生效。是否前往？',
         confirmText: '去定价',
-        success: function (res) {
-          if (res.confirm) wx.navigateTo({ url: '/pkg-insight/insight/insight' });
-        }
+      }).then(function (ok) {
+        if (ok) wx.navigateTo({ url: '/pkg-insight/insight/insight' });
       });
     } else if (action === 'evening_clear') {
-      wx.showModal({
+      ui.confirm({
         title: '晚市清货提醒',
         content: '阶梯折扣需在经营管理中对临期批次手动改价才会生效。是否前往查看临期批次？',
         confirmText: '去处理',
-        success: function (res) {
-          // ops 不在 tabBar，switchTab 对非 tab 页必然 fail（同 handlePushTap 的 switchTab/navigateTo 区分）
-          if (res.confirm) wx.navigateTo({ url: '/pages/ops/ops?tab=clearance' });
-        }
+      }).then(function (ok) {
+        // ops 不在 tabBar，switchTab 对非 tab 页必然 fail（同 handlePushTap 的 switchTab/navigateTo 区分）
+        if (ok) wx.navigateTo({ url: '/pages/ops/ops?tab=clearance' });
       });
     }
   }

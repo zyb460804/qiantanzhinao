@@ -1,40 +1,79 @@
 /* 审查页本地样式（令牌来自 app.wxss） */
 .sg-hero { margin-top: var(--s-2); }
 .sg-controls { margin: var(--s-3) 0; }
-.sg-control-title { font-size: var(--fs-sm); font-weight: 700; color: var(--ink-2); margin-bottom: var(--s-2); }
+.sg-control-title { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--ink-2); margin-bottom: var(--s-2); }
 
 /* 色彩 */
 .sg-swatch-head { font-size: var(--fs-xs); color: var(--muted); margin: var(--s-2) 0 var(--s-1); }
 .sg-swatches { display: flex; flex-wrap: wrap; gap: var(--s-2); }
-.sg-swatch { display: flex; flex-direction: column; align-items: center; gap: 8rpx; width: 120rpx; }
+.sg-swatch { display: flex; flex-direction: column; align-items: center; gap: var(--sp-8); width: 120rpx; }
 .sg-swatch-color { width: 88rpx; height: 88rpx; border-radius: var(--r-md); box-shadow: var(--shadow-sm); }
-.sg-swatch-name { font-size: 22rpx; color: var(--ink-2); }
+.sg-swatch-name { font-size: var(--fs-xs); color: var(--ink-2); }
 
 /* 字体 */
-.sg-type-row { display: flex; align-items: baseline; gap: var(--s-3); padding: 14rpx 0; border-bottom: 1rpx solid var(--line-soft); }
+.sg-type-row { display: flex; align-items: baseline; gap: var(--s-3); padding: var(--sp-12) 0; border-bottom: 1rpx solid var(--line-soft); }
 .sg-type-row:last-child { border-bottom: 0; }
 .sg-type-label { width: 110rpx; flex-shrink: 0; font-size: var(--fs-xs); color: var(--muted); }
 .sg-type-display { font-family: var(--font-display); font-size: var(--fs-2xl); }
-.sg-type-num { font-family: var(--font-num); font-size: var(--fs-xl); font-variant-numeric: tabular-nums; }
+.sg-type-num { font-family: var(--font-num); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; font-size: var(--fs-xl); font-variant-numeric: tabular-nums; }
 .sg-type-body { font-family: var(--font-body); font-size: var(--fs-base); color: var(--ink-2); }
 
 /* 间距 / 圆角 */
-.sg-space-row { display: flex; align-items: center; gap: var(--s-2); padding: 8rpx 0; }
+.sg-space-row { display: flex; align-items: center; gap: var(--s-2); padding: var(--sp-8) 0; }
 .sg-space-name { width: 90rpx; flex-shrink: 0; font-size: var(--fs-xs); color: var(--muted); }
 .sg-space-bar { height: 22rpx; background: var(--green-200); border-radius: var(--r-pill); }
 .sg-radius-row { display: flex; gap: var(--s-2); margin-top: var(--s-2); }
-.sg-radius { flex: 1; height: 110rpx; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 12rpx; background: var(--green-100); color: var(--green-800); font-size: var(--fs-xs); font-weight: 700; }
+.sg-radius { flex: 1; height: 110rpx; display: flex; align-items: flex-end; justify-content: center; padding-bottom: var(--sp-12); background: var(--green-100); color: var(--brand-ink); font-size: var(--fs-xs); font-weight: var(--fw-semibold); }
 
-.sg-sub { font-size: var(--fs-sm); font-weight: 700; color: var(--ink-2); margin-bottom: var(--s-2); }
+.sg-sub { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--ink-2); margin-bottom: var(--s-2); }
 
 /* 图标网格 */
 .sg-icon-grid { display: flex; flex-wrap: wrap; gap: var(--s-3); }
-.sg-icon-cell { display: flex; flex-direction: column; align-items: center; gap: 10rpx; width: 110rpx; }
-.sg-icon-name { font-size: 22rpx; color: var(--muted); }
+.sg-icon-cell { display: flex; flex-direction: column; align-items: center; gap: var(--sp-8); width: 110rpx; }
+.sg-icon-name { font-size: var(--fs-xs); color: var(--muted); }
 
 /* 小智 */
 .sg-mascot-row { display: flex; justify-content: space-around; align-items: flex-end; gap: var(--s-3); padding: var(--s-3) 0; }
-.sg-mascot-cell { display: flex; flex-direction: column; align-items: center; gap: 12rpx; color: var(--muted); font-size: var(--fs-xs); }
+.sg-mascot-cell { display: flex; flex-direction: column; align-items: center; gap: var(--sp-12); color: var(--muted); font-size: var(--fs-xs); }
 
 /* v5.0 演示：seg-tabs 需要容器提供下边线（app.wxss 的 .seg-tabs 自带外边距，这里就地包裹） */
-.sg-seg-tabs-demo { display: flex; margin: 0 -8rpx; border-bottom: 1rpx solid var(--line); }
+.sg-seg-tabs-demo { display: flex; margin: 0 calc(-1 * var(--sp-8)); border-bottom: 1rpx solid var(--line); }
+
+/* ── R1 无障碍 · 深色模式文字对比度（第三轮循环打磨） ──────────────
+ * 本页内联 style 把「浅色态品牌主值」直接当文字色：
+ *   var(--green-700) #1b7a44 / var(--tomato) #cb3122，压 --paper #182019
+ *   仅 3.108~3.177:1（need 4.5）。主值兼作按钮/徽章底色，不能全局提亮。
+ * 在 .ui-dark 作用域内把这些文字节点上的主值就近重绑定到 N4 文字令牌：
+ *   绿系 → --brand-ink（#6fd394）、红系 → --danger-ink（#ffb4a8）。
+ * 内联 var() 按元素就近解析，不影响同页按钮/徽章/其他文字，浅色模式不变。
+ * 另：.pill-soft / .seg-item.is-active 是全局类文字色，以更高特异性
+ * 直接覆写为 --brand-ink（N4 n4-visual.md 遗留项建议口径）。 */
+.ui-dark .stamp,
+.ui-dark .num.strong { --green-700: var(--brand-ink); --tomato: var(--danger-ink); }
+.ui-dark .pill-soft { color: var(--brand-ink); }
+.ui-dark .seg-item.is-active { color: var(--brand-ink); }
+
+/* ══ 触控热区（本页演示控件） ══════════════════════════════════
+ * 1) .switch 只有 88×52rpx，::after 已被滑块占用。把滑块挪到 ::before，
+ *    ::after 改作 88×88rpx 透明命中层（复用 .hit-44-sq 的口径），
+ *    视觉效果与滑块动效完全不变。
+ * 2) 复选/单选行是整行可点的列表行，直接把行高撑到 88rpx。
+ * 3) 步进器按钮在 .list（overflow:hidden）内，伪元素有裁剪风险，
+ *    直接给 88rpx 实际尺寸（与 .mode-elder 下同控件的规格一致）。 */
+.switch.sg-hit-sq { position: relative; }
+.switch.sg-hit-sq::before {
+  content: ""; position: absolute; top: 4rpx; left: 4rpx; z-index: 1;
+  width: 44rpx; height: 44rpx; border-radius: 50%;
+  background: var(--white); box-shadow: 0 2rpx 6rpx rgba(0, 0, 0, 0.18);
+  transition: transform var(--dur-normal) var(--ease-spring);
+}
+.switch.sg-hit-sq.is-on::before { transform: translateX(36rpx); }
+.switch.sg-hit-sq::after {
+  content: ""; position: absolute; left: 50%; top: 50%;
+  width: 88rpx; height: 88rpx;
+  min-width: 100%; min-height: 100%;
+  transform: translate(-50%, -50%);
+  background: transparent; box-shadow: none; border-radius: 0;
+}
+.ui-check-row, .ui-radio-row { min-height: 88rpx; }
+.ui-stepper-btn { width: 88rpx; height: 88rpx; }

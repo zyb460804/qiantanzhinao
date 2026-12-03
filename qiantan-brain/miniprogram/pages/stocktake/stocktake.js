@@ -1,12 +1,16 @@
 /** 库存盘点页面 — 核对实际库存，校准库存账本 */
 var app = getApp();
+var ui = require('../../utils/ui');
 var skinBehavior = require('../../utils/skin-behavior');
 var PermissionGate = require('../../utils/permission-gate');
+var TimeFormat = require('../../utils/time-format');
 
 /** 离线盘点提交队列的本地存储键。 */
 var OFFLINE_QUEUE_KEY = 'qt_stocktake_queue';
 /** 历史列表每页条数（与后端默认 limit 对齐）。 */
 var HISTORY_PAGE_SIZE = 10;
+// R2 G4：分区配置本机缓存键（由摊位设置页写入，本页零新增请求）。
+var ZONE_CONFIG_KEY = 'qt_zone_config';
 
 Page({
   behaviors: [skinBehavior],
@@ -47,7 +51,18 @@ Page({
     blindMode: false,
     showAdjustReport: false,
     adjustTimeText: '',
+    // R2 G4：按区盘点（纯前端过滤，不改提交结构 / 断点续盘）
+    zones: [], zoneAssignments: {}, zoneChips: [], zoneFilter: '', zoneVisibleCount: 0,
   },
+
+  onUnload: function () {
+
+    // 统一清理本页可能存在的 timer 句柄与网络监听（utils/page-cleanup）
+
+    require('../../utils/page-cleanup').cleanup(this);
+
+  },
+
 
   onLoad: function () {
     // 页面加载，不自动开始盘点
@@ -57,6 +72,7 @@ Page({
     if (!PermissionGate.guard('inventory_adjust')) return;
     var self = this;
     this.applySkinClass(app.resolveSkin());
+    this.loadZoneConfig();
     if (this.data.activeTab === 'history') {
       this.loadHistory(false);
     } else if (!this.data.sessionId && !this.data.completed) {
@@ -104,18 +120,15 @@ Page({
     // P1 修复：盘点进行中切 Tab 时不再强制取消。后端 in_progress 会话长期保留，
     // 已提交项已持久化；下次切回时 onShow 自动恢复。仅提示用户先保存未提交数据。
     if (this.data.sessionId && !this.data.completed && tab !== 'stocktake') {
-      wx.showModal({
+      ui.confirm({
         title: '暂停盘点？',
         content: '当前盘点进度会保留，可随时切回继续。未提交的数据建议先保存。',
         confirmText: '暂停并切换',
-        cancelText: '留在这里',
-        confirmColor: '#d93a2b',
-        success: function (res) {
-          if (res.confirm) {
-            self.setData({ activeTab: tab });
-            if (tab === 'history') self.loadHistory(false);
-          }
-        },
+        cancelText: '留在这里'
+      }).then(function (ok) {
+        if (!ok) return;
+        self.setData({ activeTab: tab });
+        if (tab === 'history') self.loadHistory(false);
       });
       return;
     }
@@ -127,6 +140,72 @@ Page({
 
 
   // ── 开始盘点 ─────────────────────────────────────────
+
+  // ── R2 G4 · 按区盘点（纯前端过滤，不改提交结构 / 断点续盘）──
+
+  /** 从本机缓存读分区配置（零请求）；缺省 / 脏数据一律降级为空值。 */
+  loadZoneConfig: function () {
+    var self = this;
+    var cfg = {};
+    try { cfg = wx.getStorageSync(ZONE_CONFIG_KEY) || {}; } catch (e) { cfg = {}; }
+    var zones = [];
+    if (cfg && Array.isArray(cfg.zones)) {
+      zones = cfg.zones.filter(function (z) {
+        return z && typeof z.id === 'string' && z.id && typeof z.name === 'string' && z.name;
+      }).map(function (z) { return { id: z.id, name: z.name }; });
+    }
+    var assignments = {};
+    if (cfg && cfg.zone_assignments && typeof cfg.zone_assignments === 'object'
+        && !Array.isArray(cfg.zone_assignments)) {
+      assignments = cfg.zone_assignments;
+    }
+    // G4 补充：分区只由摊位设置页写缓存（权威源在后端 preferences），换设备 /
+    // 员工设备缓存为空时按区盘点会静默消失。缓存无分区时惰性拉一次 preferences
+    // 回填缓存后重刷（每次进页至多尝试一次，失败静默沿用空分区态）。
+    if (!zones.length && !this._zoneSyncTried) {
+      this._zoneSyncTried = true;
+      app.request({ url: '/auth/me/preferences', silentError: true }).then(function (prefs) {
+        if (!prefs) return;
+        var z = Array.isArray(prefs.zones) ? prefs.zones : [];
+        var a = (prefs.zone_assignments && typeof prefs.zone_assignments === 'object'
+          && !Array.isArray(prefs.zone_assignments)) ? prefs.zone_assignments : {};
+        try { wx.setStorageSync(ZONE_CONFIG_KEY, { zones: z, zone_assignments: a }); } catch (e) {}
+        self.loadZoneConfig();
+      }).catch(function () { /* 回填失败静默：沿用空分区态，可去摊位设置页配置 */ });
+    }
+    var chips = [{ id: '', name: '全部', _key: 'all' }].concat(zones.map(function (z) {
+      return { id: z.id, name: z.name, _key: z.id };
+    }));
+    var filter = this.data.zoneFilter || '';
+    var ids = zones.map(function (z) { return z.id; });
+    if (filter && ids.indexOf(filter) < 0) filter = '';
+    self.setData({
+      zones: zones, zoneAssignments: assignments,
+      zoneChips: chips, zoneFilter: filter,
+    }, function () { self._applyZoneVisibility(); });
+  },
+
+  /**
+   * 按区盘点 = 只给非选中分区的项打 _zoneHidden 显示标记。
+   * 不改变 stocktakeItems 的长度 / 顺序 / index，所有提交 / 完成 /
+   * 断点续盘逻辑（用全量 index）零改动；仅新增布尔字段用于渲染。
+   */
+  _applyZoneVisibility: function () {
+    var zf = this.data.zoneFilter;
+    var za = this.data.zoneAssignments || {};
+    var visible = 0;
+    var items = (this.data.stocktakeItems || []).map(function (it) {
+      var hidden = !!zf && za[String(it.product_id)] !== zf;
+      if (!hidden) visible += 1;
+      return Object.assign({}, it, { _zoneHidden: hidden });
+    });
+    this.setData({ stocktakeItems: items, zoneVisibleCount: visible });
+  },
+
+  changeZoneFilter: function (e) {
+    var self = this;
+    self.setData({ zoneFilter: e.currentTarget.dataset.zone || '' }, function () { self._applyZoneVisibility(); });
+  },
 
   _applySessionData: function (data) {
     var self = this;
@@ -143,12 +222,13 @@ Page({
           item_id: item.item_id,
         };
       }
+      var bookQty = Number(item.book_qty != null ? item.book_qty : (item.system_qty != null ? item.system_qty : item.system_stock)) || 0;
       return {
         item_id: item.item_id,
         product_id: item.product_id,
         product_name: item.product_name,
         unit: item.unit || '斤',
-        book_qty: Number(item.book_qty) || 0,
+        book_qty: bookQty,
         // P1 修复：后端已下发 avg_cost，离线时回退 unit_cost 字段。
         avg_cost: Number(item.avg_cost || item.unit_cost) || 0,
         actual_qty: submitted ? String(item.actual_qty) : '',
@@ -172,6 +252,8 @@ Page({
       progressPercent: 0,
     }, function () {
       self._recalcSummary();
+      // R2 G4：恢复会话后按分区重算可见性（不改全量 items / index）。
+      self._applyZoneVisibility();
     });
   },
 
@@ -211,7 +293,16 @@ Page({
     });
   },
 
-  // ── 输入实际数量 ─────────────────────────────────────────
+  // ── 输入实际数量与 t-stepper 联动 ───────────────────────
+
+  onStepperChange: function (event) {
+    var index = event.currentTarget.dataset.index;
+    var value = event.detail.value;
+    this.inputActualQty({
+      currentTarget: { dataset: { index: index } },
+      detail: { value: String(value) }
+    });
+  },
 
   inputActualQty: function (event) {
     var self = this;
@@ -281,7 +372,10 @@ Page({
   _submitItem: function (index) {
     var self = this;
     var item = this.data.stocktakeItems[index];
-    if (this.data.submitting) return;
+    if (!item) return;
+    var pidKey = String(item.product_id);
+    if (!this._submittingPids) this._submittingPids = {};
+    if (this._submittingPids[pidKey]) return;
     var actualNum = parseFloat(item.actual_qty);
     if (isNaN(actualNum) || item.actual_qty === '' || actualNum < 0) {
       wx.showToast({ title: '实盘数量必须是非负数', icon: 'none' });
@@ -294,11 +388,11 @@ Page({
       return;
     }
     var reason = (item.variance === 0 || item.variance === null) ? 'unknown' : (item.reason || 'unknown');
-    this.setData({ submitting: true });
+    this._submittingPids[pidKey] = true;
     // 乐观更新：立即标记 UI 为提交中
     var items = self.data.stocktakeItems.slice();
-    items[index]._submitting = true;
-    self.setData({ stocktakeItems: items });
+    items[index] = Object.assign({}, items[index], { _submitting: true });
+    self.setData({ stocktakeItems: items, submitting: true });
 
     app.request({
       url: '/inventory/stocktake/' + this.data.sessionId + '/submit',
@@ -309,26 +403,36 @@ Page({
         variance_reason: reason,
       }
     }).then(function (data) {
-      var items = self.data.stocktakeItems.slice();
-      items[index].submitted = true;
-      items[index]._submitting = false;
-      items[index].variance = data.variance;
-      var submittedMap = self.data.submittedMap;
+      delete self._submittingPids[pidKey];
+      var stillSubmitting = Object.keys(self._submittingPids).length > 0;
+      var nextItems = self.data.stocktakeItems.slice();
+      if (nextItems[index]) {
+        nextItems[index] = Object.assign({}, nextItems[index], {
+          submitted: true,
+          _submitting: false,
+          variance: data.variance,
+        });
+      }
+      var submittedMap = Object.assign({}, self.data.submittedMap);
       submittedMap[item.product_id] = {
         actual_qty: data.actual_qty,
         variance: data.variance,
         reason: reason,
         item_id: data.item_id,
       };
-      self.setData({ stocktakeItems: items, submittedMap: submittedMap, submitting: false });
+      self.setData({ stocktakeItems: nextItems, submittedMap: submittedMap, submitting: stillSubmitting });
       // 提交成功后清除该商品对应的离线缓存（如有）。
       self._removePendingSubmit(self.data.sessionId, item.product_id);
       self._recalcSummary();
     }).catch(function (err) {
+      delete self._submittingPids[pidKey];
+      var stillSubmitting = Object.keys(self._submittingPids).length > 0;
       console.error('Submit item fail:', err);
       var failedItems = self.data.stocktakeItems.slice();
-      if (failedItems[index]) failedItems[index]._submitting = false;
-      self.setData({ stocktakeItems: failedItems, submitting: false });
+      if (failedItems[index]) {
+        failedItems[index] = Object.assign({}, failedItems[index], { _submitting: false });
+      }
+      self.setData({ stocktakeItems: failedItems, submitting: stillSubmitting });
       // 只有网络/服务端暂时性失败才入离线队列；业务校验失败（400/409/422）
       // 再重试也只会一直失败，必须当场把后端原因告诉摊主。
       var transient = !err || err.type === 'network_error' || err.type === 'server_error';
@@ -349,20 +453,42 @@ Page({
 
   submitAllItems: function () {
     var self = this;
-    if (this.data.submitting || this.data.completing) return;
-    var items = this.data.stocktakeItems;
+    if (this.data.completing) return;
+    var items = (this.data.stocktakeItems || []).slice();
+    var hasUnfilled = items.some(function (item) {
+      return !item.submitted && (item.actual_qty === '' || isNaN(parseFloat(item.actual_qty)));
+    });
+    if (hasUnfilled) {
+      items = items.map(function (item) {
+        if (!item.submitted && (item.actual_qty === '' || isNaN(parseFloat(item.actual_qty)))) {
+          var bookQty = Number(item.book_qty) || 0;
+          return Object.assign({}, item, {
+            actual_qty: String(bookQty),
+            variance: 0,
+            reason: item.reason || 'unknown',
+          });
+        }
+        return item;
+      });
+      this.setData({ stocktakeItems: items });
+    }
     var pending = items.filter(function (item) {
       return !item.submitted && item.actual_qty !== '' && !isNaN(parseFloat(item.actual_qty));
     });
     if (pending.length === 0) {
       wx.showToast({ title: '没有可保存的项', icon: 'none' });
-      return;
+      return Promise.resolve();
     }
     // 本地先校验，避免无效请求
     for (var i = 0; i < pending.length; i++) {
-      if (parseFloat(pending[i].actual_qty) < 0) {
+      var qtyNum = Number(pending[i].actual_qty);
+      if (!isFinite(qtyNum) || qtyNum < 0) {
         wx.showToast({ title: '实盘数量必须是非负数', icon: 'none' });
-        return;
+        return Promise.resolve();
+      }
+      if (qtyNum > 100000) {
+        wx.showToast({ title: '实盘数量超出上限（≤10万）', icon: 'none' });
+        return Promise.resolve();
       }
     }
     this.setData({ submitting: true });
@@ -370,14 +496,14 @@ Page({
       items: pending.map(function (item) {
         return {
           product_id: item.product_id,
-          actual_qty: parseFloat(item.actual_qty),
+          actual_qty: Number(item.actual_qty),
           variance_reason: (item.variance === 0 || item.variance === null)
             ? 'unknown'
             : (item.reason || 'unknown'),
         };
       }),
     };
-    app.request({
+    return app.request({
       url: '/inventory/stocktake/' + this.data.sessionId + '/submit-batch',
       method: 'POST',
       data: payload,
@@ -386,16 +512,21 @@ Page({
       var okByPid = {};
       var failCount = 0;
       results.forEach(function (r) {
-        if (r.status === 'ok') okByPid[r.product_id] = r;
+        if (r.status === 'ok') okByPid[String(r.product_id)] = r;
         else failCount += 1;
       });
       var newItems = self.data.stocktakeItems.map(function (item) {
-        var r = okByPid[item.product_id];
+        var r = okByPid[String(item.product_id)];
         if (r) {
+          var nextVar = r.variance !== undefined && r.variance !== null
+            ? Number(r.variance)
+            : (item.variance !== null && item.variance !== undefined
+              ? Number(item.variance)
+              : Math.round(((Number(item.actual_qty) || 0) - (Number(item.book_qty) || 0)) * 100) / 100);
           return Object.assign({}, item, {
             submitted: true,
             _submitting: false,
-            variance: r.variance,
+            variance: nextVar,
           });
         }
         return item;
@@ -403,21 +534,27 @@ Page({
       var submittedMap = Object.assign({}, self.data.submittedMap);
       Object.keys(okByPid).forEach(function (pid) {
         var r = okByPid[pid];
-        submittedMap[pid] = {
-          actual_qty: r.actual_qty,
-          variance: r.variance,
+        var matchedItem = self.data.stocktakeItems.find(function (x) { return String(x.product_id) === String(pid); });
+        var actVal = r.actual_qty !== undefined ? r.actual_qty : (matchedItem ? Number(matchedItem.actual_qty) : 0);
+        var varVal = r.variance !== undefined && r.variance !== null
+          ? Number(r.variance)
+          : (matchedItem && matchedItem.variance !== null ? Number(matchedItem.variance) : 0);
+        submittedMap[r.product_id] = {
+          actual_qty: actVal,
+          variance: varVal,
           reason: '',
           item_id: r.item_id,
         };
       });
+      var stillSubmitting = !!(self._submittingPids && Object.keys(self._submittingPids).length > 0);
       self.setData({
         stocktakeItems: newItems,
         submittedMap: submittedMap,
-        submitting: false,
+        submitting: stillSubmitting,
       });
       // 成功项从离线队列清除
       Object.keys(okByPid).forEach(function (pid) {
-        self._removePendingSubmit(self.data.sessionId, Number(pid));
+        self._removePendingSubmit(self.data.sessionId, okByPid[pid].product_id);
       });
       self._recalcSummary();
       var okCount = Object.keys(okByPid).length;
@@ -428,8 +565,17 @@ Page({
       }
     }).catch(function (err) {
       console.error('Batch submit fail:', err);
-      self.setData({ submitting: false });
-      wx.showToast({ title: self._errorText(err, '批量保存失败'), icon: 'none' });
+      var stillSubmitting = !!(self._submittingPids && Object.keys(self._submittingPids).length > 0);
+      self.setData({ submitting: stillSubmitting });
+      var transient = !err || err.type === 'network_error' || err.type === 'server_error';
+      if (transient) {
+        payload.items.forEach(function (entry) {
+          self._savePendingSubmit(self.data.sessionId, entry);
+        });
+        wx.showToast({ title: '网络异常，已暂存到本地，联网后自动重试', icon: 'none' });
+      } else {
+        wx.showToast({ title: self._errorText(err, '批量保存失败'), icon: 'none' });
+      }
     });
   },
 
@@ -441,11 +587,16 @@ Page({
       var queue = wx.getStorageSync(OFFLINE_QUEUE_KEY) || [];
       // 按 session_id + product_id 去重，保留最新
       queue = queue.filter(function (it) {
-        return !(it.session_id === sessionId && it.product_id === payload.product_id);
+        return !(it.session_id === sessionId && String(it.product_id) === String(payload.product_id));
       });
-      queue.push(Object.assign({ session_id: sessionId }, payload, {
+      var mid = (app && typeof app.getMerchantId === 'function' ? app.getMerchantId() : null) || '';
+      queue.push(Object.assign({ session_id: sessionId, merchant_id: mid }, payload, {
         queued_at: Date.now(),
       }));
+      // BUG-M06：容量上限 500 条修剪，防撑爆微信单键 1MB Storage
+      if (queue.length > 500) {
+        queue = queue.slice(-500);
+      }
       wx.setStorageSync(OFFLINE_QUEUE_KEY, queue);
     } catch (e) {
       console.warn('Save pending submit fail:', e);
@@ -456,7 +607,7 @@ Page({
     try {
       var queue = wx.getStorageSync(OFFLINE_QUEUE_KEY) || [];
       var next = queue.filter(function (it) {
-        return !(it.session_id === sessionId && it.product_id === productId);
+        return !(it.session_id === sessionId && String(it.product_id) === String(productId));
       });
       if (next.length !== queue.length) wx.setStorageSync(OFFLINE_QUEUE_KEY, next);
     } catch (e) {
@@ -485,7 +636,10 @@ Page({
     } catch (e) {
       return Promise.resolve();
     }
-    var pending = queue.filter(function (it) { return it.session_id === sessionId; });
+    var mid = (app && typeof app.getMerchantId === 'function' ? app.getMerchantId() : null) || '';
+    var pending = queue.filter(function (it) {
+      return it.session_id === sessionId && (!it.merchant_id || it.merchant_id === mid);
+    });
     if (pending.length === 0) return Promise.resolve();
     // 串行重试，避免并发覆盖
     return pending.reduce(function (chain, item) {
@@ -566,6 +720,10 @@ Page({
   completeStocktake: function () {
     var self = this;
     if (this.data.completing) return;
+    if (this._submittingPids && Object.keys(this._submittingPids).length > 0) {
+      wx.showToast({ title: '正在保存盘点数据，请稍候', icon: 'none' });
+      return;
+    }
     // 空盘点单（如恢复了一个没有商品的历史会话）不允许直接完成，避免提交空单
     if (!this.data.stocktakeItems.length) {
       wx.showToast({ title: '当前盘点单没有商品，请点「开始盘点」重新生成', icon: 'none' });
@@ -706,12 +864,13 @@ Page({
 
   _formatDate: function (dateStr) {
     if (!dateStr) return '';
-    var d = new Date(dateStr);
-    if (isNaN(d.getTime())) return dateStr;
-    var month = d.getMonth() + 1;
-    var day = d.getDate();
-    var hour = d.getHours();
-    var minute = d.getMinutes();
+    var ts = TimeFormat.parseUtc(dateStr);
+    if (isNaN(ts)) return dateStr;
+    var d = new Date(ts + 8 * 3600 * 1000);
+    var month = d.getUTCMonth() + 1;
+    var day = d.getUTCDate();
+    var hour = d.getUTCHours();
+    var minute = d.getUTCMinutes();
     var timeStr = (hour < 10 ? '0' : '') + hour + ':' + (minute < 10 ? '0' : '') + minute;
     return month + '月' + day + '日 ' + timeStr;
   },
@@ -738,6 +897,7 @@ Page({
       lossAmount: 0,
       notes: '',
       progressPercent: 0,
+      zoneVisibleCount: 0,
     });
   },
 
@@ -795,8 +955,13 @@ Page({
     wx.setClipboardData({
       data: lines.join('\n'),
       success: function () {
+        try { require('../../utils/haptic').medium(); } catch (e) {}
         wx.showToast({ title: '调平凭证已复制', icon: 'success' });
       }
     });
+  },
+
+  copyAdjustText: function () {
+    return this.copyAdjustReportText();
   }
 });

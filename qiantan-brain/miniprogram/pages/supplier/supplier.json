@@ -1,6 +1,7 @@
 {
   "usingComponents": {
-    "mascot": "/components/mascot/mascot"
+    "mascot": "/components/mascot/mascot",
+    "empty-illust": "/components/empty-illust/empty-illust"
   },
   "navigationBarTitleText": "供应商管理",
   "enablePullDownRefresh": true

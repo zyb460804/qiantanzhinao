@@ -1,4 +1,4 @@
-<view class="page-shell cust-page {{skin}}">
+<view class="page-shell cust-page skin-{{skin}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <!-- 摊位招牌 -->
   <view class="cust-hero">
     <view class="cust-hero-row">
@@ -8,16 +8,20 @@
     <text class="cust-hero-sub">选好商品提交给摊主，摊主确认后到摊前付款取货</text>
   </view>
 
-  <!-- 加载态 -->
-  <view class="cust-empty" wx:if="{{loading}}">
-    <text>正在读取今日菜单…</text>
+  <!-- 首次加载：骨架屏（全局 .skeleton-wrap/.sk-* 现成类） -->
+  <view class="skeleton-wrap" wx:if="{{loading}}">
+    <t-skeleton theme="paragraph" rowCol="{{[{width:'60%'},{width:'40%'},{width:'100%',height:'190rpx'},{width:'100%',height:'190rpx'}]}}" loading="{{true}}" />
   </view>
 
-  <!-- 错误态 -->
-  <view class="cust-empty" wx:elif="{{loadError}}">
-    <text class="cust-empty-err">{{errorMsg}}</text>
-    <view class="cust-retry" bindtap="loadMenu">重新加载</view>
-  </view>
+  <!-- 错误态：带原因与下一步引导 -->
+  <t-empty wx:elif="{{loadError}}">
+    <mascot slot="image" size="md" mood="think" />
+    <view slot="description">
+      <text class="empty-title">菜单没读出来</text>
+      <text class="empty-desc">{{errorMsg || '网络异常或点单码已失效，请重新扫码，或点下方重试'}}</text>
+    </view>
+    <button slot="action" class="btn-primary btn-sm" bindtap="loadMenu">重新加载</button>
+  </t-empty>
 
   <block wx:else>
     <!-- 品类 chips -->
@@ -36,45 +40,59 @@
     </scroll-view>
 
     <!-- 菜单列表 -->
+    <!-- 菜单列表 -->
     <view class="cust-list">
       <block wx:for="{{menuItems}}" wx:key="product_id">
-        <view class="cust-item card" wx:if="{{activeCategory === '全部' || item.group === activeCategory}}">
+        <view class="cust-item card {{item.soldOut || (item.stock_qty != null && item.stock_qty <= 0) ? 'cust-item--soldout' : ''}}" wx:if="{{activeCategory === '全部' || item.group === activeCategory}}">
           <view class="cust-item-main">
             <text class="cust-item-name">{{item.name}}</text>
             <view class="cust-item-price-row">
-              <text class="cust-item-price">¥{{item.price}}</text>
+              <text class="cust-item-price">¥{{item.priceText}}</text>
               <text class="cust-item-unit">/{{item.unit}}</text>
-              <text class="cust-item-orig" wx:if="{{item.original_price}}">¥{{item.original_price}}</text>
-              <text class="cust-item-promo" wx:if="{{item.original_price}}">特价</text>
+              <text class="cust-item-orig" wx:if="{{item.original_price}}">¥{{item.originalText}}</text>
+              <t-tag theme="danger" size="small" variant="light" wx:if="{{item.original_price}}">特价</t-tag>
             </view>
-            <text class="cust-item-stock">今日余量 {{item.stock_qty}}{{item.unit}}</text>
+            <text class="cust-item-stock cust-item-stock--soldout" wx:if="{{item.soldOut || (item.stock_qty != null && item.stock_qty <= 0)}}">今日已售罄</text>
+            <text class="cust-item-stock" wx:else>今日余量 {{item.stock_qty != null ? item.stock_qty : '充足'}}{{item.stock_qty != null ? item.unit : ''}}</text>
           </view>
-          <view class="cust-add" data-index="{{index}}" bindtap="addToCart">＋</view>
+          <view class="cust-item-act">
+            <t-tag wx:if="{{item.soldOut || (item.stock_qty != null && item.stock_qty <= 0)}}" theme="default" size="small" variant="light">已售罄</t-tag>
+            <view wx:elif="{{!cartQtyMap[item.product_id]}}" class="cust-add" data-id="{{item.product_id}}" bindtap="addToCart">＋</view>
+            <t-stepper wx:else value="{{cartQtyMap[item.product_id]}}" min="0" max="{{item.maxStock != null ? item.maxStock : (item.stock_qty != null ? item.stock_qty : 99)}}" integer="{{false}}" theme="filled" data-id="{{item.product_id}}" bind:change="onStepperChange" />
+          </view>
         </view>
       </block>
-      <view class="cust-empty" wx:if="{{menuItems.length === 0}}">
-        <text>今日暂无可售商品，欢迎明天再来</text>
-      </view>
+      <!-- 空态：中文提示 + 引导动作（loadMenu 已在本页 js 定义） -->
+      <t-empty wx:if="{{menuItems.length === 0}}">
+        <mascot slot="image" size="md" mood="idle" />
+        <view slot="description">
+          <text class="empty-title">今日暂无可售商品</text>
+          <text class="empty-desc">摊主还没上今日菜单，稍后再来看看，也可点下方刷新</text>
+        </view>
+        <button slot="action" class="btn-secondary btn-sm" bindtap="loadMenu">刷新菜单</button>
+      </t-empty>
     </view>
 
-    <!-- 我的选单（购物车） -->
-    <view class="cust-cart card" wx:if="{{cartCount > 0}}">
-      <view class="cust-cart-head">
-        <text class="cust-cart-title">我的选单</text>
-        <text class="cust-cart-clear" bindtap="clearCart">清空</text>
-      </view>
-      <view class="cust-cart-row" wx:for="{{cart}}" wx:key="product_id">
-        <view class="cust-cart-main">
-          <text class="cust-cart-name">{{item.name}}</text>
-          <text class="cust-cart-sub">¥{{item.price}}/{{item.unit}}</text>
+    <!-- 购物车底抽 (TDesign t-popup) -->
+    <t-popup visible="{{showCartPopup}}" placement="bottom" bind:visible-change="closeCartPopup">
+      <view class="cust-cart-popup">
+        <view class="cust-cart-head">
+          <text class="cust-cart-title">我的选单 ({{cartCount}}项)</text>
+          <text class="cust-cart-clear" bindtap="clearCart">清空选单</text>
         </view>
-        <view class="cust-qty">
-          <view class="cust-qty-btn" data-index="{{index}}" data-delta="-1" bindtap="changeQty">−</view>
-          <text class="cust-qty-text" data-index="{{index}}" bindtap="editQty">{{item.quantity}}{{item.unit}}</text>
-          <view class="cust-qty-btn" data-index="{{index}}" data-delta="1" bindtap="changeQty">＋</view>
-        </view>
+        <scroll-view scroll-y class="cust-cart-scroll">
+          <view class="cust-cart-row" wx:for="{{cart}}" wx:key="product_id">
+            <view class="cust-cart-main">
+              <text class="cust-cart-name">{{item.name}}</text>
+              <text class="cust-cart-sub">¥{{item.priceText}}/{{item.unit}}</text>
+            </view>
+            <view class="cust-qty">
+              <t-stepper value="{{item.quantity}}" min="0" max="{{item.stockQty != null ? item.stockQty : 99}}" integer="{{false}}" theme="filled" data-id="{{item.product_id}}" bind:change="onStepperChange" />
+            </view>
+          </view>
+        </scroll-view>
       </view>
-    </view>
+    </t-popup>
 
     <!-- 顾客留言 -->
     <view class="cust-note card" wx:if="{{cartCount > 0}}">
@@ -95,15 +113,21 @@
 
     <!-- 吸底结算栏 -->
     <view class="cust-bar" wx:if="{{cartCount > 0}}">
-      <view class="cust-bar-clear" bindtap="clearCart">清空</view>
-      <view class="cust-bar-sum">
-        <text class="cust-bar-label">共 {{cartCount}} 项</text>
-        <text class="cust-bar-amount">¥{{totalText}}</text>
+      <view class="cust-bar-cart-icon" bindtap="toggleCartPopup">
+        <t-badge count="{{cartCount}}">
+          <view class="cust-cart-bag"><icon name="cart" size="md" color="var(--green-700)" /></view>
+        </t-badge>
       </view>
-      <button class="cust-bar-submit" disabled="{{submitting}}" loading="{{submitting}}" bindtap="submitOrder">
+      <view class="cust-bar-sum" bindtap="toggleCartPopup">
+        <text class="cust-bar-amount">¥{{totalText}}</text>
+        <text class="cust-bar-label">选单明细 ›</text>
+      </view>
+      <t-button theme="primary" size="large" disabled="{{submitting}}" loading="{{submitting}}" bindtap="submitOrder" t-class="cust-bar-submit-btn">
         {{submitting ? '提交中…' : '提交给摊主'}}
-      </button>
+      </t-button>
     </view>
     <view class="cust-bar-placeholder" wx:if="{{cartCount > 0}}"></view>
   </block>
 </view>
+
+<ui-host id="ui-host" />

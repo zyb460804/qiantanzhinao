@@ -21,7 +21,7 @@
       </view>
       <view class="pr-stat">
         <text class="pr-stat-num">{{heroStats.weekCount}}</text>
-        <text class="pr-stat-label">两周预订笔数</text>
+        <text class="pr-stat-label">近期预订笔数</text>
       </view>
     </view>
   </view>
@@ -43,35 +43,43 @@
     <text class="pr-add-text">记一笔预订（微信群留言转待办）</text>
   </view>
 
-  <!-- 加载/错误/空态 -->
-  <view wx:if="{{loading}}" class="pr-empty"><text>预订加载中…</text></view>
-  <view wx:elif="{{loadError}}" class="pr-empty">
-    <text class="pr-empty-title">加载失败</text>
-    <text class="pr-empty-desc">下拉重试或检查网络</text>
+  <!-- 首次加载：骨架屏（全局 .skeleton-wrap/.sk-* 现成类） -->
+  <view wx:if="{{loading}}" class="skeleton-wrap">
+    <view class="sk-hero"><view class="sk-line w60"></view><view class="sk-line w40"></view></view>
+    <view class="sk-card tall"></view>
+    <view class="sk-card"></view>
   </view>
-  <view wx:elif="{{filteredItems.length === 0}}" class="pr-empty">
-    <text class="pr-empty-title">{{statusFilter === 'pending' ? '没有待取的预订' : '这里还没有记录'}}</text>
-    <text class="pr-empty-desc">群里有人喊「给我留两斤」？点上面「记一笔预订」</text>
+  <!-- 错误态：带原因与下一步引导（loadPreorders 已在本页 js 定义） -->
+  <view wx:elif="{{loadError}}" class="empty-state">
+    <t-empty icon="error-circle" description="预订没加载出来">
+      <t-button slot="action" theme="primary" size="medium" bindtap="loadPreorders">重新加载</t-button>
+    </t-empty>
+  </view>
+  <!-- 空态：中文提示 + 引导动作（openForm 已在本页 js 定义） -->
+  <view wx:elif="{{filteredItems.length === 0}}" class="empty-state">
+    <t-empty icon="order" description="{{statusFilter === 'pending' ? '没有待取的预订' : '这里还没有记录'}}">
+      <t-button slot="action" theme="primary" size="medium" bindtap="openForm">记一笔预订</t-button>
+    </t-empty>
   </view>
 
   <!-- 预订单卡片列表 -->
   <view class="pr-list">
-    <view wx:for="{{filteredItems}}" wx:key="id" class="pr-card status-{{item.status}}">
+    <view wx:for="{{filteredItems}}" wx:key="id" class="pr-card card card--ticket status-{{item.status}}">
       <view class="pr-card-head">
         <text class="pr-customer">{{item.customer_name}}</text>
-        <text class="pr-pickup-badge {{item.pickupTone}}">{{item.pickupLabel}}</text>
-        <text class="pr-status-badge tone-{{item.statusTone}}">{{item.statusLabel}}</text>
+        <t-tag theme="{{(item.pickupTone === 'hot' || item.pickupTone === 'overdue') ? 'danger' : item.pickupTone === 'today' ? 'warning' : 'primary'}}" variant="light">{{item.pickupLabel}}</t-tag>
+        <t-tag theme="{{(item.statusTone === 'ok' || item.statusTone === 'good') ? 'success' : item.statusTone === 'warn' ? 'warning' : item.statusTone === 'tomato' ? 'danger' : 'default'}}" variant="outline">{{item.statusLabel}}</t-tag>
       </view>
       <view class="pr-card-body">
         <text class="pr-item">{{item.item_name}}<text class="pr-qty"> ×{{item.quantity}}{{item.unit}}</text></text>
         <text wx:if="{{item.amountText}}" class="pr-amount">{{item.amountText}}</text>
       </view>
       <text wx:if="{{item.note}}" class="pr-note">“{{item.note}}”</text>
-      <view wx:if="{{item.status === 'pending'}}" class="pr-actions">
-        <view wx:if="{{item.sku_id}}" class="pr-btn primary" data-id="{{item.id}}" bindtap="settlePreorder">客到了 · 去结算</view>
-        <view wx:else class="pr-btn primary" data-id="{{item.id}}" bindtap="fulfillPreorder">客到了 · 核销</view>
-        <view wx:if="{{item.sku_id}}" class="pr-btn ghost" data-id="{{item.id}}" bindtap="fulfillPreorder">仅核销</view>
-        <view class="pr-btn ghost" data-id="{{item.id}}" bindtap="cancelPreorder">取消</view>
+      <view wx:if="{{item.status === 'pending'}}" class="pr-actions" style="display: flex; gap: 16rpx; margin-top: 16rpx; flex-wrap: wrap;">
+        <t-button wx:if="{{item.sku_id}}" theme="primary" size="small" data-id="{{item.id}}" bindtap="settlePreorder">客到了 · 去结算</t-button>
+        <t-button wx:else theme="primary" size="small" data-id="{{item.id}}" bindtap="fulfillPreorder">客到了 · 核销</t-button>
+        <t-button wx:if="{{item.sku_id}}" theme="light" size="small" data-id="{{item.id}}" bindtap="fulfillPreorder">仅核销</t-button>
+        <t-button theme="danger" variant="outline" size="small" data-id="{{item.id}}" bindtap="cancelPreorder">取消</t-button>
       </view>
     </view>
   </view>
@@ -119,24 +127,27 @@
           <input class="pr-input" type="digit" placeholder="3" placeholder-class="pr-placeholder"
                  value="{{form.quantity}}" data-field="quantity" bindinput="onFieldInput" />
         </view>
-        <picker class="pr-field half" range="{{units}}" bindchange="pickUnit">
+        <view class="pr-field half" bindtap="pickUnit">
           <text class="pr-label">单位</text>
           <view class="pr-input pr-picker-value">{{form.unit}} ▾</view>
-        </picker>
+        </view>
       </view>
-      <picker class="pr-field" mode="date" start="{{dateStart}}" value="{{form.pickup_date}}" bindchange="pickDate">
+      <view class="pr-field" bindtap="pickPickupDate">
         <text class="pr-label">哪天来取</text>
         <view class="pr-input pr-picker-value">{{form.pickup_date || '选日期（默认明天）'}} ▾</view>
-      </picker>
+      </view>
       <view class="pr-field">
         <text class="pr-label">备注</text>
         <input class="pr-input" placeholder="如：要嫩的 / 红壳的 / 早上来拿" placeholder-class="pr-placeholder"
                value="{{form.note}}" data-field="note" bindinput="onFieldInput" />
       </view>
 
-      <button class="pr-submit-btn {{submitting ? 'disabled' : ''}}" bindtap="submitPreorder" loading="{{submitting}}">
-        登记这笔预订
-      </button>
+      <view style="margin-top: 32rpx;">
+        <t-button theme="primary" size="large" block="{{true}}" loading="{{submitting}}" disabled="{{submitting}}" bindtap="submitPreorder">
+          登记这笔预订
+        </t-button>
+      </view>
     </view>
   </view>
 </view>
+<ui-host id="ui-host" />

@@ -4,7 +4,13 @@
     "voice-button": "/components/voice-button/voice-button",
     "record-card": "/components/record-card/record-card",
     "icon": "/components/icon/icon",
-    "mascot": "/components/mascot/mascot"
+    "mascot": "/components/mascot/mascot",
+    "t-popup": "tdesign-miniprogram/popup/popup",
+    "t-stepper": "tdesign-miniprogram/stepper/stepper",
+    "t-tag": "tdesign-miniprogram/tag/tag",
+    "t-button": "tdesign-miniprogram/button/button",
+    "t-badge": "tdesign-miniprogram/badge/badge",
+    "t-empty": "tdesign-miniprogram/empty/empty"
   },
   "navigationBarBackgroundColor": "#FFFFFF",
   "navigationBarTextStyle": "black",

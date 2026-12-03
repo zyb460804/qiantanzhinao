@@ -6,7 +6,7 @@
   <view class="page-hero purchase-hero">
     <view class="row-between">
       <text class="eyebrow">采购验收</text>
-      <view class="elder-toggle-chip {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
+      <view class="elder-toggle-chip hit-44 {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
         <text>{{elderMode ? '✓ 大字关怀' : 'Aa 大字'}}</text>
       </view>
     </view>
@@ -14,48 +14,39 @@
     <text class="hero-desc">要进什么 → 货到验收 → 钱货两清</text>
   </view>
 
-  <!-- 流程分段导航：点击滚动到对应段 -->
-  <view class="p5-nav">
-    <view class="p5-nav-item {{!listData || listData.status === 'draft' ? 'on' : ''}} {{listData && listData.status !== 'draft' ? 'done' : ''}}" data-stage="a" bindtap="scrollToStage">
-      <view class="p5-nav-dot"></view><text>要进什么</text>
-    </view>
-    <view class="p5-nav-line {{listData && listData.status !== 'draft' ? 'lit' : ''}}"></view>
-    <view class="p5-nav-item {{acceptanceMode || (listData && (listData.status === 'confirmed' || listData.status === 'partial_arrival' || listData.status === 'accepted')) ? 'on' : ''}} {{listData && (listData.purchased_count > 0 || listData.status === 'stored' || listData.status === 'completed') ? 'done' : ''}}" data-stage="b" bindtap="scrollToStage">
-      <view class="p5-nav-dot"></view><text>货到验收</text>
-    </view>
-    <view class="p5-nav-line {{listData && (listData.purchased_count > 0 || listData.status === 'stored' || listData.status === 'completed') ? 'lit' : ''}}"></view>
-    <view class="p5-nav-item {{listData && (listData.purchased_count > 0 || listData.status === 'stored' || listData.status === 'completed') ? 'on' : ''}}" data-stage="c" bindtap="scrollToStage">
-      <view class="p5-nav-dot"></view><text>钱货两清</text>
-    </view>
+  <!-- 进货验货流程引导：采用 TDesign t-steps 引导（录入 -> 验货称重 -> 入库） -->
+  <view class="purchase-steps-wrap">
+    <t-steps current="{{currentStep}}" bind:change="onStepChange" theme="dot">
+      <t-step-item title="录入要进" content="定品定量" />
+      <t-step-item title="验货称重" content="过秤质检" />
+      <t-step-item title="入库两清" content="入库对账" />
+    </t-steps>
   </view>
 
-  <!-- Loading -->
-  <view wx:if="{{loading}}" class="purchase-skeleton">
-    <view class="skel-bar"><view class="skel-line title"></view><view class="skel-line medium"></view></view>
-    <view wx:for="{{[1,2,3]}}" wx:key="*this" class="skel-card"><view class="skel-line title"></view><view class="skel-line medium"></view><view class="skel-line"></view><view class="skel-line short"></view></view>
-  </view>
+  <!-- Loading：骨架屏统一走 TDesign t-skeleton（保留 wx:if 条件以衔接下方 wx:elif 链） -->
+  <t-skeleton wx:if="{{loading}}" class="skel-wrap" theme="paragraph" loading="{{true}}" />
 
   <!-- Empty（今日无清单 = 阶段A起点） -->
-  <view wx:elif="{{!listData}}" class="empty-state surface empty-purchase">
-    <block wx:if="{{loadError}}">
-      <mascot size="lg" mood="think"></mascot>
-      <text class="empty-title">采购清单加载失败</text>
-      <text class="empty-desc">网络不稳定，请重试</text>
-      <view class="two-btns">
-        <button class="btn-primary empty-action" bindtap="loadList" loading="{{loading}}">重新加载</button>
-        <button class="btn-secondary empty-action" bindtap="generateFromAdvice" loading="{{submitting}}">从AI建议生成</button>
-      </view>
-    </block>
-    <block wx:else>
-      <mascot size="lg" mood="idle"></mascot>
-      <text class="empty-title">今日还没有采购清单</text>
-      <text class="empty-desc">从AI建议生成，或手动录入采购清单</text>
-      <view class="two-btns">
-        <button class="btn-primary empty-action" bindtap="generateFromAdvice" loading="{{submitting}}">从AI建议生成</button>
-        <button class="btn-secondary empty-action" bindtap="showManualForm">手动录入</button>
-      </view>
-    </block>
-  </view>
+  <block wx:elif="{{!listData}}">
+    <view class="surface empty-purchase">
+      <t-empty wx:if="{{loadError}}" description="采购清单加载失败">
+        <mascot slot="image" size="lg" mood="think"></mascot>
+        <text slot="description" class="empty-desc">网络不稳定，请重试</text>
+        <view slot="action" class="two-btns">
+          <button class="btn-primary empty-action" bindtap="loadList" loading="{{loading}}">重新加载</button>
+          <button class="btn-secondary empty-action" bindtap="generateFromAdvice" loading="{{submitting}}">从AI建议生成</button>
+        </view>
+      </t-empty>
+      <t-empty wx:else description="今日还没有采购清单">
+        <mascot slot="image" size="lg" mood="idle"></mascot>
+        <text slot="description" class="empty-desc">从AI建议生成，或手动录入采购清单</text>
+        <view slot="action" class="two-btns">
+          <button class="btn-primary empty-action" bindtap="generateFromAdvice" loading="{{submitting}}">从AI建议生成</button>
+          <button class="btn-secondary empty-action" bindtap="showManualForm">手动录入</button>
+        </view>
+      </t-empty>
+    </view>
+  </block>
 
   <!-- List view -->
   <block wx:else>
@@ -112,10 +103,10 @@
           </view>
         </view>
 
-        <view wx:if="{{listData.items.length === 0}}" class="empty-state surface">
-          <text class="empty-icon">∅</text><text>清单为空</text>
-          <button class="btn-secondary empty-action" bindtap="generateFromAdvice">重新生成</button>
-        </view>
+        <t-empty wx:if="{{listData.items.length === 0}}" description="清单为空">
+          <icon slot="image" name="search" size="lg" color="var(--muted)"></icon>
+          <button slot="action" class="btn-secondary empty-action" bindtap="generateFromAdvice">重新生成</button>
+        </t-empty>
 
         <view wx:else class="purchase-list">
           <view wx:for="{{listData.items}}" wx:key="item_id" class="purchase-card {{item.status_class}}">
@@ -129,21 +120,29 @@
                   <text wx:if="{{item.supplier_name}}" class="supplier-badge">{{item.supplier_name}}</text>
                 </view>
                 <view wx:if="{{item.editable}}" class="card-actions">
-                  <text class="action-link" data-id="{{item.item_id}}" bindtap="pickSupplier">{{item.supplier_name ? '换' : '选供应商'}}</text>
-                  <text class="cancel-btn" data-id="{{item.item_id}}" bindtap="cancelItem">取消</text>
+                  <text class="action-link hit-44" data-id="{{item.item_id}}" bindtap="pickSupplier">{{item.supplier_name ? '换' : '选供应商'}}</text>
+                  <text class="cancel-btn hit-44" data-id="{{item.item_id}}" bindtap="cancelItem">取消</text>
                 </view>
                 <view wx:elif="{{item.status === 'purchased'}}" class="card-actions">
-                  <text class="action-link return" data-id="{{item.item_id}}" bindtap="openReturn">退货</text>
+                  <text class="action-link return hit-44" data-id="{{item.item_id}}" bindtap="openReturn">退货</text>
                 </view>
+              </view>
+
+              <!-- 供应商与批次信息采用 t-cell -->
+              <view class="purchase-item-cells-box">
+                <t-cell-group theme="card">
+                  <t-cell title="采购批次" note="{{listData.order_no || '当日批次'}}" left-icon="file-copy" />
+                  <t-cell title="供应商" note="{{item.supplier_name || '点击指定供应商'}}" arrow="{{item.editable}}" data-id="{{item.item_id}}" bindtap="pickSupplier" left-icon="user" />
+                </t-cell-group>
               </view>
 
               <view class="qty-row" wx:if="{{item.editable}}">
                 <view class="qty-field"><text class="qty-label">建议</text><text class="qty-rec">{{fmt.fixed(item.recommended_qty, 1)}}</text><text class="qty-unit">{{item.unit}}</text></view>
                 <view class="qty-sep">→</view>
-                <view class="qty-field">
-                  <text class="qty-label">实际</text>
-                  <input wx:if="{{editingItemId === item.item_id}}" class="qty-input" type="digit" value="{{item.actual_qty}}" data-id="{{item.item_id}}" data-field="qty" focus="{{true}}" bindinput="editQty" bindblur="saveItem" />
-                  <view wx:else class="qty-display" data-id="{{item.item_id}}" bindtap="startEdit"><text class="qty-actual">{{fmt.fixed(item.actual_qty, 1)}}</text><text class="qty-unit">{{item.unit}}</text></view>
+                <view class="qty-field qty-stepper-field">
+                  <text class="qty-label">实际订购</text>
+                  <t-stepper value="{{item.actual_qty}}" min="{{0}}" max="{{9999}}" step="{{0.5}}" integer="{{false}}" data-id="{{item.item_id}}" data-field="qty" bind:change="editQty" size="large" />
+                  <text class="qty-unit">{{item.unit}}</text>
                 </view>
                 <view class="deviation {{item.deviation_tone}}" wx:if="{{item.deviation_percent !== 0}}">{{item.deviation_percent > 0 ? '+' : ''}}{{item.deviation_percent}}%</view>
               </view>
@@ -159,7 +158,7 @@
               </view>
 
               <view class="cost-row" wx:if="{{item.editable}}">
-                <view class="cost-field"><text class="cost-label">单价</text><input class="cost-input" type="digit" value="{{item.actual_unit_cost}}" data-id="{{item.item_id}}" data-field="cost" bindinput="editCost" bindblur="saveItem" /></view>
+                <view class="cost-field"><text class="cost-label">单价</text><input class="cost-input" type="digit" value="{{item.actual_unit_cost_input}}" data-id="{{item.item_id}}" data-field="cost" bindinput="editCost" bindblur="saveItem" /></view>
                 <view class="cost-field"><text class="cost-label">小计</text><text class="cost-subtotal">¥{{fmt.fixed(item.actual_subtotal, 2)}}</text></view>
               </view>
               <view class="cost-row" wx:elif="{{item.status === 'purchased'}}">
@@ -204,23 +203,42 @@
                   <text class="tag {{item.status_tag}}">{{item.status_text}}</text>
                 </view>
               </view>
+
+              <!-- 供应商与批次信息采用 t-cell -->
+              <view class="acc-item-cells-box">
+                <t-cell-group theme="card">
+                  <t-cell title="采购批次" note="{{listData.order_no || '当日批次'}}" left-icon="file-copy" />
+                  <t-cell wx:if="{{item.supplier_name}}" title="供货商" note="{{item.supplier_name}}" left-icon="user" />
+                </t-cell-group>
+              </view>
+
+              <!-- 录入验货数量采用 t-stepper -->
+              <view class="acc-stepper-group">
+                <view class="acc-stepper-item">
+                  <text class="acc-label">到货数量 ({{item.unit}})</text>
+                  <t-stepper value="{{acceptanceItems[item.item_id].arrival_qty || 0}}" min="{{0}}" max="{{9999}}" step="{{0.5}}" integer="{{false}}" data-id="{{item.item_id}}" data-field="arrival_qty" bind:change="editAcceptanceField" size="large" />
+                </view>
+                <view class="acc-stepper-item hl-ok">
+                  <text class="acc-label ok">合格入库 ({{item.unit}})</text>
+                  <t-stepper value="{{acceptanceItems[item.item_id].accepted_qty || 0}}" min="{{0}}" max="{{9999}}" step="{{0.5}}" integer="{{false}}" data-id="{{item.item_id}}" data-field="accepted_qty" bind:change="editAcceptanceField" size="large" />
+                </view>
+              </view>
+
               <view class="acc-row">
-                <view class="acc-field"><text class="acc-label">毛重</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].gross_weight || ''}}" data-id="{{item.item_id}}" data-field="gross_weight" bindinput="editAcceptanceField" placeholder="0"/></view>
-                <view class="acc-field"><text class="acc-label">皮重</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].tare_weight || ''}}" data-id="{{item.item_id}}" data-field="tare_weight" bindinput="editAcceptanceField" placeholder="0"/></view>
-                <view class="acc-field"><text class="acc-label">净重</text><input class="acc-input hl" type="digit" value="{{acceptanceItems[item.item_id].net_weight || ''}}" data-id="{{item.item_id}}" data-field="net_weight" bindinput="editAcceptanceField" placeholder="0"/></view>
+                <view class="acc-field"><text class="acc-label">毛重</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].gross_weight_input}}" data-id="{{item.item_id}}" data-field="gross_weight" bindinput="editAcceptanceField" bindblur="blurAcceptanceField" placeholder="0"/></view>
+                <view class="acc-field"><text class="acc-label">皮重</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].tare_weight_input}}" data-id="{{item.item_id}}" data-field="tare_weight" bindinput="editAcceptanceField" bindblur="blurAcceptanceField" placeholder="0"/></view>
+                <view class="acc-field"><text class="acc-label">净重</text><input class="acc-input hl" type="digit" value="{{acceptanceItems[item.item_id].net_weight_input}}" data-id="{{item.item_id}}" data-field="net_weight" bindinput="editAcceptanceField" bindblur="blurAcceptanceField" placeholder="0"/></view>
               </view>
               <view class="acc-row">
-                <view class="acc-field"><text class="acc-label">到货</text><input class="acc-input hl" type="digit" value="{{acceptanceItems[item.item_id].arrival_qty || ''}}" data-id="{{item.item_id}}" data-field="arrival_qty" bindinput="editAcceptanceField" placeholder="0"/></view>
-                <view class="acc-field"><text class="acc-label">合格入库</text><input class="acc-input hl ok" type="digit" value="{{acceptanceItems[item.item_id].accepted_qty || ''}}" data-id="{{item.item_id}}" data-field="accepted_qty" bindinput="editAcceptanceField" placeholder="0"/></view>
-                <view class="acc-field"><text class="acc-label">缺斤</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].shortage_qty || ''}}" data-id="{{item.item_id}}" data-field="shortage_qty" bindinput="editAcceptanceField" placeholder="0"/></view>
+                <view class="acc-field"><text class="acc-label">缺斤</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].shortage_qty_input}}" data-id="{{item.item_id}}" data-field="shortage_qty" bindinput="editAcceptanceField" bindblur="blurAcceptanceField" placeholder="0"/></view>
               </view>
               <view class="acc-row">
-                <view class="acc-field"><text class="acc-label">破损</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].damaged_qty || ''}}" data-id="{{item.item_id}}" data-field="damaged_qty" bindinput="editAcceptanceField" placeholder="0"/></view>
-                <view class="acc-field"><text class="acc-label">拒收</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].rejected_qty || ''}}" data-id="{{item.item_id}}" data-field="rejected_qty" bindinput="editAcceptanceField" placeholder="0"/></view>
-                <view class="acc-field"><text class="acc-label">退货</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].returned_qty || ''}}" data-id="{{item.item_id}}" data-field="returned_qty" bindinput="editAcceptanceField" placeholder="0"/></view>
+                <view class="acc-field"><text class="acc-label">破损</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].damaged_qty_input}}" data-id="{{item.item_id}}" data-field="damaged_qty" bindinput="editAcceptanceField" bindblur="blurAcceptanceField" placeholder="0"/></view>
+                <view class="acc-field"><text class="acc-label">拒收</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].rejected_qty_input}}" data-id="{{item.item_id}}" data-field="rejected_qty" bindinput="editAcceptanceField" bindblur="blurAcceptanceField" placeholder="0"/></view>
+                <view class="acc-field"><text class="acc-label">退货</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].returned_qty_input}}" data-id="{{item.item_id}}" data-field="returned_qty" bindinput="editAcceptanceField" bindblur="blurAcceptanceField" placeholder="0"/></view>
               </view>
               <view class="acc-row">
-                <view class="acc-field"><text class="acc-label">实际单价</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].actual_unit_cost || ''}}" data-id="{{item.item_id}}" data-field="actual_unit_cost" bindinput="editAcceptanceField" placeholder="0"/></view>
+                <view class="acc-field"><text class="acc-label">实际单价</text><input class="acc-input" type="digit" value="{{acceptanceItems[item.item_id].actual_unit_cost_input}}" data-id="{{item.item_id}}" data-field="actual_unit_cost" bindinput="editAcceptanceField" bindblur="blurAcceptanceField" placeholder="0"/></view>
                 <view class="acc-toggle" data-id="{{item.item_id}}" bindtap="toggleQuality">
                   <text>质量合格</text>
                   <view class="toggle {{acceptanceItems[item.item_id].quality_ok !== false ? 'on' : 'off'}}"><view class="toggle-knob"></view></view>
@@ -271,7 +289,7 @@
             <view class="card-head">
               <view class="card-title-wrap"><text class="card-name">{{item.supplier_name}}</text></view>
               <view class="card-actions">
-                <text class="action-link" data-id="{{item.supplier_id}}" bindtap="openStatement">对账单</text>
+                <text class="action-link hit-44" data-id="{{item.supplier_id}}" bindtap="openStatement">对账单</text>
               </view>
             </view>
             <view class="cost-row">
@@ -307,13 +325,11 @@
       <view class="type-chip {{historyDays === 30 ? 'active' : ''}}" data-days="30" bindtap="changeHistoryPeriod">近30天</view>
       <view class="type-chip {{historyDays === 90 ? 'active' : ''}}" data-days="90" bindtap="changeHistoryPeriod">近90天</view>
     </view>
-    <view wx:if="{{historyError}}" class="empty-state mini" bindtap="loadHistory">
-      <text>历史加载失败，点击重试</text>
+    <view wx:if="{{historyError}}" class="hit-44" bindtap="loadHistory">
+      <t-empty description="历史加载失败，点击重试" />
     </view>
-    <view wx:elif="{{historyList.length === 0}}" class="empty-state mini">
-      <text>近{{historyDays}}日暂无历史采购记录</text>
-    </view>
-    <view wx:if="{{historyNote}}" class="empty-state mini"><text style="color:var(--muted);font-size:22rpx;">{{historyNote}}</text></view>
+    <t-empty wx:elif="{{historyList.length === 0}}" description="近{{historyDays}}日暂无历史采购记录" />
+    <t-empty wx:if="{{historyNote}}" description="{{historyNote}}" />
     <view wx:for="{{historyList}}" wx:key="list_id" class="history-card">
       <view class="history-top">
         <text class="history-no">{{item.order_no}}</text>
@@ -376,7 +392,7 @@
         </view>
       </view>
       <view wx:if="{{paymentSupplierId}}" class="payment-form">
-        <view class="pay-field"><text class="pay-label">金额</text><input class="pay-input" type="digit" value="{{paymentAmount}}" bindinput="editPaymentAmount" placeholder="0.00"/></view>
+        <view class="pay-field"><text class="pay-label">金额</text><input class="pay-input" type="digit" value="{{paymentAmountInput}}" bindinput="editPaymentAmount" bindblur="blurPaymentAmount" placeholder="0.00"/></view>
         <view class="pay-methods">
           <view wx:for="{{[{key:'cash', label:'现金'}, {key:'wechat', label:'微信'}, {key:'alipay', label:'支付宝'}, {key:'bank_transfer', label:'转账'}]}}" wx:key="key" class="pay-chip {{paymentMethod === item.key ? 'active' : ''}}" data-method="{{item.key}}" bindtap="selectPaymentMethod">{{item.label}}</view>
         </view>
@@ -414,7 +430,7 @@
     <view class="picker-sheet" catchtap="stopMaskTap">
       <text class="picker-title">退货给供应商</text>
       <view class="payment-form">
-        <view class="pay-field"><text class="pay-label">数量</text><input class="pay-input" type="digit" value="{{returnQty}}" bindinput="editReturnQty" placeholder="0"/></view>
+        <view class="pay-field"><text class="pay-label">数量</text><input class="pay-input" type="digit" value="{{returnQtyInput}}" bindinput="editReturnQty" bindblur="blurReturnQty" placeholder="0"/></view>
         <view class="pay-field"><text class="pay-label">原因</text><input class="pay-input note" value="{{returnReason}}" bindinput="editReturnReason" placeholder="退货原因（必填）"/></view>
       </view>
       <view class="picker-actions">
@@ -442,11 +458,27 @@
         <input class="form-input" placeholder="商品名（需已在商品目录中，如：白菜）" value="{{manualName}}" data-field="name" bindinput="onManualField" />
         <view class="manual-row">
           <input class="form-input flex-2" type="digit" placeholder="数量" value="{{manualQty}}" data-field="qty" bindinput="onManualField" />
-          <picker mode="selector" value="{{manualUnitIdx}}" range="{{manualUnits}}" bindchange="onManualUnitChange">
-            <view class="form-picker-sm">{{manualUnit}}</view>
-          </picker>
+          <view class="form-picker-sm hit-44" bindtap="pickManualUnit">{{manualUnit}} ▾</view>
         </view>
         <input class="form-input" type="digit" placeholder="进价/单价（可选）" value="{{manualCost}}" data-field="cost" bindinput="onManualField" />
+
+        <!-- Phase 3 · Round 9：农批整箱去皮折算器 -->
+        <view class="box-calc-toggle hit-44" bindtap="toggleBoxCalc">
+          <text>{{showBoxCalc ? '收起整箱去皮折算器 ▴' : '农批整箱拿货？点此去皮折算净单价 ▾'}}</text>
+        </view>
+        <view class="box-calc-panel" wx:if="{{showBoxCalc}}">
+          <view class="manual-row">
+            <input class="form-input" type="digit" placeholder="整箱总价(元)" value="{{boxPrice}}" data-field="boxPrice" bindinput="onBoxCalcField" />
+            <input class="form-input" type="digit" placeholder="连箱毛重(斤)" value="{{boxGross}}" data-field="boxGross" bindinput="onBoxCalcField" />
+          </view>
+          <view class="manual-row">
+            <input class="form-input" type="digit" placeholder="箱筐皮重(斤,选填)" value="{{boxTare}}" data-field="boxTare" bindinput="onBoxCalcField" />
+            <input class="form-input" type="digit" placeholder="预估损耗%(选填)" value="{{boxLossRate}}" data-field="boxLossRate" bindinput="onBoxCalcField" />
+          </view>
+          <button class="btn-secondary-sm hit-44" bindtap="applyBoxToNet">一键去皮折算并填入</button>
+          <text class="form-hint" wx:if="{{boxCalcAlert}}">{{boxCalcAlert}}</text>
+        </view>
+
         <text class="form-hint">只支持商品目录里已有的商品名；新商品请先到「商品管理」添加</text>
       </view>
 
@@ -460,3 +492,4 @@
   </view>
 
 </view>
+<ui-host id="ui-host" />

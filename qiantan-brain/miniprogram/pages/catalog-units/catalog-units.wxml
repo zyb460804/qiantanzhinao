@@ -13,33 +13,47 @@
     <view class="panel-section">
       <view class="panel-section-head">
         <text class="panel-section-title">单位字典</text>
-        <text class="section-link" bindtap="openUnitForm">+ 添加</text>
+        <text class="section-link hit-44" bindtap="openUnitForm">+ 添加</text>
       </view>
-      <view wx:if="{{units.length}}" class="unit-grid">
+      <!-- 首次加载：骨架屏 -->
+      <t-skeleton wx:if="{{!unitsLoaded}}" theme="paragraph" loading="{{true}}" />
+      <view wx:elif="{{units.length}}" class="unit-grid">
         <view wx:for="{{units}}" wx:key="unit_id" class="unit-chip">
           <text class="unit-chip-code">{{item.code}}</text>
-          <text class="unit-chip-kind">{{item.kind === 'weight' ? '重量' : item.kind === 'package' ? '包装' : '计件'}}</text>
+          <t-tag size="small" theme="{{item.kind === 'weight' ? 'primary' : item.kind === 'package' ? 'warning' : 'default'}}" variant="light">{{item.kind === 'weight' ? '重量' : item.kind === 'package' ? '包装' : '计件'}}</t-tag>
         </view>
       </view>
-      <text wx:else class="block-empty">{{unitsLoaded ? '暂无自定义单位' : '加载中…'}}</text>
+      <!-- 空态：TDesign t-empty -->
+      <t-empty wx:else description="还没有自定义单位">
+        <icon slot="image" name="scale" size="72" color="var(--muted)" class="empty-icon" />
+        <text slot="description" class="empty-desc">添加「筐」「盒」等单位，进货与收银就能按件自动折算</text>
+        <t-button slot="action" theme="primary" size="medium" bindtap="openUnitForm">+ 添加单位</t-button>
+      </t-empty>
     </view>
 
     <view class="panel-section">
       <view class="panel-section-head">
         <text class="panel-section-title">换算关系</text>
-        <text class="section-link" bindtap="openConvForm">+ 添加</text>
+        <text class="section-link hit-44" bindtap="openConvForm">+ 添加</text>
       </view>
-      <view wx:if="{{conversions.length}}" class="conv-list">
+      <!-- 首次加载：骨架屏 -->
+      <t-skeleton wx:if="{{!convsLoaded}}" theme="paragraph" loading="{{true}}" />
+      <view wx:elif="{{conversions.length}}" class="conv-list">
         <view wx:for="{{conversions}}" wx:key="id" class="conv-row">
           <view class="conv-row-left">
             <text class="conv-formula">{{item.from_unit}} → {{item.to_unit}}</text>
             <text class="conv-factor">×{{item.factor}}</text>
             <text wx:if="{{item._skuName}}" class="conv-sku-ref">{{item._skuName}}</text>
           </view>
-          <text class="act-chip del" catchtap="deleteConv" data-id="{{item.id}}">删除</text>
+          <text class="act-chip del hit-44" catchtap="deleteConv" data-id="{{item.id}}">删除</text>
         </view>
       </view>
-      <text wx:else class="block-empty">{{convsLoaded ? '暂无换算关系' : '加载中…'}}</text>
+      <!-- 空态：TDesign t-empty -->
+      <t-empty wx:else description="还没有换算关系">
+        <icon slot="image" name="refresh" size="72" color="var(--muted)" class="empty-icon" />
+        <text slot="description" class="empty-desc">例如「筐→斤 ×50」，按筐进货也能自动折算成斤</text>
+        <t-button slot="action" theme="primary" size="medium" bindtap="openConvForm">+ 添加换算</t-button>
+      </t-empty>
     </view>
 
   </view>
@@ -78,8 +92,8 @@
       </scroll-view>
 
       <view class="picker-actions">
-        <button class="btn-secondary" bindtap="closeConvForm">取消</button>
-        <button class="btn-primary" bindtap="saveConv" loading="{{submitting}}">保存</button>
+        <t-button theme="default" variant="outline" size="medium" bindtap="closeConvForm">取消</t-button>
+        <t-button theme="primary" size="medium" bindtap="saveConv" loading="{{submitting}}">保存</t-button>
       </view>
     </view>
   </view>
@@ -107,10 +121,11 @@
       </view>
 
       <view class="picker-actions">
-        <button class="btn-secondary" bindtap="closeUnitForm">取消</button>
-        <button class="btn-primary" bindtap="saveUnit" loading="{{submitting}}">保存</button>
+        <t-button theme="default" variant="outline" size="medium" bindtap="closeUnitForm">取消</t-button>
+        <t-button theme="primary" size="medium" bindtap="saveUnit" loading="{{submitting}}">保存</t-button>
       </view>
     </view>
   </view>
 
 </view>
+<ui-host id="ui-host" />

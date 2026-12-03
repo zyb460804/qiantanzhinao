@@ -1,7 +1,8 @@
 {
   "navigationBarTitleText": "赊账客户",
   "usingComponents": {
-    "icon": "/components/icon/icon"
+    "icon": "/components/icon/icon",
+    "empty-illust": "/components/empty-illust/empty-illust"
   },
   "navigationBarBackgroundColor": "#FFFFFF",
   "navigationBarTextStyle": "black",

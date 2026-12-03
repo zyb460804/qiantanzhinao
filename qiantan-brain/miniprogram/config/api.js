@@ -8,7 +8,9 @@ var DEV_API_BASE = 'http://127.0.0.1:8000/api/v1';
 // 注意：必须 https:// 开头、禁止 localhost/127.0.0.1/0.0.0.0。
 // 若两者都未配置，trial/release 版会 fail-closed 停止所有请求并弹窗提示。
 // ============================================================================
-// TODO(release): 发布正式版前确认 extConfig.apiBase 已配置或在此填入域名。
+// 发布前自检：运行 `node qa/workflow-20261107/scripts/release_preflight.js`（已纳入工作流门禁）。
+// 真实域名由部署方通过 extConfig.apiBase 注入（推荐）或填入下方常量；
+// 本仓库不内置任何生产域名，避免把未知地址写死进签名包。
 var FIXED_PRODUCTION_API_BASE = '';
 
 function normalize(value) {

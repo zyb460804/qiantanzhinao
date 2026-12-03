@@ -3,6 +3,19 @@
      三层信息架构：①今天怎么样（环境+研判） ②现在做什么（行动流：要紧事+待办合并） ③明天怎么备（建议+试算）。
      QA 区去技术腔（「大模型因果链引擎」→「经营军师」），效益测算升为高亮数字卡。 -->
 <wxs src="/utils/format.wxs" module="fmt" />
+<!-- C / P2-5：军师问答映射到 TDesign AIGC chat 组件的数据形态。
+     content 一律用 {type:'text',data}（走 t-chat-content 的 rich-text，
+     不触发 t-chat-markdown / marked ESM 依赖）。 -->
+<wxs module="chat">
+  var text = function (s) { return { type: 'text', data: s || '' }; };
+  var strategy = function (s) { return { type: 'text', data: '【实操策略】' + (s || '') }; };
+  var thinking = function (s) { return { title: '经营研判', text: s || '' }; };
+  module.exports = {
+    text: text,
+    strategy: strategy,
+    thinking: thinking
+  };
+</wxs>
 <view class="page-shell advisor-page skin-{{skin}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
 
   <!-- ① 今天怎么样：环境条直接进 hero 主位（摊主第一眼=今天生意大势） -->
@@ -57,8 +70,8 @@
         </view>
         <text class="ai-action-desc">{{item.desc}}</text>
         <view class="ai-action-btns">
-          <button class="btn-primary ai-btn-execute" data-id="{{item.id}}" bindtap="executeAiAction">执行</button>
-          <text class="ai-btn-reject" data-id="{{item.id}}" bindtap="rejectAiAction">忽略</text>
+          <t-button theme="primary" size="medium" data-id="{{item.id}}" bindtap="executeAiAction" custom-class="hit-44 ai-t-btn">执行</t-button>
+          <t-button theme="default" variant="text" size="medium" data-id="{{item.id}}" bindtap="rejectAiAction" custom-class="hit-44 ai-t-btn-reject">忽略</t-button>
         </view>
       </view>
     </view>
@@ -71,11 +84,15 @@
   </view>
   <view class="qa-card">
     <!-- 自由问数（2026-10-24 机会 A）：真 LLM+摊位数据；未配 key 时后端降级话术 -->
-    <view class="qa-ask-row">
-      <input class="qa-ask-input" value="{{freeQuestion}}" placeholder="例如：明天降温，白菜该多进吗？"
-             bindinput="onFreeQuestion" maxlength="200" confirm-type="send" bindconfirm="askFree" />
-      <button class="qa-ask-btn" bindtap="askFree" loading="{{askSubmitting}}" disabled="{{askSubmitting}}">问军师</button>
-    </view>
+    <!-- C / P2-5：输入区换成 t-chat-sender；send/change 仍接原有 askFree/onFreeQuestion，问答链路不变 -->
+    <t-chat-sender class="qa-sender"
+      value="{{freeQuestion}}"
+      placeholder="例如：明天降温，白菜该多进吗？"
+      loading="{{askSubmitting}}"
+      disabled="{{askSubmitting}}"
+      renderPresets="{{senderPresets}}"
+      bind:change="onFreeQuestion"
+      bind:send="onSenderSend" />
     <view class="qa-chips-label"><text>快捷示例</text></view>
     <view class="qa-chips-row">
       <view wx:for="{{qaPresets}}" wx:key="tag" class="qa-chip {{selectedQaIndex === index ? 'active' : ''}}" data-index="{{index}}" bindtap="askPresetQa">
@@ -84,35 +101,39 @@
       </view>
     </view>
 
+    <!-- C / P2-5：手写气泡换成 t-chat-list + t-chat-message（chat-list 的 data 传空数组 ->
+         走 <slot/> 默认插槽，以便 chat-message 的 content 具名插槽保留下面这张结构化卡片）。
+         研判走 t-chat-thinking、策略走 t-chat-content；效益卡与一键动作 CTA 原样保留。 -->
     <view class="qa-dialog-box" wx:if="{{currentQa}}">
-      <view class="qa-msg user">
-        <view class="qa-bubble user"><text>{{currentQa.q}}</text></view>
+      <view class="qa-ai-header">
+        <icon name="spark" size="sm" color="var(--green-700)" />
+        <text class="qa-ai-name">经营军师</text>
+        <text class="qa-ai-badge {{currentQa.fallback || currentQa.demo ? 'fallback' : ''}}">{{currentQa.demo ? '示例问答' : (currentQa.fallback ? '离线经验' : '已推演')}}</text>
       </view>
-      <view class="qa-msg ai">
-        <view class="qa-ai-header">
-          <icon name="spark" size="sm" color="var(--green-700)" />
-          <text class="qa-ai-name">经营军师</text>
-          <text class="qa-ai-badge {{currentQa.fallback ? 'fallback' : ''}}">{{currentQa.fallback ? '离线经验' : '已推演'}}</text>
-        </view>
-        <view class="qa-bubble ai">
-          <view class="qa-block">
-            <text class="qa-block-title">【经营研判】</text>
-            <text class="qa-block-text">{{currentQa.analysis}}</text>
+      <t-chat-list class="qa-chat-list" data="{{[]}}" reverse="{{false}}" layout="both">
+        <t-chat-message role="user" placement="right" name="我" content="{{[]}}">
+          <view slot="content" class="qa-bubble user">
+            <t-chat-content content="{{chat.text(currentQa.q)}}" role="user" />
           </view>
-          <view class="qa-block">
-            <text class="qa-block-title">【实操策略】</text>
-            <text class="qa-block-text">{{currentQa.strategy}}</text>
+        </t-chat-message>
+        <t-chat-message role="assistant" placement="left" name="经营军师" status="complete" content="{{[]}}">
+          <view slot="content" class="qa-bubble ai">
+            <t-chat-thinking content="{{chat.thinking(currentQa.analysis)}}" status="complete" layout="block" animation="moving" />
+            <t-chat-content content="{{chat.strategy(currentQa.strategy)}}" role="assistant" />
+            <!-- 效益测算：升为高亮数字卡（自适应卡片的「结果强调」模式） -->
+            <view class="qa-benefit-card" wx:if="{{currentQa.benefit}}">
+              <text class="qa-benefit-label">效益测算</text>
+              <text class="qa-benefit-num">{{currentQa.benefit}}</text>
+            </view>
+            <view class="qa-actions-row" wx:if="{{currentQa.actionBtn}}">
+              <t-button theme="primary" size="large" block="{{true}}" bindtap="executeQaAction" data-action="{{currentQa.action}}" custom-class="hit-44 qa-t-btn">{{currentQa.actionBtn}}</t-button>
+            </view>
+            <text class="qa-ai-disclaimer" wx:if="{{!currentQa.fallback && !currentQa.demo}}">本回答由 AI 生成，仅供参考</text>
           </view>
-          <!-- 效益测算：升为高亮数字卡（自适应卡片的「结果强调」模式） -->
-          <view class="qa-benefit-card">
-            <text class="qa-benefit-label">效益测算</text>
-            <text class="qa-benefit-num">{{currentQa.benefit}}</text>
-          </view>
-          <view class="qa-actions-row" wx:if="{{currentQa.actionBtn}}">
-            <button class="qa-action-btn" bindtap="executeQaAction" data-action="{{currentQa.action}}">{{currentQa.actionBtn}}</button>
-          </view>
-        </view>
-      </view>
+        </t-chat-message>
+      </t-chat-list>
+      <!-- 推演中的打字态 -->
+      <t-chat-loading wx:if="{{askSubmitting}}" animation="moving" text="军师正在推演…" class="qa-chat-loading" />
     </view>
   </view>
 
@@ -125,14 +146,18 @@
   <!-- ③ 明天怎么备：进货建议 -->
   <view class="section-head">
     <text class="section-title">明天怎么备</text>
-    <text class="section-caption">{{recommendations.length}} 条建议{{recsHiddenCount > 0 ? " · 先看前 12 条" : ""}}</text>
+    <text class="section-caption">{{recommendations.length}} 条建议{{!recsExpanded && recsVisible.length > 3 ? " · 先看 3 条" : ""}}</text>
   </view>
   <view wx:if="{{recommendations.length === 0 && !pushLoading}}" class="empty-state surface"><mascot size="sm" mood="idle"/><text>暂无建议。记几笔经营流水后就能帮你分析。</text></view>
 
-  <view wx:for="{{recsVisible}}" wx:key="product_id" id="advice-{{index}}" class="advice-card" style="{{anchorIndex === index ? 'background:var(--green-50);border-radius:12rpx;box-shadow:inset 0 0 0 4rpx var(--green-500);' : ''}}">
-    <view class="advice-index">{{index + 1 < 10 ? "0" + (index + 1) : index + 1}}</view>
+  <block wx:for="{{recsVisible}}" wx:key="product_id">
+  <view wx:if="{{index < 3 || recsExpanded}}" id="advice-{{index}}" class="advice-card card card--ticket" style="{{anchorIndex === index ? 'background:var(--green-50);border-radius:12rpx;box-shadow:inset 0 0 0 4rpx var(--green-500);' : ''}}">
+    <view class="advice-index">{{8 >= index ? "0" + (index + 1) : index + 1}}</view>
     <view class="advice-body">
-      <view class="advice-head"><text class="advice-product">{{item.product_name}}</text><text class="confidence {{item.confidence > 0.7 ? 'high' : ''}}">{{fmt.percent(item.confidence)}}% 把握</text></view>
+      <view class="advice-head">
+        <text class="advice-product">{{item.product_name}}</text>
+        <t-tag theme="{{item.confidence > 0.7 ? 'success' : 'warning'}}" variant="light" size="small">{{fmt.percent(item.confidence)}}% 把握</t-tag>
+      </view>
       <text class="advice-suggestion">{{item.suggestion}}</text>
       <view class="basis-box" wx:if="{{item.basis.length > 0}}">
         <text class="box-label">判断依据</text>
@@ -141,16 +166,25 @@
       <view class="risk-note" wx:if="{{item.risk_warning}}"><text class="risk-symbol">!</text><text>{{item.risk_warning}}</text></view>
       <view class="advice-feedback" wx:if="{{!item.is_onboarding}}">
         <text class="fb-label">这条建议有用吗？</text>
-        <text class="fb-btn {{feedbackMap[item.recommendation_id] === 'helpful' ? 'active' : ''}}" data-id="{{item.recommendation_id || recommendationIds[index]}}" data-type="helpful" bindtap="onFeedback">有用</text>
-        <text class="fb-btn {{feedbackMap[item.recommendation_id] === 'not_helpful' ? 'active' : ''}}" data-id="{{item.recommendation_id || recommendationIds[index]}}" data-type="not_helpful" bindtap="onFeedback">没用</text>
+        <t-button theme="{{feedbackMap[item.recommendation_id] === 'helpful' ? 'primary' : 'default'}}" variant="{{feedbackMap[item.recommendation_id] === 'helpful' ? 'base' : 'outline'}}" size="small" data-id="{{item.recommendation_id || recommendationIds[index]}}" data-type="helpful" bindtap="onFeedback" custom-class="hit-44 fb-t-btn">有用</t-button>
+        <t-button theme="{{feedbackMap[item.recommendation_id] === 'not_helpful' ? 'danger' : 'default'}}" variant="{{feedbackMap[item.recommendation_id] === 'not_helpful' ? 'base' : 'outline'}}" size="small" data-id="{{item.recommendation_id || recommendationIds[index]}}" data-type="not_helpful" bindtap="onFeedback" custom-class="hit-44 fb-t-btn">没用</t-button>
       </view>
     </view>
+  </view>
+  </block>
+
+  <!-- 布局 v9：建议默认 Top3，展开后全部可见 -->
+  <view class="recs-more hit-44" wx:if="{{recsVisible.length > 3 && !recsExpanded}}" bindtap="toggleRecs">
+    <text class="rm-text">查看全部 {{recsVisible.length}} 条 ›</text>
+  </view>
+  <view class="recs-more hit-44" wx:elif="{{recsVisible.length > 3 && recsExpanded}}" bindtap="toggleRecs">
+    <text class="rm-text">收起建议 ∧</text>
   </view>
 
   <!-- 修复（MOD-73）：冷启动返回的引导卡（is_onboarding）没有 recommendation_id，
        原按钮点击必弹「暂无可用的建议」——引导期隐藏 CTA 并改为真实可走的引导 -->
   <view class="purchase-cta" wx:if="{{recommendations.length > 0 && recommendationIds.length > 0}}">
-    <button class="btn-primary purchase-btn" bindtap="addToPurchase">把这些建议加入采购清单</button>
+    <t-button theme="primary" size="large" block="{{true}}" bindtap="addToPurchase" custom-class="hit-44 purchase-t-btn">把这些建议加入采购清单</t-button>
   </view>
   <view class="purchase-cta" wx:elif="{{recommendations.length > 0 && recommendationIds.length === 0}}">
     <text class="purchase-btn-hint">引导期暂无可采纳建议——先去记几笔进货/销售，建议质量会越来越高</text>
@@ -162,7 +196,8 @@
     <text class="section-caption">动作记录</text>
   </view>
   <view class="ai-history-stack" wx:if="{{aiHistory.length > 0}}">
-    <view wx:for="{{aiHistory}}" wx:key="id" class="ai-history-item {{item.statusClass}}">
+    <block wx:for="{{aiHistory}}" wx:key="id">
+    <view wx:if="{{index < 3 || historyExpanded}}" class="ai-history-item {{item.statusClass}}">
       <view class="ai-history-top">
         <text class="ai-history-badge">{{item.typeLabel}}</text>
         <text class="ai-history-title">{{item.title}}</text>
@@ -171,6 +206,15 @@
       <text class="ai-history-result" wx:if="{{item.resultText}}">{{item.resultText}}</text>
       <text class="ai-history-time" wx:if="{{item.executedAt}}">{{item.executedAt}}</text>
     </view>
+    </block>
+  </view>
+
+  <!-- 布局 v9：动作记录默认 Top3，展开后全部可见 -->
+  <view class="hist-more hit-44" wx:if="{{aiHistory.length > 3 && !historyExpanded}}" bindtap="toggleHistory">
+    <text class="rm-text">查看全部 {{aiHistory.length}} 条 ›</text>
+  </view>
+  <view class="hist-more hit-44" wx:elif="{{aiHistory.length > 3 && historyExpanded}}" bindtap="toggleHistory">
+    <text class="rm-text">收起记录 ∧</text>
   </view>
 
   <!-- 试算入口（收尾：进货前先算一遍） -->
@@ -180,3 +224,5 @@
     <text class="sandbox-arrow">去算算 ›</text>
   </view>
 </view>
+
+<ui-host id="ui-host" />

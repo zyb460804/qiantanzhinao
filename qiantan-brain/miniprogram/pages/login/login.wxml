@@ -6,7 +6,7 @@
     <text class="login-desc">{{stallName ? '登录「' + stallName + '」，同步账本、库存与经营建议' : '登录后同步账本、库存与经营建议'}}</text>
   </view>
 
-  <view class="login-card">
+  <view class="login-card card card--ticket">
     <view class="login-field">
       <text class="login-label">账号</text>
       <input class="login-input" placeholder="请输入账号" placeholder-class="login-placeholder"
@@ -21,7 +21,9 @@
 
     <view class="login-error" wx:if="{{error}}"><text>{{error}}</text></view>
 
-    <button class="login-btn" loading="{{submitting}}" bindtap="submit">登 录</button>
+    <view style="margin-top: 12rpx;">
+      <t-button theme="primary" size="large" block="{{true}}" loading="{{submitting}}" disabled="{{submitting}}" bindtap="submit">登 录</t-button>
+    </view>
     <view class="login-tip" wx:if="{{showDemoHint}}"><text>演示账号：admin / admin123（仅开发版可用）</text></view>
     <view class="login-trust">
       <text class="login-trust-item">数据加密</text>
@@ -30,8 +32,10 @@
       <text class="login-trust-sep">·</text>
       <text class="login-trust-item">操作留痕</text>
     </view>
-    <view class="login-alt" bindtap="quickWechat">
-      <text>遇到问题？微信一键登录</text>
+    <view style="margin-top: 8rpx;">
+      <t-button theme="primary" variant="text" size="medium" block="{{true}}" bindtap="quickWechat">遇到问题？微信一键登录</t-button>
     </view>
   </view>
 </view>
+
+<ui-host id="ui-host" />

@@ -9,9 +9,12 @@
         <text class="board-sub">{{showCount}} 个品种 · 先到先挑</text>
       </view>
       <view class="board-list">
-        <view class="board-item" wx:for="{{items}}" wx:key="name">
+        <view class="board-item" wx:for="{{items}}" wx:key="_key">
           <view class="board-name-wrap">
-            <text class="board-name">{{item.name}}</text>
+            <view class="board-name-row">
+              <text class="board-name">{{item.name}}</text>
+              <t-tag theme="warning" size="small" variant="light" wx:if="{{item.source === 'sandbox'}}">沙盘测算</t-tag>
+            </view>
             <text class="board-unit" wx:if="{{item.unit}}">/{{item.unit}}</text>
             <text class="board-orig" wx:if="{{item.origNum > 0}}">原价 ¥{{item.orig}}</text>
           </view>
@@ -45,9 +48,9 @@
           <view class="field-label">品名</view>
           <input class="field-input" value="{{form.name}}" data-field="name" bindinput="onField" placeholder="如：本地番茄" placeholder-class="ph" />
         </view>
-        <picker class="field-picker" wx:if="{{pickerNames.length}}" mode="selector" range="{{pickerNames}}" bindchange="onPickSku">
+        <view class="field-picker" wx:if="{{pickerNames.length}}" bindtap="onPickSku">
           <view class="field-pick-btn">从目录带</view>
-        </picker>
+        </view>
       </view>
 
       <view class="field-cols">
@@ -61,13 +64,37 @@
         </view>
         <view class="field-col field-col--unit">
           <view class="field-label">单位</view>
-          <picker mode="selector" range="{{units}}" value="{{unitIndex}}" bindchange="onUnitChange">
-            <view class="field-unit">{{units[unitIndex]}}</view>
-          </picker>
+          <view class="field-unit pick-unit" bindtap="onUnitChange">{{units[unitIndex]}}</view>
         </view>
       </view>
 
-      <button class="btn promo-add" bindtap="addItem">放上牌子</button>
+      <t-button theme="primary" size="large" block="{{true}}" bindtap="addItem">放上牌子</t-button>
+    </view>
+
+    <!-- 智能临期折价阶梯工具条 (Milestone 4 扩展) -->
+    <view class="card ladder-card" wx:if="{{items.length}}">
+      <view class="row-between ladder-head">
+        <text class="ladder-title">智能临期折价阶梯</text>
+        <text class="ladder-sub">暮市出清 · 保本防亏</text>
+      </view>
+      <view class="ladder-grid">
+        <view class="ladder-btn {{activeLadderTier === 1 ? 'ladder-btn--active' : ''}}" data-tier="1" bindtap="applyLadderTier">
+          <text class="ladder-btn-time">18:00 暮市</text>
+          <text class="ladder-btn-rate">8折动销</text>
+        </view>
+        <view class="ladder-btn {{activeLadderTier === 2 ? 'ladder-btn--active' : ''}}" data-tier="2" bindtap="applyLadderTier">
+          <text class="ladder-btn-time">20:00 晚市</text>
+          <text class="ladder-btn-rate">6折清货</text>
+        </view>
+        <view class="ladder-btn {{activeLadderTier === 3 ? 'ladder-btn--active' : ''}}" data-tier="3" bindtap="applyLadderTier">
+          <text class="ladder-btn-time">21:00 打烊</text>
+          <text class="ladder-btn-rate">保本甩卖</text>
+        </view>
+      </view>
+      <view class="ladder-tip" wx:if="{{activeLadderTier > 0}}">
+        <icon name="shield" size="26" color="var(--brand-ink)" class="ladder-tip-icon" />
+        <text class="ladder-tip-text">已启动安全毛利守护：系统已根据进价与损耗率兜底，杜绝折价倒挂亏损。</text>
+      </view>
     </view>
 
     <!-- 条目列表 -->
@@ -76,9 +103,12 @@
         <text class="promo-form-title">已上牌 {{items.length}} 条</text>
         <text class="promo-clear" bindtap="clearAll">清空</text>
       </view>
-      <view class="promo-row" wx:for="{{items}}" wx:key="name">
+      <view class="promo-row" wx:for="{{items}}" wx:key="_key">
         <view class="promo-row-main">
-          <text class="promo-row-name">{{item.name}}</text>
+          <view class="promo-name-box">
+            <text class="promo-row-name">{{item.name}}</text>
+            <t-tag theme="warning" size="small" variant="light" wx:if="{{item.source === 'sandbox'}}">沙盘测算</t-tag>
+          </view>
           <text class="promo-row-unit" wx:if="{{item.unit}}">/{{item.unit}}</text>
         </view>
         <view class="promo-row-prices">
@@ -89,14 +119,28 @@
           <text>删</text>
         </view>
       </view>
-      <button class="btn promo-show-btn" bindtap="enterShow">亮出大字牌</button>
+
+      <!-- 双 CTA 按钮：导出海报 + 亮出大字牌 -->
+      <view class="row-between promo-actions-row">
+        <t-button theme="default" variant="outline" size="large" bindtap="exportPosterImage">导出打印海报</t-button>
+        <t-button theme="primary" size="large" bindtap="enterShow">亮出大字牌</t-button>
+      </view>
     </view>
 
     <!-- 空态 -->
     <view class="card promo-empty" wx:else>
-      <text class="promo-empty-glyph">🪧</text>
-      <text class="promo-empty-title">牌子还空着</text>
-      <text class="promo-empty-desc">上方加一条特价，点「亮出大字牌」就能竖给顾客看</text>
+      <t-empty>
+        <mascot slot="image" size="md" mood="idle" />
+        <view slot="description">
+          <text class="promo-empty-title">牌子还空着</text>
+          <text class="promo-empty-desc">上方加一条特价，或从「决策沙盘」一键导入测算条目</text>
+        </view>
+      </t-empty>
     </view>
   </block>
+
+  <!-- 离线 Canvas 2D 叫卖海报绘制节点 (置于视口外) -->
+  <canvas type="2d" id="posterCanvas" class="offscreen-poster-canvas"></canvas>
 </view>
+
+<ui-host id="ui-host" />

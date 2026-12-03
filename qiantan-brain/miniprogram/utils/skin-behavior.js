@@ -38,20 +38,29 @@ function getElderMode() {
   }
 }
 
+function getReduceMotion() {
+  try {
+    var app = getApp();
+    return !!(app && app.globalData && app.globalData.reduceMotion);
+  } catch (e) {
+    return false;
+  }
+}
+
 module.exports = Behavior({
   methods: {
     /** data.skin = 语义皮肤值（pos / calendar / voice 形态） */
     applySkin: function (skin) {
-      this.setData({ skin: normalizeSkin(skin), uiDark: getIsDark(), elderMode: getElderMode() });
+      this.setData({ skin: normalizeSkin(skin), uiDark: getIsDark(), elderMode: getElderMode(), reduce: getReduceMotion() });
     },
     /** data.skinClass = 'skin-' + 语义皮肤值（skinClass 绑定形态） */
     applySkinClass: function (skin) {
       var norm = normalizeSkin(skin);
-      this.setData({ skinClass: 'skin-' + norm, skin: norm, uiDark: getIsDark(), elderMode: getElderMode() });
+      this.setData({ skinClass: 'skin-' + norm, skin: norm, uiDark: getIsDark(), elderMode: getElderMode(), reduce: getReduceMotion() });
     },
     /** data.skin = 'skin-' + 语义皮肤值（skin 字段直接承载 class 形态） */
     applySkinPrefixed: function (skin) {
-      this.setData({ skin: 'skin-' + normalizeSkin(skin), uiDark: getIsDark(), elderMode: getElderMode() });
+      this.setData({ skin: 'skin-' + normalizeSkin(skin), uiDark: getIsDark(), elderMode: getElderMode(), reduce: getReduceMotion() });
     },
     /** 快捷切换长辈大字关怀模式 */
     toggleElderMode: function () {

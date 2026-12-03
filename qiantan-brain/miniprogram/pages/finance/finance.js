@@ -1,5 +1,6 @@
 /** 财务 v3.2 — 费用、月报、发票与支付渠道对账 */
 var app = getApp();
+var ui = require('../../utils/ui');
 var PermissionGate = require('../../utils/permission-gate');
 
 function localDate(d) {
@@ -13,6 +14,7 @@ Page({
   data: {
     skin: '', loading: false, submitting: false, invoiceLoading: false, tab: 'expenses',
     expensesLoaded: false, invoicesLoaded: false, reportLoaded: false, loadError: false,
+    expensesError: false, reportError: false, invoiceError: false, reconError: false,
     // 费用
     expenses: [], showExpForm: false,
     expForm: { category: 'rent', amount: '', description: '', expense_date: '', payment_method: 'cash' },
@@ -33,7 +35,7 @@ Page({
     // 支付对账
     reconDate: localDate(), reconChannel: 'wechat', reconLoading: false, reconUploading: false,
     reconTasks: [], reconResult: null, reconDifferences: [], selectedReconTaskId: '',
-    reconPeriod: 'all',
+    reconPeriod: 'all', reconLoaded: false,
     // 帮工分账（T3）：权限 view_profit（owner/manager），无权限整块隐藏
     // finTabs 预置全量避免首帧闪空，onShow 按身份重建
     // v5 轻量重组（2026-10-24）：查钱三件套（费用/月报/对账）在前，工具（钱箱/发票/分账/导出）在后；
@@ -49,6 +51,10 @@ Page({
     shareForm: { staff_name: '', staff_id: null, basis: 'fixed', amount: '', note: '' },
 
     // 现金钱箱点钞盘点器
+    // cashDemoFilled：当前清点值是否来自示范数据（页面初始面额即为示范盘点值，
+    // 「填入示范盘点」也会置位；手动增减/清零后清除）。置位时交割单印示范水印、
+    // 不印「盘点人已核验」——防止演示值直接变成无水印的假交割凭据。
+    cashDemoFilled: true,
     cashDenominations: [
       { key: 'd100', label: '100元', value: 100, count: 5, type: 'note' },
       { key: 'd50',  label: '50元',  value: 50,  count: 4, type: 'note' },
@@ -80,6 +86,7 @@ Page({
       skin: 'skin-' + skin, skinLabel: app.getSkinLabel(skin), month: this.data.month || localMonth(),
       uiDark: app.globalData.theme === 'dark',
       elderMode: !!app.globalData.elderMode,
+      reduce: !!(app.globalData && app.globalData.reduceMotion),
       canViewShares: canShares, finTabs: finTabs, sharesDate: localDate(),
     };
     // MOD-13①：当前 tab 不在本次权限构建的 tab 集合内（身份切换/权限被收回/
@@ -92,7 +99,40 @@ Page({
     // hero「本月净利」不该只在月报 tab 有数：进页预取一次（view_profit 门内才拉，避免员工 403 弹错）
     if (canShares && this.data.tab !== 'report' && !this.data.reportLoaded) this.loadReport();
     // hero「归档发票」同理：发票计数无权限门，进页预取一次
-    if (this.data.tab !== 'invoices' && !this.data.invoicesLoaded) this.loadInvoices();
+    if (this.data.tab !== 'invoices' && !this.data.invoicesLoaded && !this.data.invoiceLoading) this.loadInvoices();
+  },
+
+  onPullDownRefresh: function () {
+    var stop = function () { wx.stopPullDownRefresh(); };
+    if (!PermissionGate.guard(['view_profit', 'daily_settle', 'export_data'])) {
+      stop();
+      return;
+    }
+    try {
+      var tab = this.data.tab;
+      var tasks = [];
+      if (tab === 'export') {
+        tasks.push(this.loadInvoices());
+        if (app.hasPermission('view_profit')) tasks.push(this.loadExpenses());
+        if (app.hasPermission('daily_settle')) tasks.push(this.loadReconciliation());
+      } else {
+        tasks.push(this.loadTab());
+        if (tab === 'recon' && this.data.selectedReconTaskId) {
+          tasks.push(this.loadReconDifferences(this.data.selectedReconTaskId));
+        }
+      }
+      if (app.hasPermission('view_profit') && tab !== 'report' && !this.data.reportLoaded && !this.data.reportLoading) {
+        tasks.push(this.loadReport());
+      }
+      if (tab !== 'invoices' && tab !== 'export' && !this.data.invoicesLoaded && !this.data.invoiceLoading) {
+        tasks.push(this.loadInvoices());
+      }
+      Promise.all(tasks.map(function (p) {
+        return Promise.resolve(p).catch(function () {});
+      })).then(stop, stop);
+    } catch (e) {
+      stop();
+    }
   },
 
   onUnload: function () {
@@ -105,6 +145,7 @@ Page({
     if (this._pendingDeleteId) {
       this._flushPendingDelete();
     }
+    require('../../utils/page-cleanup').cleanup(this);
   },
 
   // 财务 tab 列表按权限构建：无 view_profit 时不出现「费用/月报/分账」入口，
@@ -133,8 +174,14 @@ Page({
   calcCashTotals: function () {
     var denoms = this.data.cashDenominations;
     var totalActual = 0;
-    denoms.forEach(function (d) {
-      totalActual += (d.value * (d.count || 0));
+    // 面额小计 JS 侧预计算（toFixed(2)）：WXML 裸 {{item.value * item.count}}
+    // 浮点乘法会把 0.1×3 渲染成 ¥0.30000000000000004（摊主数钱对账主界面）
+    var denomsView = denoms.map(function (d) {
+      var count = d.count || 0;
+      totalActual += d.value * count;
+      return Object.assign({}, d, {
+        subtotalText: (Math.round(d.value * count * 100) / 100).toFixed(2)
+      });
     });
     totalActual = Math.round(totalActual * 100) / 100;
     var floatCash = Number(this.data.floatCash) || 0;
@@ -143,6 +190,7 @@ Page({
     var discrepancy = Math.round((netCash - expected) * 100) / 100;
 
     this.setData({
+      cashDenominations: denomsView,
       totalActualCash: totalActual.toFixed(2),
       netCashToBank: netCash.toFixed(2),
       cashDiscrepancy: discrepancy.toFixed(2)
@@ -152,11 +200,15 @@ Page({
   onDenomStep: function (e) {
     var key = e.currentTarget.dataset.key;
     var step = Number(e.currentTarget.dataset.step) || 1;
-    var denoms = this.data.cashDenominations.slice();
-    var target = denoms.find(function (d) { return d.key === key; });
-    if (target) {
-      target.count = Math.max(0, (target.count || 0) + step);
-      this.setData({ cashDenominations: denoms });
+    var found = false;
+    var denoms = this.data.cashDenominations.map(function (d) {
+      if (d.key !== key) return d;
+      found = true;
+      return Object.assign({}, d, { count: Math.max(0, (d.count || 0) + step) });
+    });
+    if (found) {
+      // 手动清点动作脱离示范数据态：交割单恢复正式口径
+      this.setData({ cashDenominations: denoms, cashDemoFilled: false });
       this.calcCashTotals();
       try { var haptic = require('../../utils/haptic'); haptic.selection(); } catch (e) {}
     }
@@ -166,27 +218,38 @@ Page({
     var denoms = this.data.cashDenominations.map(function (d) {
       return Object.assign({}, d, { count: 0 });
     });
-    this.setData({ cashDenominations: denoms });
+    // 清零是真实盘点的起点：脱离示范数据态
+    this.setData({ cashDenominations: denoms, cashDemoFilled: false });
     this.calcCashTotals();
     try { var haptic = require('../../utils/haptic'); haptic.selection(); } catch (e) {}
     wx.showToast({ title: '已清零', icon: 'none' });
   },
 
   onFillDemoCashCounts: function () {
-    var denoms = [
-      { key: 'd100', label: '100元', value: 100, count: 5, type: 'note' },
-      { key: 'd50',  label: '50元',  value: 50,  count: 4, type: 'note' },
-      { key: 'd20',  label: '20元',  value: 20,  count: 8, type: 'note' },
-      { key: 'd10',  label: '10元',  value: 10,  count: 12, type: 'note' },
-      { key: 'd5',   label: '5元',   value: 5,   count: 10, type: 'note' },
-      { key: 'd1',   label: '1元',   value: 1,   count: 25, type: 'coin' },
-      { key: 'd05',  label: '5角',   value: 0.5, count: 14, type: 'coin' },
-      { key: 'd01',  label: '1角',   value: 0.1, count: 10, type: 'coin' },
-    ];
-    this.setData({ cashDenominations: denoms });
-    this.calcCashTotals();
-    try { var haptic = require('../../utils/haptic'); haptic.success(); } catch (e) {}
-    wx.showToast({ title: '已填入示范盘点', icon: 'success' });
+    var self = this;
+    // 生产钱箱工具条上的示范入口：误触会把演示值（合计 ¥1063）直接送进交割单，
+    // 加二次确认拦截（不加 debugMode 门控——工程里 globalData.debugMode 从未
+    // 被定义，恒 undefined 的开关不可依赖）
+    ui.confirm({
+      title: '填入示范盘点？',
+      content: '将用演示面额数据（合计 ¥1063）覆盖当前清点值；生成的交割单会标注「示范数据」水印。正式盘点请逐一面额手动清点。',
+    }).then(function (ok) {
+      if (!ok) return;
+      var denoms = [
+        { key: 'd100', label: '100元', value: 100, count: 5, type: 'note' },
+        { key: 'd50',  label: '50元',  value: 50,  count: 4, type: 'note' },
+        { key: 'd20',  label: '20元',  value: 20,  count: 8, type: 'note' },
+        { key: 'd10',  label: '10元',  value: 10,  count: 12, type: 'note' },
+        { key: 'd5',   label: '5元',   value: 5,   count: 10, type: 'note' },
+        { key: 'd1',   label: '1元',   value: 1,   count: 25, type: 'coin' },
+        { key: 'd05',  label: '5角',   value: 0.5, count: 14, type: 'coin' },
+        { key: 'd01',  label: '1角',   value: 0.1, count: 10, type: 'coin' },
+      ];
+      self.setData({ cashDenominations: denoms, cashDemoFilled: true });
+      self.calcCashTotals();
+      try { var haptic = require('../../utils/haptic'); haptic.success(); } catch (e) {}
+      wx.showToast({ title: '已填入示范盘点', icon: 'success' });
+    });
   },
 
   openCashAuditModal: function () {
@@ -202,12 +265,18 @@ Page({
     var d = new Date();
     var timeStr = d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate() + ' ' + d.getHours() + ':' + (d.getMinutes() < 10 ? '0' : '') + d.getMinutes();
 
+    var isDemo = !!this.data.cashDemoFilled;
     var lines = [
-      '🧾【' + merchant + ' · 晚市钱箱现金盘点审计交割单】',
+      '【' + merchant + ' · 晚市钱箱现金盘点审计交割单】',
       '盘点时间：' + timeStr,
       '--------------------------------',
       '【实物现钞清点明细】'
     ];
+    // 示范数据水印：清点值来自页面初始示范值或「填入示范盘点」时，交割单
+    // 明确标注来源并去掉「盘点人已核验」效力句——复制出去不能冒充真凭据
+    if (isDemo) {
+      lines.push('⚠【示范数据】本单基于演示盘点值（页面初始值或「填入示范盘点」），非真实清点结果，不得作为现金交割凭据。');
+    }
     denoms.forEach(function (dm) {
       if (dm.count > 0) {
         lines.push('  • ' + dm.label + ' × ' + dm.count + ' 张/枚 = ¥' + (dm.value * dm.count).toFixed(2));
@@ -220,9 +289,11 @@ Page({
     lines.push('系统应收现金流水：¥' + Number(this.data.systemCashExpected).toFixed(2));
     var disc = Number(this.data.cashDiscrepancy);
     var discText = disc === 0 ? '✓ 账实完全相符 (0 误差)' : disc > 0 ? ('+¥' + disc.toFixed(2) + ' (盘盈)') : ('-¥' + Math.abs(disc).toFixed(2) + ' (盘亏)');
-    lines.push('盘点差异核算：' + discText);
+    lines.push('盘点差异核算：' + (isDemo ? discText + '（示范数据，无核算效力）' : discText));
     lines.push('--------------------------------');
-    lines.push('交接确认：盘点人已核验，现钞如数锁入保险箱。');
+    lines.push(isDemo
+      ? '交接确认：（示范数据，未经真实核验）——请逐一面额清点真实现钞后再生成交割单。'
+      : '交接确认：盘点人已核验，现钞如数锁入保险箱。');
 
     this.setData({
       showCashAuditModal: true,
@@ -257,10 +328,10 @@ Page({
         wx.shareFileMessage({
           filePath: filePath, fileName: filename || (type + '.csv'),
           success: function () { wx.showToast({ title: '已导出 ' + (rowCount != null ? rowCount : '') + ' 行', icon: 'success' }); },
-          fail: function (err) { if (!(err && err.errMsg && err.errMsg.indexOf('cancel') >= 0)) wx.showToast({ title: '文件分享失败', icon: 'none' }); },
+          fail: function (err) { if (!(err && err.errMsg && err.errMsg.indexOf('cancel') >= 0)) wx.showToast({ title: '文件分享失败，请检查存储权限或稍后重试', icon: 'none' }); },
         });
       },
-      fail: function () { wx.showToast({ title: '文件写入失败', icon: 'none' }); },
+      fail: function () { wx.showToast({ title: '文件写入失败，请检查存储权限或稍后重试', icon: 'none' }); },
     });
   },
 
@@ -293,17 +364,60 @@ Page({
         return { 渠道: x.channel === 'wechat' ? '微信' : '支付宝', 日期: x.date || '', 系统金额: x.system_total != null ? x.system_total : '', 渠道金额: x.channel_total != null ? x.channel_total : '', 差额: x.diff_amount != null ? x.diff_amount : '', 匹配: x.matched_count != null ? x.matched_count : '', 状态: x.statusText || '' };
       });
     }
+    // N7 F-03：空结果不再笼统「暂无数据可导出」——区分「加载中 / 未加载 / 确实为空」，
+    // 并给「重新加载」可操作入口（默认路径已由 _prepareExportData 懒加载兜底）。
+    if (!rows.length) {
+      var busy = (type === 'recon' && this.data.reconLoading) ||
+        (type === 'invoices' && this.data.invoiceLoading) ||
+        (type === 'expenses' && this.data.loading);
+      var self = this;
+      ui.confirm({
+        title: '暂无数据可导出',
+        content: busy
+          ? '数据仍在加载，请稍候再试；长时间无数据可下拉刷新重试。'
+          : (type === 'recon'
+            ? '对账数据尚未就绪或当前周期下无任务。点「重新加载」拉取对账任务，或到「对账」tab 调整周期。'
+            : '当前筛选下暂无数据，可到对应 tab 调整日期 / 类别筛选后再导出。如需按日期导出全量，请用下方「到运营中心」入口。'),
+        confirmText: '重新加载',
+        cancelText: '取消'
+      }).then(function (ok) {
+        if (!ok) return;
+        if (type === 'recon') self.loadReconciliation();
+        else if (type === 'invoices') self.loadInvoices();
+        else self.loadExpenses();
+      });
+      return;
+    }
     this._exportCSV(type, rows);
   },
 
   // 按当前 Tab 加载数据(原 loadAll,改名避免误解为"加载全部")
   loadTab: function () {
-    if (this.data.tab === 'expenses') this.loadExpenses();
-    else if (this.data.tab === 'report') this.loadReport();
-    else if (this.data.tab === 'cashdrawer') { this.calcCashTotals(); this.loadCashExpected(); }
-    else if (this.data.tab === 'invoices') this.loadInvoices();
-    else if (this.data.tab === 'recon') this.loadReconciliation();
-    else if (this.data.tab === 'shares') this.loadShares();
+    if (this.data.tab === 'expenses') return this.loadExpenses();
+    if (this.data.tab === 'report') return this.loadReport();
+    if (this.data.tab === 'cashdrawer') { this.calcCashTotals(); return this.loadCashExpected(); }
+    if (this.data.tab === 'invoices') return this.loadInvoices();
+    if (this.data.tab === 'recon') return this.loadReconciliation();
+    if (this.data.tab === 'shares') return this.loadShares();
+    if (this.data.tab === 'export') return this._prepareExportData();
+    return Promise.resolve();
+  },
+
+  /** N7 F-03：进入「导出」tab 时懒加载三类数据源，修复默认路径下 reconTasks
+   *  从未加载、点「导出对账」恒弹「暂无数据可导出」。按各 loaded / loading 标记
+   *  守卫，避免与 onShow 的发票预取重复发请求。 */
+  _prepareExportData: function () {
+    var tasks = [];
+    if (app.hasPermission('view_profit') && !this.data.expensesLoaded && !this.data.loading) tasks.push(this.loadExpenses());
+    if (!this.data.invoicesLoaded && !this.data.invoiceLoading) tasks.push(this.loadInvoices());
+    if (app.hasPermission('daily_settle') && !this.data.reconLoaded && !this.data.reconLoading) tasks.push(this.loadReconciliation());
+    return Promise.all(tasks);
+  },
+
+  /** N7 F-03：全量导出引导。运营中心走后端全量端点（/ops/export/*，必填日期），
+   *  与本页「当前筛选 / 已加载」口径不同，按真实能力把用户分流到对应入口。 */
+  goOpsExport: function () {
+    wx.navigateTo({ url: '/pages/ops/ops' });
   },
 
   // 钱箱「今日系统现金应收」真实取数：GET /pos/daily-settlement/{today}.cash_amount。
@@ -311,7 +425,7 @@ Page({
   // silentError：仅持 daily_settle/export_data 的员工无 view_profit 会 403，不弹全局提示。
   loadCashExpected: function () {
     var self = this;
-    app.request({ url: '/pos/daily-settlement/' + localDate(), silentError: true })
+    return app.request({ url: '/pos/daily-settlement/' + localDate(), silentError: true })
       .then(function (d) {
         var cash = d && d.cash_amount != null ? Number(d.cash_amount) : 0;
         self.setData({ systemCashExpected: cash.toFixed(2), systemCashExpectedLoaded: true });
@@ -327,18 +441,17 @@ Page({
   // 备用找零金编辑入口：floatCash 参与差额核算，必须可由摊主按实际留存修改
   editFloatCash: function () {
     var self = this;
-    wx.showModal({
+    ui.prompt({
       title: '设置留存找零金',
-      editable: true,
-      placeholderText: '请输入金额（元）',
-      content: String(this.data.floatCash || ''),
-      success: function (res) {
-        if (!res.confirm) return;
-        var v = Number((res.content || '').trim());
-        if (!isFinite(v) || v < 0 || v > 100000) { wx.showToast({ title: '请输入 0~100000 的金额', icon: 'none' }); return; }
-        self.setData({ floatCash: v });
-        self.calcCashTotals();
-      }
+      placeholder: '请输入金额（元）',
+      value: String(this.data.floatCash || ''),
+      inputType: 'digit'
+    }).then(function (content) {
+      if (content === null) return; // 取消
+      var v = Number((content || '').trim());
+      if (!isFinite(v) || v < 0 || v > 100000) { wx.showToast({ title: '请输入 0~100000 的金额', icon: 'none' }); return; }
+      self.setData({ floatCash: v });
+      self.calcCashTotals();
     });
   },
 
@@ -370,6 +483,7 @@ Page({
     } else if (period === 'custom') {
       var sStr = this.data.expCustomStart || localDate(today);
       var eStr = this.data.expCustomEnd || localDate(today);
+      if (sStr > eStr) { var tmpS = sStr; sStr = eStr; eStr = tmpS; }
       start = new Date(sStr.replace(/-/g, '/'));
       end = new Date(eStr.replace(/-/g, '/'));
     } else { // 'current' 本月
@@ -377,8 +491,8 @@ Page({
       end = today;
     }
 
-    this.setData({ loading: true, expensesLoaded: false, loadError: false });
-    app.request({
+    this.setData({ loading: true, expensesLoaded: false, expensesError: false, loadError: false });
+    return app.request({
       url: '/expenses',
       data: { start: localDate(start), end: localDate(end) },
     }).then(function (data) {
@@ -437,13 +551,13 @@ Page({
 
         // 类别图标映射
         var iconMap = {
-          rent: '🏠',
-          utility: '⚡',
-          labor: '👷',
-          fee: '💳',
-          other: '📦'
+          rent: 'home',
+          utility: 'bolt',
+          labor: 'users',
+          fee: 'card',
+          other: 'box'
         };
-        copy.categoryGlyph = iconMap[copy.category] || '📦';
+        copy.categoryGlyph = iconMap[copy.category] || 'box';
         copy.categoryLabel = copy.category === 'rent' ? '租金' :
           copy.category === 'utility' ? '水电' :
           copy.category === 'labor' ? '人工' :
@@ -459,11 +573,12 @@ Page({
         filteredExpensesTotalText: totalSum.toFixed(2),
         loading: false,
         expensesLoaded: true,
+        expensesError: false,
         loadError: false,
       });
     }).catch(function () {
-      self.setData({ expenses: [], loading: false, expensesLoaded: false, loadError: true });
-      wx.showToast({ title: '费用加载失败', icon: 'none' });
+      self.setData({ expenses: [], loading: false, expensesLoaded: false, expensesError: true, loadError: true });
+      wx.showToast({ title: '费用加载失败，请检查网络后下拉刷新重试', icon: 'none' });
     });
   },
 
@@ -475,13 +590,34 @@ Page({
     this.setData({ expFilterCategory: e.currentTarget.dataset.cat });
     this.loadExpenses();
   },
-  changeExpCustomStart: function (e) {
-    this.setData({ expCustomStart: e.detail.value, expFilterPeriod: 'custom' });
-    this.loadExpenses();
+  // 自定义区间起止（原原生 picker，改走 ui.pickDate；quick:false 保证返回完整 YYYY-MM-DD）
+  pickExpCustomStart: function () {
+    var self = this;
+    ui.pickDate({ value: this.data.expCustomStart, title: '选择开始日期', quick: false }).then(function (v) {
+      if (!v) return;
+      var end = self.data.expCustomEnd;
+      if (end && v > end) {
+        self.setData({ expCustomStart: end, expCustomEnd: v, expFilterPeriod: 'custom' });
+        wx.showToast({ title: '已自动调整日期顺序', icon: 'none' });
+      } else {
+        self.setData({ expCustomStart: v, expFilterPeriod: 'custom' });
+      }
+      self.loadExpenses();
+    });
   },
-  changeExpCustomEnd: function (e) {
-    this.setData({ expCustomEnd: e.detail.value, expFilterPeriod: 'custom' });
-    this.loadExpenses();
+  pickExpCustomEnd: function () {
+    var self = this;
+    ui.pickDate({ value: this.data.expCustomEnd, title: '选择结束日期', quick: false }).then(function (v) {
+      if (!v) return;
+      var start = self.data.expCustomStart;
+      if (start && v < start) {
+        self.setData({ expCustomStart: v, expCustomEnd: start, expFilterPeriod: 'custom' });
+        wx.showToast({ title: '已自动调整日期顺序', icon: 'none' });
+      } else {
+        self.setData({ expCustomEnd: v, expFilterPeriod: 'custom' });
+      }
+      self.loadExpenses();
+    });
   },
   toggleHideZeroNoise: function () {
     this.setData({ hideZeroNoise: !this.data.hideZeroNoise });
@@ -610,11 +746,14 @@ Page({
     if (foundIndex < 0) return;
     var item = exps[foundIndex];
     var backupList = exps.slice();
+    var backupTotalText = this.data.filteredExpensesTotalText;
 
-    // 立即乐观移除
+    // 立即乐观移除并重算汇总合计
     var nextList = exps.slice();
     nextList.splice(foundIndex, 1);
-    this.setData({ expenses: nextList });
+    var nextTotal = 0;
+    nextList.forEach(function (it) { nextTotal += Number(it.amount) || 0; });
+    this.setData({ expenses: nextList, filteredExpensesTotalText: nextTotal.toFixed(2) });
 
     // 启动 3 秒撤销计时
     if (this._undoTimer) {
@@ -625,7 +764,7 @@ Page({
     this._flushPendingDelete();
     this._pendingDeleteId = id;
     this._restoreExpensesFn = function () {
-      self.setData({ expenses: backupList });
+      self.setData({ expenses: backupList, filteredExpensesTotalText: backupTotalText });
     };
 
     this.setData({
@@ -673,12 +812,12 @@ Page({
     // calcCashTotals 把该字段 setData 成字符串（totalActual.toFixed(2)），须转回数字再 toFixed
     var totalActual = Number(this.data.totalActualCash) || 0;
     var merchant = app.globalData.merchantName || '千摊小铺';
-    var text = '📋【' + merchant + ' · 今日对账小纸条】\n' +
-      '📅 日期：' + todayStr + '\n' +
-      '💰 本月营收：¥' + (rep.revenue != null ? Number(rep.revenue).toFixed(2) : '—') + '\n' +
-      '🥬 采购支出：¥' + (rep.purchase_cost != null ? Number(rep.purchase_cost).toFixed(2) : '—') + '\n' +
-      '💳 经营流水：¥' + (this.data.filteredExpensesTotalText || '0.00') + ' (共 ' + exps.length + ' 笔)\n' +
-      '💵 钱箱现金：¥' + totalActual.toFixed(2) + ' (' + (this.data.systemCashExpectedLoaded ? (this.data.cashDiscrepancy == 0 ? '账实相符' : '差额¥' + this.data.cashDiscrepancy) : '今日应收未获取，未比对') + ')\n' +
+    var text = '【' + merchant + ' · 今日对账小纸条】\n' +
+      '日期：' + todayStr + '\n' +
+      '本月营收：¥' + (rep.revenue != null ? Number(rep.revenue).toFixed(2) : '—') + '\n' +
+      '采购支出：¥' + (rep.purchase_cost != null ? Number(rep.purchase_cost).toFixed(2) : '—') + '\n' +
+      '经营流水：¥' + (this.data.filteredExpensesTotalText || '0.00') + ' (共 ' + exps.length + ' 笔)\n' +
+      '钱箱现金：¥' + totalActual.toFixed(2) + ' (' + (this.data.systemCashExpectedLoaded ? (this.data.cashDiscrepancy == 0 ? '账实相符' : '差额¥' + this.data.cashDiscrepancy) : '今日应收未获取，未比对') + ')\n' +
       '------------------------------\n' +
       '✅ 轧账核对完成 · 经手人：店长';
     wx.setClipboardData({
@@ -706,24 +845,32 @@ Page({
   // ── 月度报表 ──
   loadReport: function () {
     var self = this;
-    this.setData({ reportLoading: true, reportLoaded: false, loadError: false });
-    app.request({ url: '/expenses/monthly-report', data: { month: this.data.month } }).then(function (data) {
+    this.setData({ reportLoading: true, reportLoaded: false, reportError: false });
+    return app.request({ url: '/expenses/monthly-report', data: { month: this.data.month } }).then(function (data) {
       // 确保 expense_breakdown 是数组(WXML 直接访问 .length 需要)
       var report = data || {};
       if (!Array.isArray(report.expense_breakdown)) report.expense_breakdown = [];
-      self.setData({ monthlyReport: report, reportLoading: false, reportLoaded: true, loadError: false }, function () {
+      self.setData({ monthlyReport: report, reportLoading: false, reportLoaded: true, reportError: false }, function () {
         // 图表 canvas 只在月报 tab 渲染；预取场景（费用 tab）跳过绘制
         if (self.data.tab === 'report') self.drawReportChart(report);
       });
     }).catch(function () {
-      self.setData({ monthlyReport: null, reportLoading: false, reportLoaded: false, loadError: true });
-      wx.showToast({ title: '报表加载失败', icon: 'none' });
+      self.setData({ monthlyReport: null, reportLoading: false, reportLoaded: false, reportError: true });
+      wx.showToast({ title: '报表加载失败，请检查网络后下拉刷新重试', icon: 'none' });
     });
   },
 
-  changeMonth: function (e) {
-    this.setData({ month: e.detail.value });
-    this.loadReport();
+  // 月份切换（原 mode="date" fields="month" 原生 picker）：取日期前 7 位作为月份
+  pickMonth: function () {
+    var self = this;
+    var cur = /^\d{4}-\d{2}$/.test(this.data.month || '') ? this.data.month + '-01' : localDate();
+    ui.pickDate({ value: cur, title: '选择月份', quick: false }).then(function (v) {
+      if (!v) return;
+      var m = String(v).slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(m)) return;
+      self.setData({ month: m });
+      self.loadReport();
+    });
   },
 
   // 月度收支横条数据（纯 CSS 渲染，替代原 canvas 柱图）
@@ -752,20 +899,20 @@ Page({
   // ── 发票 ──
   loadInvoices: function () {
     var self = this;
-    this.setData({ invoiceLoading: true, invoicesLoaded: false, loadError: false });
+    this.setData({ invoiceLoading: true, invoicesLoaded: false, invoiceError: false });
     // 修复（MOD-104④）：请求上限提到 200（后端 le=200），并在导出 CSV 时
     // 按行数提示截断口径——归档超上限时早期发票不再静默丢失
     var invParams = this._invRange();
     invParams.limit = 200;
-    app.request({ url: '/expenses/invoices', data: invParams }).then(function (data) {
+    return app.request({ url: '/expenses/invoices', data: invParams }).then(function (data) {
       var rows = data || [];
-      self.setData({ invoices: rows, invoiceLoading: false, invoicesLoaded: true, loadError: false });
+      self.setData({ invoices: rows, invoiceLoading: false, invoicesLoaded: true, invoiceError: false });
       if (rows.length >= 200) {
         wx.showToast({ title: '发票较多，仅显示/导出前 200 条', icon: 'none', duration: 2500 });
       }
     }).catch(function () {
-      self.setData({ invoices: [], invoiceLoading: false, invoicesLoaded: false, loadError: true });
-      wx.showToast({ title: '发票加载失败', icon: 'none' });
+      self.setData({ invoices: [], invoiceLoading: false, invoicesLoaded: false, invoiceError: true });
+      wx.showToast({ title: '发票加载失败，请检查网络后下拉刷新重试', icon: 'none' });
     });
   },
 
@@ -818,18 +965,18 @@ Page({
   // ── 支付渠道对账 ──
   loadReconciliation: function () {
     var self = this;
-    this.setData({ reconLoading: true, loadError: false });
-    app.request({ url: '/reconciliation/tasks', data: Object.assign({ limit: 30 }, this._reconRange()) }).then(function (data) {
+    this.setData({ reconLoading: true, reconError: false });
+    return app.request({ url: '/reconciliation/tasks', data: Object.assign({ limit: 30 }, this._reconRange()) }).then(function (data) {
       var tasks = (data || []).map(function (item) {
         var statusText = item.status === 'balanced' ? '已平账'
           : item.status === 'resolved' ? '已处理'
             : item.status === 'exception' ? '有差异' : '待对账';
         return Object.assign({}, item, { statusText: statusText });
       });
-      self.setData({ reconTasks: tasks, reconLoading: false, loadError: false });
+      self.setData({ reconTasks: tasks, reconLoading: false, reconError: false, reconLoaded: true });
     }).catch(function () {
-      self.setData({ reconTasks: [], reconLoading: false, loadError: true });
-      wx.showToast({ title: '对账任务加载失败', icon: 'none' });
+      self.setData({ reconTasks: [], reconLoading: false, reconError: true });
+      wx.showToast({ title: '对账任务加载失败，请检查网络后下拉刷新重试', icon: 'none' });
     });
   },
 
@@ -846,8 +993,30 @@ Page({
     this.loadReconciliation();
   },
 
-  changeReconDate: function (e) { this.setData({ reconDate: e.detail.value }); },
+  pickReconDate: function () {
+    var self = this;
+    ui.pickDate({ value: this.data.reconDate, title: '选择对账日期', quick: false }).then(function (v) {
+      if (!v) return;
+      self.setData({ reconDate: v });
+    });
+  },
   changeReconChannel: function (e) { this.setData({ reconChannel: e.currentTarget.dataset.channel }); },
+
+  // 费用/发票日期（表单内原原生 picker）
+  pickExpenseDate: function () {
+    var self = this;
+    ui.pickDate({ value: this.data.expForm.expense_date || localDate(), title: '选择费用日期', quick: false }).then(function (v) {
+      if (!v) return;
+      self.setData({ 'expForm.expense_date': v });
+    });
+  },
+  pickInvoiceDate: function () {
+    var self = this;
+    ui.pickDate({ value: this.data.invForm.invoice_date || localDate(), title: '选择开票日期', quick: false }).then(function (v) {
+      if (!v) return;
+      self.setData({ 'invForm.invoice_date': v });
+    });
+  },
 
   chooseReconBill: function () {
     var self = this;
@@ -904,11 +1073,11 @@ Page({
 
   loadReconDifferences: function (taskId) {
     var self = this;
-    app.request({ url: '/reconciliation/tasks/' + taskId + '/differences' }).then(function (data) {
+    return app.request({ url: '/reconciliation/tasks/' + taskId + '/differences' }).then(function (data) {
       self.setData({ reconDifferences: data || [] });
     }).catch(function () {
       self.setData({ reconDifferences: [] });
-      wx.showToast({ title: '差异明细加载失败', icon: 'none' });
+      wx.showToast({ title: '差异明细加载失败，请检查网络后下拉刷新重试', icon: 'none' });
     });
   },
 
@@ -923,37 +1092,43 @@ Page({
       self.setData({ reconResult: data, selectedReconTaskId: data.task_id });
       self.loadReconciliation();
       self.loadReconDifferences(data.task_id);
-    }).catch(function () {
-      wx.showToast({ title: '重新对账失败', icon: 'none' });
+    }).catch(function (err) {
+      // R3：原「重新对账失败」无任何下一步引导，改为带后端原因 + 可操作路径的提示。
+      var detail = err && err.body && (err.body.detail || err.body.message);
+      ui.alert({
+        title: '重新对账未完成',
+        content: (detail ? String(detail) : '网络异常或服务暂时不可用') +
+          '\n可点「重新对账」重试；已有结果仍可在下方「对账差异」中查看。',
+        confirmText: '知道了'
+      });
     });
   },
 
   resolveReconDifference: function (e) {
     var id = e.currentTarget.dataset.id;
     var self = this;
-    wx.showModal({
+    ui.prompt({
       title: '处理对账差异',
-      editable: true,
-      placeholderText: '填写核验结果或调整说明',
-      success: function (res) {
-        var reason = (res.content || '').trim();
-        if (!res.confirm) return;
-        if (reason.length < 2) {
-          wx.showToast({ title: '请填写处理说明', icon: 'none' });
-          return;
-        }
-        app.request({
-          url: '/reconciliation/differences/' + id + '/resolve',
-          method: 'POST',
-          data: { status: 'resolved', resolution: reason },
-        }).then(function () {
-          wx.showToast({ title: '已处理', icon: 'success' });
-          self.loadReconDifferences(self.data.selectedReconTaskId);
-          self.loadReconciliation();
-        }).catch(function () {
-          wx.showToast({ title: '处理失败', icon: 'none' });
-        });
-      },
+      placeholder: '填写核验结果或调整说明',
+      confirmText: '确定'
+    }).then(function (content) {
+      if (content === null) return; // 取消
+      var reason = (content || '').trim();
+      if (reason.length < 2) {
+        wx.showToast({ title: '请填写处理说明', icon: 'none' });
+        return;
+      }
+      app.request({
+        url: '/reconciliation/differences/' + id + '/resolve',
+        method: 'POST',
+        data: { status: 'resolved', resolution: reason },
+      }).then(function () {
+        wx.showToast({ title: '已处理', icon: 'success' });
+        self.loadReconDifferences(self.data.selectedReconTaskId);
+        self.loadReconciliation();
+      }).catch(function () {
+        wx.showToast({ title: '处理失败，请检查网络后重试', icon: 'none' });
+      });
     });
   },
 
@@ -961,7 +1136,7 @@ Page({
   loadShares: function () {
     var self = this;
     this.setData({ sharesLoading: true, sharesLoaded: false, sharesError: false });
-    app.request({
+    return app.request({
       url: '/shares',
       data: { date: this.data.sharesDate },
     }).then(function (data) {
@@ -984,12 +1159,12 @@ Page({
     }).catch(function (err) {
       // 403：员工身份无 view_profit → 整块隐藏并移除 tab（与 onShow 预判互为兜底）
       if (err && err.statusCode === 403) {
-        self.setData({ canViewShares: false, finTabs: self._buildTabs(false), tab: 'expenses' });
-        self.loadTab();
-        return;
+        var fallbackTabs = self._buildTabs(false);
+        self.setData({ canViewShares: false, finTabs: fallbackTabs, tab: fallbackTabs.length ? fallbackTabs[0].k : 'cashdrawer' });
+        return self.loadTab();
       }
       self.setData({ shares: [], sharesLoading: false, sharesLoaded: false, sharesError: true });
-      wx.showToast({ title: '分账加载失败', icon: 'none' });
+      wx.showToast({ title: '分账加载失败，请检查网络后下拉刷新重试', icon: 'none' });
     });
   },
 
@@ -1062,20 +1237,23 @@ Page({
 
   deleteShare: function (e) {
     var id = e.currentTarget.dataset.id, self = this;
-    wx.showModal({
-      title: '删除分账', content: '确认删除这条分账记录？',
-      success: function (r) {
-        if (!r.confirm) return;
-        // 删除同受日结锁约束（409 detail 由 app.request 统一透出）
-        app.request({ url: '/shares/' + id, method: 'DELETE' }).then(function () {
-          wx.showToast({ title: '已删除', icon: 'success' });
-          self.loadShares();
-        }).catch(function (err) {
-          if (!(err && err.body && (err.body.detail || err.body.message))) {
-            wx.showToast({ title: '删除失败，请重试', icon: 'none' });
-          }
-        });
-      },
+    var target = (this.data.shares || []).filter(function (s) { return s.id === id; })[0];
+    ui.danger({
+      title: '删除分账',
+      content: '确认删除' + (target && target.staff_name ? '「' + target.staff_name + '」的' : '这条') + '分账记录？',
+      consequence: '删除后今日分账合计会少这一笔，记录不可恢复。',
+      confirmText: '删除'
+    }).then(function (ok) {
+      if (!ok) return;
+      // 删除同受日结锁约束（409 detail 由 app.request 统一透出）
+      app.request({ url: '/shares/' + id, method: 'DELETE' }).then(function () {
+        wx.showToast({ title: '已删除', icon: 'success' });
+        self.loadShares();
+      }).catch(function (err) {
+        if (!(err && err.body && (err.body.detail || err.body.message))) {
+          wx.showToast({ title: '删除失败，请重试', icon: 'none' });
+        }
+      });
     });
   },
 });

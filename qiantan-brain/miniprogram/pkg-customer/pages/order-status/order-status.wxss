@@ -1,34 +1,46 @@
 /* 顾客点单结果页 — 状态卡复用小票撕边卡签名元素 */
 .ost-page {
-  padding-top: 40rpx;
+  padding-top: var(--sp-40);
 }
 
 .ost-center {
-  margin-top: 160rpx;
+  margin-top: var(--sp-160);
   text-align: center;
   color: var(--muted);
-  font-size: 26rpx;
+  font-size: var(--fs-md);
 }
 
 .ost-err {
   display: block;
-  padding: 0 60rpx;
+  padding: 0 var(--sp-64);
   line-height: 1.6;
 }
 
 .ost-retry {
-  margin: 28rpx auto 0;
+  margin: var(--sp-28) auto 0;
   width: 220rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 88rpx;
   text-align: center;
-  padding: 16rpx 0;
+  padding: var(--sp-16) 0;
   background: var(--green-700);
-  color: #fff;
-  border-radius: 999rpx;
-  font-size: 26rpx;
+  color: var(--white);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-md);
+}
+
+.ost-steps-card {
+  margin-bottom: var(--sp-24);
+  padding: var(--sp-32) var(--sp-24);
+  background: var(--paper);
+  border-radius: var(--r-xl);
 }
 
 .ost-card {
-  padding: 56rpx 40rpx 40rpx;
+  padding: 56rpx var(--sp-40) var(--sp-40);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -39,9 +51,9 @@
   width: 120rpx;
   height: 120rpx;
   border-radius: 50%;
-  font-size: 56rpx;
+  font-size: var(--fs-num-3);
   line-height: 120rpx;
-  margin-bottom: 24rpx;
+  margin-bottom: var(--sp-24);
 }
 
 .ost-icon-pending {
@@ -56,7 +68,7 @@
 
 .ost-icon-done {
   background: var(--green-100);
-  color: var(--green-800);
+  color: var(--brand-ink);
 }
 
 .ost-icon-rejected {
@@ -65,67 +77,124 @@
 }
 
 .ost-status {
-  font-size: 36rpx;
-  font-weight: 700;
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-semibold);
   color: var(--ink);
 }
 
 .ost-amount {
-  margin-top: 16rpx;
-  font-size: 56rpx;
-  font-weight: 700;
-  color: var(--tomato);
+  margin-top: var(--sp-16);
+  font-size: var(--fs-num-3);
+  font-weight: var(--fw-semibold);
+  color: var(--danger-ink);
+}
+
+.ost-no-row {
+  margin-top: var(--sp-12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-12);
 }
 
 .ost-no {
-  margin-top: 14rpx;
-  font-size: 24rpx;
+  font-size: var(--fs-sm);
   color: var(--muted);
 }
 
+.ost-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* 视觉尺寸不变，横向补到 88rpx，纵向由 .hit-44 撑满 */
+  min-width: 88rpx;
+  padding: 4rpx var(--sp-12);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-2xs);
+  color: var(--brand-ink);
+  background: var(--green-50);
+  border: 1rpx solid var(--green-200);
+  transition: transform var(--dur-fast), opacity var(--dur-fast);
+}
+
+.ost-copy-btn:active {
+  transform: scale(0.96);
+  opacity: 0.85;
+}
+
 .ost-note {
-  margin-top: 10rpx;
-  font-size: 24rpx;
+  margin-top: var(--sp-8);
+  font-size: var(--fs-sm);
   color: var(--ink-2);
 }
 
+/* 商品明细（顾客核对「买了什么、几斤」） */
+.ost-items {
+  margin-top: var(--sp-16);
+  padding-top: var(--sp-16);
+  border-top: 1rpx solid var(--line);
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+}
+
+.ost-items-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--sp-12);
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+}
+
+.ost-items-name {
+  flex: 1;
+  text-align: left;
+}
+
+.ost-items-amount {
+  color: var(--ink);
+  font-weight: var(--fw-medium);
+}
+
 .ost-tip {
-  margin-top: 36rpx;
-  padding-top: 28rpx;
+  margin-top: var(--sp-32);
+  padding-top: var(--sp-28);
   border-top: 1rpx dashed var(--line);
   width: 100%;
-  font-size: 26rpx;
+  font-size: var(--fs-md);
   color: var(--ink-2);
   line-height: 1.7;
 }
 
 .ost-refresh {
   display: inline-block;
-  margin-top: 20rpx;
-  padding: 10rpx 30rpx;
-  border-radius: 999rpx;
+  margin-top: var(--sp-20);
+  padding: var(--sp-8) var(--sp-28);
+  border-radius: var(--r-pill);
   background: var(--green-50);
-  color: var(--green-700);
-  font-size: 24rpx;
+  color: var(--brand-ink);
+  font-size: var(--fs-sm);
 }
 
 .ost-actions {
-  margin-top: 36rpx;
+  margin-top: var(--sp-32);
   display: flex;
-  gap: 20rpx;
+  gap: var(--sp-20);
 }
 
 .ost-btn {
   flex: 1;
   height: 88rpx;
   line-height: 88rpx;
-  border-radius: 999rpx;
-  font-size: 30rpx;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-lgp);
   margin: 0;
 }
 
 .ost-btn.ghost {
   background: var(--paper);
-  color: var(--green-700);
+  color: var(--brand-ink);
   border: 1rpx solid var(--green-700);
 }

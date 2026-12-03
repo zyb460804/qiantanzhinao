@@ -70,6 +70,9 @@ function counts(merchantId, storage) {
 function enqueue(order, storage) {
   var store = createStore(storage);
   var list = store.read();
+  if (order && typeof order === 'object' && !order.status) {
+    order = Object.assign({ status: 'pending', retries: 0 }, order);
+  }
   if (order && order.client_id && list.some(function (x) { return x.client_id === order.client_id; })) {
     return { dropped: 0, duplicated: true };
   }

@@ -5,6 +5,7 @@
  * v3.2.1 员工管理保留在「更多工具」折叠组（顶栏切换只管切身份，增删员工/配权限仍需入口）
  */
 var app = getApp();
+var ui = require('../../utils/ui');
 var Theme = require('../../utils/theme');
 var Permissions = require('../../utils/permissions');
 var TimeFormat = require('../../utils/time-format'); // QA2-15 同类：UTC ISO 时间解析/格式化
@@ -79,6 +80,8 @@ Page({
 
     // ⑦ 关于
     appVersion: '1.0.0',
+    // 大赛答辩演示入口仅开发版可见（体验版/正式版隐藏）
+    demoBuild: false,
 
     // 经营提醒开关（PRD R5）：默认开启，进页后从 GET /push/status 校正（失败保持默认开）
     pushEnabled: true,
@@ -86,6 +89,7 @@ Page({
 
   onShow: function () {
     this.applySkin();
+    this.setData({ demoBuild: !!(app.isDevBuild && app.isDevBuild()) });
     this._syncStaffMode();
     this._refreshStaffPresence();
     this._loadMerchantName();
@@ -104,7 +108,8 @@ Page({
   },
 
   _syncStaffMode: function () {
-    var staff = app.globalData.currentStaff;
+    var rawStaff = app.globalData.currentStaff;
+    var staff = rawStaff ? Object.assign({}, rawStaff) : null;
     var summary = '';
     if (staff) {
       staff.roleLabel = this._ROLE_LABELS[staff.role] || staff.role;
@@ -192,24 +197,23 @@ Page({
     var self = this;
     if (app.isStaffMode()) {
       // 当前是员工身份 → 确认退出
-      wx.showModal({
+      ui.confirm({
         title: '退出员工身份',
         content: '退出后恢复为老板（全部权限），确定？',
         confirmText: '退出',
-        success: function (res) {
-          if (res.confirm) {
-            app.exitStaff();
-            // QA2-06：退出后立即重拉本页身份态（身份条/工具格/快捷操作），
-            // 不再依赖切页 onShow 自愈；同时用 owner token 重拉经营快照，
-            // 清掉员工 token 在飞请求 401 竞态留下的「数据加载失败」横幅。
-            self._syncStaffMode();
-            self._refreshStaffPresence();
-            self.loadSnapshot();
-            // 设备区在员工身份下可能因权限 403 留下错误态，同样用 owner token 立即重拉
-            self.loadDevices();
-            wx.showToast({ title: '已恢复老板身份', icon: 'success' });
-          }
-        },
+      }).then(function (ok) {
+        if (ok) {
+          app.exitStaff();
+          // QA2-06：退出后立即重拉本页身份态（身份条/工具格/快捷操作），
+          // 不再依赖切页 onShow 自愈；同时用 owner token 重拉经营快照，
+          // 清掉员工 token 在飞请求 401 竞态留下的「数据加载失败」横幅。
+          self._syncStaffMode();
+          self._refreshStaffPresence();
+          self.loadSnapshot();
+          // 设备区在员工身份下可能因权限 403 留下错误态，同样用 owner token 立即重拉
+          self.loadDevices();
+          wx.showToast({ title: '已恢复老板身份', icon: 'success' });
+        }
       });
     } else {
       // 老板身份 → 选员工 + 输 PIN 切换
@@ -227,42 +231,42 @@ Page({
         return;
       }
       // 1. 选员工
-      wx.showActionSheet({
-        itemList: active.map(function (s) {
-          return s.name + '（' + (self._ROLE_LABELS[s.role] || s.role) + '）';
+      ui.choose({
+        title: '选择员工',
+        items: active.map(function (s) {
+          return { label: s.name + '（' + (self._ROLE_LABELS[s.role] || s.role) + '）', value: s.staff_id };
         }),
-        success: function (res) {
-          var chosen = active[res.tapIndex];
-          // 2. 输 PIN
-          wx.showModal({
-            title: '验证 ' + chosen.name + ' 的 PIN',
-            editable: true,
-            placeholderText: '请输入 4-6 位 PIN 码',
-            confirmText: '切换',
-            success: function (r) {
-              if (!r.confirm) return;
-              var pin = (r.content || '').trim();
-              if (!pin) {
-                wx.showToast({ title: 'PIN 不能为空', icon: 'none' });
-                return;
-              }
-              // 3. 调登录
-              app.switchToStaff(chosen.staff_id, pin).then(function () {
-                self._syncStaffMode();
-                // 立即按员工权限重算快照/设备，避免老板的经营数字残留到员工身份
-                self.loadSnapshot();
-                self.loadDevices();
-                wx.showToast({ title: '已切换为 ' + chosen.name, icon: 'success' });
-              }).catch(function (err) {
-                var msg = (err && err.body && (err.body.detail || err.body.message)) || 'PIN 错误或网络异常';
-                wx.showToast({ title: String(msg), icon: 'none' });
-              });
-            },
+      }).then(function (r) {
+        if (!r) return;
+        var chosen = active[r.index];
+        // 2. 输 PIN
+        ui.prompt({
+          title: '验证 ' + chosen.name + ' 的 PIN',
+          placeholder: '请输入 4-6 位 PIN 码',
+          inputType: 'number',
+          confirmText: '切换',
+        }).then(function (pin) {
+          if (pin === null) return;
+          pin = (pin || '').trim();
+          if (!pin) {
+            wx.showToast({ title: 'PIN 不能为空', icon: 'none' });
+            return;
+          }
+          // 3. 调登录
+          app.switchToStaff(chosen.staff_id, pin).then(function () {
+            self._syncStaffMode();
+            // 立即按员工权限重算快照/设备，避免老板的经营数字残留到员工身份
+            self.loadSnapshot();
+            self.loadDevices();
+            wx.showToast({ title: '已切换为 ' + chosen.name, icon: 'success' });
+          }).catch(function (err) {
+            var msg = (err && err.body && (err.body.detail || err.body.message)) || 'PIN 错误或网络异常';
+            wx.showToast({ title: String(msg), icon: 'none' });
           });
-        },
+        });
       });
     }).catch(function () {
-      wx.showToast({ title: '员工列表加载失败', icon: 'none' });
+      wx.showToast({ title: '员工列表加载失败，请检查网络后下拉刷新重试', icon: 'none' });
     });
   },
 
@@ -271,6 +275,10 @@ Page({
     this.loadSnapshot(function () { wx.stopPullDownRefresh(); },
                       function () { wx.stopPullDownRefresh(); });
     this.loadDevices();
+    this._refreshStaffPresence();
+    this.refreshPurchasePending();
+    this._loadPushSetting();
+    this._loadPlanStatus();
   },
 
   applySkin: function () {
@@ -348,8 +356,10 @@ Page({
 
   // ── ② 快捷操作 ──────────────────────────────
   refreshPurchasePending: function () {
-    var draft = wx.getStorageSync('purchaseDraft') || [];
-    this.setData({ purchasePending: draft.length });
+    var mid = typeof app.getMerchantId === 'function' ? app.getMerchantId() : '';
+    var draftKey = storage.purchaseDraftKey(mid);
+    var draft = wx.getStorageSync(draftKey);
+    this.setData({ purchasePending: Array.isArray(draft) ? draft.length : 0 });
   },
 
   // ── ③ 设备与同步 ────────────────────────────
@@ -365,22 +375,43 @@ Page({
       if (typeof raw === 'string' && raw) {
         try { queue = JSON.parse(raw) || []; } catch (err) { queue = []; }
       }
-      var pending = 0;
-      // H-M02：角标只统计当前商户的条目（无归属历史条目同步引擎已拒发，也计入提醒）
       var mid = app.getMerchantId();
-      // 队列内条目均为未同步，无需再按字段判定
+      var pending = 0, failed = 0;
       queue.forEach(function (item) {
-        if (item && (!item.merchant_id || item.merchant_id === mid)) pending++;
+        if (!item) return;
+        var st = item.status || 'pending'; // 历史无 status 条目按 pending
+        // A1-08：失败单单独计数，不计入待同步（不静默删除条目）。
+        if (st === 'failed') { failed++; return; }
+        if (st !== 'pending') return;
+        // 只把「本商户 + pending」标为待同步；无归属 / 跨商户条目同步引擎拒发，
+        // 归入失败单计数（提示用户到收银台处理），避免永久阻塞「同步完成」。
+        if (item.merchant_id && item.merchant_id === mid) pending++;
+        else failed++;
       });
       var posStats = posOffline.counts(mid);
-      return pending + posStats.pending + posStats.failed;
-    } catch (e) { return 0; }
+      // 盘点离线队列纳入统计 (BUG-M06)
+      var stkRaw = wx.getStorageSync('qt_stocktake_queue');
+      var stkQueue = Array.isArray(stkRaw) ? stkRaw : [];
+      stkQueue.forEach(function (item) {
+        if (!item) return;
+        if (!item.merchant_id || item.merchant_id === mid) pending++;
+        else failed++;
+      });
+      return { pending: pending + posStats.pending, failed: failed + posStats.failed };
+    } catch (e) { return { pending: 0, failed: 0 }; }
   },
 
   loadDevices: function () {
     var self = this;
-    // 离线队列角标：合并统计，口径与 triggerSync 提示一致（BUG-021）
-    this.setData({ offlineQueueCount: this._offlineQueueTotal() });
+    // 离线队列角标：待同步数用于角标，失败单单独文案（口径与 triggerSync 一致，A1-08）
+    var t = this._offlineQueueTotal();
+    this.setData({
+      offlineQueueCount: t.pending,
+      offlineFailedCount: t.failed,
+      offlineBadgeText: t.pending > 0
+        ? (t.pending + ' 条待上传')
+        : (t.failed > 0 ? (t.failed + ' 笔失败单待处理') : '已同步')
+    });
 
     // 设备状态
     app.request({ url: '/devices' }).catch(function () { return null; }).then(function (data) {
@@ -408,7 +439,7 @@ Page({
 
   triggerSync: function () {
     var self = this;
-    if (this._syncing) return;
+    if (this._syncing && this._syncPromise) return this._syncPromise;
     this._syncing = true;
     wx.showLoading({ title: '正在同步…', mask: true });
     // 同步是 Promise，必须链式 catch；try/catch 只能捕获同步抛错。
@@ -419,21 +450,101 @@ Page({
     var pos = posOffline.sync({
       merchantId: app.getMerchantId() || null,
       request: function (options) { return app.request(options); },
-    }).catch(function () { return null; });
+    }).catch(function (err) {
+      console.warn('[POS离线同步] 异常', err);
+      return { _rejected: true, failed: 1 };
+    });
 
-    Promise.all([legacy, pos]).then(function (res) {
+    // 盘点离线队列同步 (BUG-M06)
+    var stocktakeSync = (function () {
+      try {
+        var stkRaw = wx.getStorageSync('qt_stocktake_queue');
+        var stkQueue = Array.isArray(stkRaw) ? stkRaw : [];
+        if (!stkQueue.length) return Promise.resolve({ synced: 0, failed: 0, error: '' });
+        var mid = app.getMerchantId();
+        var myItems = stkQueue.filter(function (it) { return it && (!it.merchant_id || it.merchant_id === mid); });
+        if (!myItems.length) return Promise.resolve({ synced: 0, failed: 0, error: '' });
+        var stkStats = { synced: 0, failed: 0, error: '' };
+        return myItems.reduce(function (chain, item) {
+          return chain.then(function () {
+            return app.request({
+              url: '/inventory/stocktake/' + item.session_id + '/submit',
+              method: 'POST',
+              silentError: true,
+              data: {
+                product_id: item.product_id,
+                actual_qty: item.actual_qty,
+                variance_reason: item.variance_reason,
+              }
+            }).then(function () {
+              stkStats.synced += 1;
+              var cur = wx.getStorageSync('qt_stocktake_queue') || [];
+              var next = cur.filter(function (it) {
+                return !(it.session_id === item.session_id && String(it.product_id) === String(item.product_id));
+              });
+              wx.setStorageSync('qt_stocktake_queue', next);
+            }).catch(function (err) {
+              stkStats.failed += 1;
+              if (!stkStats.error) {
+                stkStats.error = (err && (err.message || (err.body && (err.body.detail || err.body.message)))) || '盘点提交失败';
+              }
+              console.warn('[盘点离线同步] 单条失败', item && item.session_id, item && item.product_id, err);
+            });
+          });
+        }, Promise.resolve()).then(function () { return stkStats; });
+      } catch (e) {
+        return Promise.resolve({ synced: 0, failed: 1, error: (e && e.message) || '盘点队列读取失败' });
+      }
+    })();
+
+    this._syncPromise = Promise.all([legacy, pos, stocktakeSync]).then(function (res) {
       self._syncing = false;
+      self._syncPromise = null;
       wx.hideLoading();
       self.loadDevices();
-      // BUG-021：以合并队列真实剩余数判定，不能只看 POS stats（res[1]），
-      // 否则旧队列仍有 pending/failed 时会误报「同步完成」而角标仍非 0。
-      var remaining = self._offlineQueueTotal();
-      if (remaining > 0) {
-        wx.showToast({ title: '还有 ' + remaining + ' 笔未同步，请到收银台重试', icon: 'none', duration: 2500 });
+      // A1-08：区分「待同步」与「失败单」，并区分盘点队列与收银台队列错误提示
+      var totals = self._offlineQueueTotal();
+      var mid = app.getMerchantId();
+      var stkRawAfter = wx.getStorageSync('qt_stocktake_queue');
+      var stkAfter = Array.isArray(stkRawAfter) ? stkRawAfter : [];
+      var stkMyPending = stkAfter.filter(function (it) { return it && (!it.merchant_id || it.merchant_id === mid); }).length;
+      var stkRes = (res && res[2]) || {};
+      var stkHasIssue = (stkRes.failed || 0) > 0 || stkMyPending > 0;
+      var posPendingAfter = Math.max(0, totals.pending - stkMyPending);
+      var posFailedAfter = Math.max(0, totals.failed - (stkAfter.length - stkMyPending));
+      var posRes = (res && res[1]) || {};
+      var posHasIssue = posPendingAfter > 0 || posFailedAfter > 0 || !!posRes._rejected;
+
+      if (stkHasIssue && posHasIssue) {
+        wx.showToast({
+          title: '还有 ' + totals.pending + ' 笔待同步/' + totals.failed + ' 笔失败，请分别到盘点页与收银台处理',
+          icon: 'none',
+          duration: 2800
+        });
+      } else if (stkHasIssue) {
+        var stkCount = stkMyPending || stkRes.failed || 0;
+        wx.showToast({
+          title: '盘点还有 ' + stkCount + ' 条未同步' + (stkRes.error ? '（' + String(stkRes.error).slice(0, 12) + '）' : '') + '，请到盘点页重试',
+          icon: 'none',
+          duration: 2800
+        });
+      } else if (totals.pending > 0) {
+        wx.showToast({ title: '还有 ' + totals.pending + ' 笔待同步，请到收银台重试', icon: 'none', duration: 2500 });
+      } else if (totals.failed > 0) {
+        wx.showToast({ title: '同步完成，另有 ' + totals.failed + ' 笔失败单请到收银台处理', icon: 'none', duration: 2500 });
       } else {
         wx.showToast({ title: '同步完成', icon: 'success' });
       }
+      return res;
+    }).catch(function (err) {
+      self._syncing = false;
+      self._syncPromise = null;
+      wx.hideLoading();
+      console.warn('[全量同步] 异常终止', err);
+      wx.showToast({ title: '同步异常，请稍后重试', icon: 'none' });
+      return null;
     });
+    return this._syncPromise;
   },
 
   // ── ⑤ 摊位设置入口 ──────────────────────────
@@ -488,22 +599,23 @@ Page({
 
   /** 退出登录 — 调用后端 logout 吊销 token + 清理本地状态 */
   logout: function () {
-    wx.showModal({
+    ui.danger({
       title: '退出登录',
       content: '确定要退出当前账号吗？退出后需要重新登录。',
-      confirmColor: '#d93a2b',
-      success: function (res) {
-        if (!res.confirm) return;
-        // 先调后端吊销 token（失败也继续清理本地）
-        app.request({ url: '/auth/logout', method: 'POST' })
-          .catch(function () { /* token 已无效或网络错误，仍继续清理本地状态 */ })
-          .then(function () {
-            app.clearLogin();
-            wx.showToast({ title: '已退出登录', icon: 'success' });
-            // 回登录页重新登录（账号密码登录确定性回到原摊位数据）
-            wx.reLaunch({ url: '/pages/login/login' });
-          });
-      },
+      consequence: '退出后本次登录状态会被清除，需要重新输入账号密码才能继续记账。',
+      confirmText: '确定',
+      cancelText: '取消',
+    }).then(function (ok) {
+      if (!ok) return;
+      // 先调后端吊销 token（失败也继续清理本地）
+      app.request({ url: '/auth/logout', method: 'POST' })
+        .catch(function () { /* token 已无效或网络错误，仍继续清理本地状态 */ })
+        .then(function () {
+          app.clearLogin();
+          wx.showToast({ title: '已退出登录', icon: 'success' });
+          // 回登录页重新登录（账号密码登录确定性回到原摊位数据）
+          wx.reLaunch({ url: '/pages/login/login' });
+        });
     });
   },
 
@@ -512,8 +624,12 @@ Page({
     var page = e.currentTarget.dataset.page;
     if (!page) return;
     if (page === 'dashboard') { try { wx.setStorageSync('qt_inventory_view', 'board'); } catch (e) {} wx.switchTab({ url: '/pages/inventory/inventory' }); return; }
-    if (page === 'voice' || page === 'inventory' || page === 'advisor') wx.switchTab({ url: '/pages/' + page + '/' + page });
-    else wx.navigateTo({ url: '/pages/' + page + '/' + page });
+    var clean = String(page).split('?')[0];
+    if (clean === 'index' || clean === 'voice' || clean === 'inventory' || clean === 'advisor' || clean === 'profile') {
+      wx.switchTab({ url: '/pages/' + clean + '/' + clean });
+    } else {
+      wx.navigateTo({ url: '/pages/' + page + '/' + page });
+    }
   },
 
   goDeep: function (e) {
@@ -523,8 +639,9 @@ Page({
     // 带 url 的入口（如报损/清货/导出直达 ops 对应 tab）直接使用完整地址
     if (url) { wx.navigateTo({ url: url }); return; }
     // tabBar 页必须用 switchTab，否则 navigateTo 会失败
-    if (page === 'voice' || page === 'inventory' || page === 'advisor') {
-      wx.switchTab({ url: '/pages/' + page + '/' + page });
+    var clean = String(page).split('?')[0];
+    if (clean === 'index' || clean === 'voice' || clean === 'inventory' || clean === 'advisor' || clean === 'profile') {
+      wx.switchTab({ url: '/pages/' + clean + '/' + clean });
       return;
     }
     wx.navigateTo({ url: '/pages/' + page + '/' + page });
@@ -539,14 +656,14 @@ Page({
   /** 订阅方案状态（只读展示；AI 版售卖走运营台/后续自助升级端点） */
   _loadPlanStatus: function () {
     var self = this;
-    app.request({ url: '/tenant/subscription' })
+    app.request({ url: '/tenant/subscription', silentError: true })
       .then(function (d) {
         self.setData({
           planName: (d && d.plan_name) || '',
           planIsAi: !!(d && d.plan_code === 'stall_ai'),
         });
       })
-      .catch(function () { self.setData({ planName: '' }); });
+      .catch(function () { self.setData({ planName: '', planIsAi: false }); });
   },
 
   goStallSettings: function () {
@@ -565,17 +682,16 @@ Page({
   // ── ⑥ 帮助与反馈 ─────────────────────────────
   showFeedback: function () {
     var self = this;
-    wx.showModal({
-      title: '意见反馈', editable: true, placeholderText: '描述你的建议或遇到的问题...', content: '',
-      success: function (res) {
-        if (res.confirm && res.content && res.content.trim()) {
-          app.request({
-            url: '/feedback', method: 'POST',
-            data: { content: res.content.trim(), page: 'pages/profile/profile', app_version: self.data.appVersion },
-          }).then(function () { wx.showToast({ title: '感谢反馈！', icon: 'success' }); })
-            .catch(function () { wx.showToast({ title: '提交失败，请稍后重试', icon: 'none' }); });
-        }
-      },
+    ui.prompt({
+      title: '意见反馈', placeholder: '描述你的建议或遇到的问题...', value: '',
+    }).then(function (text) {
+      if (text && text.trim()) {
+        app.request({
+          url: '/feedback', method: 'POST',
+          data: { content: text.trim(), page: 'pages/profile/profile', app_version: self.data.appVersion },
+        }).then(function () { wx.showToast({ title: '感谢反馈！', icon: 'success' }); })
+          .catch(function () { wx.showToast({ title: '提交失败，请稍后重试', icon: 'none' }); });
+      }
     });
   },
 
@@ -584,24 +700,23 @@ Page({
   contactService: function () {
     var phone = (app.globalData && app.globalData.servicePhone) || '';
     if (!phone) {
-      wx.showModal({
+      ui.alert({
         title: '联系客服',
         content: '客服电话尚未配置，请在千摊智脑微信群反馈，或稍后再试。',
-        confirmText: '知道了', showCancel: false,
+        confirmText: '知道了',
       });
       return;
     }
-    wx.showModal({
+    ui.confirm({
       title: '联系客服',
       content: '客服电话：' + phone + '\n工作时间 9:00-21:00',
       confirmText: '拨打',
       cancelText: '取消',
-      success: function (r) {
-        if (!r.confirm) return;
-        var digits = phone.replace(/[^\d]/g, '');
-        if (!digits) return;
-        wx.makePhoneCall({ phoneNumber: digits }).catch(function () {});
-      },
+    }).then(function (ok) {
+      if (!ok) return;
+      var digits = phone.replace(/[^\d]/g, '');
+      if (!digits) return;
+      wx.makePhoneCall({ phoneNumber: digits }).catch(function () {});
     });
   },
   showPrivacy: function () { wx.navigateTo({ url: '/pkg-settings/doc/doc?type=privacy' }); },
@@ -613,25 +728,35 @@ Page({
   // ② 注入前二次确认并明确告知影响与撤销方式。
   openCompetitionDemo: function () {
     var self = this;
+    if (!(app.isDevBuild && app.isDevBuild())) {
+      // 入口已按环境隐藏；这里再兜一层，防止旧页面实例或深链直达
+      wx.showToast({ title: '演示模式仅在开发版可用', icon: 'none' });
+      return;
+    }
     if (app.isStaffMode && app.isStaffMode()) {
       wx.showToast({ title: '演示模式仅摊主可用', icon: 'none' });
       return;
     }
     var haptic = require('../../utils/haptic');
     haptic.light();
-    wx.showActionSheet({
-      itemList: ['注入大赛高光全景演示数据', '查看 3 分钟评委路演剧本路线', '清空演示缓存恢复默认'],
-      success: function (res) {
-        if (res.tapIndex === 0) {
-          self.seedCompetitionData();
-        } else if (res.tapIndex === 1) {
-          self.showCompetitionPitchGuide();
-        } else if (res.tapIndex === 2) {
-          wx.removeStorageSync('homeCache'); // 清理历史全局键
-          wx.removeStorageSync(storage.homeCacheKey(app.getMerchantId()));
-          wx.showToast({ title: '已恢复初始状态', icon: 'success' });
-          self.loadSnapshot();
-        }
+    ui.choose({
+      title: '大赛演示',
+      items: [
+        { label: '注入大赛高光全景演示数据', value: 'seed' },
+        { label: '查看 3 分钟评委路演剧本路线', value: 'guide' },
+        { label: '清空演示缓存恢复默认', value: 'clear', danger: true },
+      ],
+    }).then(function (r) {
+      if (!r) return;
+      if (r.index === 0) {
+        self.seedCompetitionData();
+      } else if (r.index === 1) {
+        self.showCompetitionPitchGuide();
+      } else if (r.index === 2) {
+        wx.removeStorageSync('homeCache'); // 清理历史全局键
+        wx.removeStorageSync(storage.homeCacheKey(app.getMerchantId()));
+        wx.showToast({ title: '已恢复初始状态', icon: 'success' });
+        self.loadSnapshot();
       }
     });
   },
@@ -641,13 +766,12 @@ Page({
     var haptic = require('../../utils/haptic');
     haptic.medium();
     // 二次确认：演示数据写入真实商户缓存，误触后首页即展示假营收
-    wx.showModal({
+    ui.confirm({
       title: '注入演示数据？',
       content: '将把虚构经营数据（¥2,468.50 等）写入本摊位首页缓存并立即覆盖显示，非真实台账。可在本页「清空演示缓存恢复默认」撤销。',
       confirmText: '确认注入',
       cancelText: '取消',
-      success: function (r) { if (r.confirm) self._seedCompetitionDataInner(); }
-    });
+    }).then(function (ok) { if (ok) self._seedCompetitionDataInner(); });
   },
 
   _seedCompetitionDataInner: function () {
@@ -682,20 +806,22 @@ Page({
       trendLabel: '经营向好',
       purchasePending: 3
     });
-    wx.showModal({
+    ui.alert({
       title: '【演示数据】已注入',
       content: '以下为虚构演示数据（非真实台账）：\n• 今日营收 ¥2,468.50 · 毛利 ¥788.50\n• 42 单 · 客单价 ¥58.8\n• 2 批次临期预警 + 3 种缺货商品\n\n可用本页「清空演示缓存恢复默认」撤销。',
-      showCancel: false,
       confirmText: '去经营台查看'
     });
   },
 
   showCompetitionPitchGuide: function () {
-    wx.showModal({
+    ui.alert({
       title: '大赛路演 3 分钟黄金答辩路线',
       content: '1. 痛点：菜市场摊主算账慢、记账烦、烂菜损耗高达20%。\n2. 亮点1：语音流式多意图记账（一句话自动拆分进销存与赊账）。\n3. 亮点2：虚拟/BLE电子秤直连 + 一键抹零收银。\n4. 亮点3：气象动力学与报童模型AI进货定价决策。\n5. 亮点4：微信采购单1秒发群与晚市打烊复盘三件事。\n6. 架构：端云协同 + 离线高可用（极端菜市断网不瘫痪）。',
-      showCancel: false,
       confirmText: '收到'
     });
+  },
+
+  onUnload: function () {
+    require('../../utils/page-cleanup').cleanup(this);
   },
 });

@@ -4,8 +4,8 @@
   <view class="page-hero fin-hero">
     <view class="row-between">
       <text class="eyebrow">{{skinLabel}} · 财务</text>
-      <view class="snippet-btn" bindtap="copyFinanceSnippet">
-        <text>📋 复制今日对账小纸条</text>
+      <view class="snippet-btn hit-44" bindtap="copyFinanceSnippet">
+        <icon name="clipboard" size="28" color="var(--brand-ink)" /><text>复制今日对账小纸条</text>
       </view>
     </view>
     <text class="hero-title">财务管理</text>
@@ -20,18 +20,24 @@
     <view wx:for="{{finTabs}}" wx:key="k" class="tab-chip {{tab===item.k?'active':''}}" data-tab="{{item.k}}" bindtap="switchTab">{{item.l}}</view>
   </scroll-view>
 
-  <!-- 数据导出：费用/发票/对账在本页直接导出 -->
+  <!-- 数据导出：费用/发票/对账在本页直接导出（当前筛选 / 已加载口径）-->
   <block wx:if="{{tab==='export'}}">
-    <view class="section-head"><text class="section-title">数据导出</text><text class="section-caption">费用 / 发票 / 对账直接导出</text></view>
+    <view class="section-head"><text class="section-title">数据导出</text><text class="section-caption">导出当前筛选数据</text></view>
     <view class="export-portal">
       <view class="export-portal-card" wx:for="{{[{k:'expenses',l:'费用'},{k:'invoices',l:'发票'},{k:'recon',l:'对账'}]}}" wx:key="k">
-        <view class="export-portal-glyph">⬇</view>
+        <view class="export-portal-glyph"><icon name="download" size="40" color="var(--brand-ink)" /></view>
         <view class="export-portal-copy">
           <text class="export-portal-title">导出{{item.l}}</text>
-          <text class="export-portal-desc">从当前已加载数据生成 CSV</text>
+          <text class="export-portal-desc">{{item.k === 'expenses' ? '当前筛选费用（' + expenses.length + ' 条）' : (item.k === 'invoices' ? '已加载发票（上限 200 条）' : '已加载对账任务（上限 30 条）')}}</text>
         </view>
         <view class="btn-primary btn-sm" data-type="{{item.k}}" bindtap="exportFinance">导出</view>
       </view>
+    </view>
+    <!-- N7 F-03：明示「导出当前筛选」与「导出全量」两种口径，并给全量可操作入口 -->
+    <view class="card">
+      <view class="section-head"><text class="section-title">导出口径说明</text></view>
+      <text class="form-hint">本页生成的 CSV 为「当前筛选 / 已加载」数据：费用受日期与类别筛选、发票最多 200 条、对账最多 30 条，均非全量；与运营中心按日期从后端导出的全量口径不同，请勿混用对账。</text>
+      <view class="btn-secondary" bindtap="goOpsExport">到运营中心按日期导出全量 ›</view>
     </view>
   </block>
 
@@ -80,7 +86,7 @@
           <text class="step-count font-mono">{{item.count}}</text>
           <button class="step-btn" data-key="{{item.key}}" data-step="1" bindtap="onDenomStep">+</button>
         </view>
-        <text class="denom-subtotal">小计 ¥{{item.value * item.count}}</text>
+        <text class="denom-subtotal">小计 ¥{{item.subtotalText}}</text>
       </view>
     </view>
 
@@ -99,28 +105,24 @@
         <text class="section-title">经营费用流水</text>
         <text class="section-caption">倒序时间线索 · 智能杂音过滤</text>
       </view>
-      <text class="link" bindtap="openExpForm">+ 记一笔</text>
+      <text class="link hit-44" bindtap="openExpForm">+ 记一笔</text>
     </view>
 
     <!-- 顶层时间选择器与快捷预设 -->
     <view class="time-presets-bar">
       <view class="tpb-row">
-        <text class="preset-pill {{expFilterPeriod==='today'?'active':''}}" data-period="today" bindtap="changeExpPeriod">今日</text>
-        <text class="preset-pill {{expFilterPeriod==='yesterday'?'active':''}}" data-period="yesterday" bindtap="changeExpPeriod">昨日</text>
-        <text class="preset-pill {{expFilterPeriod==='week'?'active':''}}" data-period="week" bindtap="changeExpPeriod">近7天</text>
-        <text class="preset-pill {{expFilterPeriod==='current'?'active':''}}" data-period="current" bindtap="changeExpPeriod">本月</text>
-        <text class="preset-pill {{expFilterPeriod==='last'?'active':''}}" data-period="last" bindtap="changeExpPeriod">上月</text>
-        <text class="preset-pill {{expFilterPeriod==='custom'?'active':''}}" data-period="custom" bindtap="changeExpPeriod">自定义 ▾</text>
+        <text class="preset-pill hit-44 {{expFilterPeriod==='today'?'active':''}}" data-period="today" bindtap="changeExpPeriod">今日</text>
+        <text class="preset-pill hit-44 {{expFilterPeriod==='yesterday'?'active':''}}" data-period="yesterday" bindtap="changeExpPeriod">昨日</text>
+        <text class="preset-pill hit-44 {{expFilterPeriod==='week'?'active':''}}" data-period="week" bindtap="changeExpPeriod">近7天</text>
+        <text class="preset-pill hit-44 {{expFilterPeriod==='current'?'active':''}}" data-period="current" bindtap="changeExpPeriod">本月</text>
+        <text class="preset-pill hit-44 {{expFilterPeriod==='last'?'active':''}}" data-period="last" bindtap="changeExpPeriod">上月</text>
+        <text class="preset-pill hit-44 {{expFilterPeriod==='custom'?'active':''}}" data-period="custom" bindtap="changeExpPeriod">自定义 ▾</text>
       </view>
       <!-- 自定义时间区间选择器胶囊 -->
       <view class="custom-range-capsule" wx:if="{{expFilterPeriod==='custom'}}">
-        <picker mode="date" value="{{expCustomStart}}" bindchange="changeExpCustomStart">
-          <view class="range-date-chip">{{expCustomStart}} ▾</view>
-        </picker>
+        <view class="range-date-chip" bindtap="pickExpCustomStart">{{expCustomStart}} ▾</view>
         <text class="range-to">至</text>
-        <picker mode="date" value="{{expCustomEnd}}" bindchange="changeExpCustomEnd">
-          <view class="range-date-chip">{{expCustomEnd}} ▾</view>
-        </picker>
+        <view class="range-date-chip" bindtap="pickExpCustomEnd">{{expCustomEnd}} ▾</view>
       </view>
     </view>
 
@@ -129,19 +131,19 @@
       <scroll-view scroll-x class="cat-filter-scroll">
         <view class="cat-filter-row">
           <text class="chip {{expFilterCategory==='all'?'active':''}}" data-cat="all" bindtap="changeExpCat">全部</text>
-          <text class="chip {{expFilterCategory==='rent'?'active':''}}" data-cat="rent" bindtap="changeExpCat">🏠 租金</text>
-          <text class="chip {{expFilterCategory==='utility'?'active':''}}" data-cat="utility" bindtap="changeExpCat">⚡ 水电</text>
-          <text class="chip {{expFilterCategory==='labor'?'active':''}}" data-cat="labor" bindtap="changeExpCat">👷 人工</text>
-          <text class="chip {{expFilterCategory==='fee'?'active':''}}" data-cat="fee" bindtap="changeExpCat">💳 手续费</text>
-          <text class="chip {{expFilterCategory==='other'?'active':''}}" data-cat="other" bindtap="changeExpCat">📦 其他</text>
+          <view class="chip {{expFilterCategory==='rent'?'active':''}}" data-cat="rent" bindtap="changeExpCat"><icon name="home" size="26" /><text>租金</text></view>
+          <view class="chip {{expFilterCategory==='utility'?'active':''}}" data-cat="utility" bindtap="changeExpCat"><icon name="bolt" size="26" /><text>水电</text></view>
+          <view class="chip {{expFilterCategory==='labor'?'active':''}}" data-cat="labor" bindtap="changeExpCat"><icon name="users" size="26" /><text>人工</text></view>
+          <view class="chip {{expFilterCategory==='fee'?'active':''}}" data-cat="fee" bindtap="changeExpCat"><icon name="card" size="26" /><text>手续费</text></view>
+          <view class="chip {{expFilterCategory==='other'?'active':''}}" data-cat="other" bindtap="changeExpCat"><icon name="box" size="26" /><text>其他</text></view>
         </view>
       </scroll-view>
       <view class="noise-toggles-row">
-        <view class="noise-chip {{hideZeroNoise ? 'active' : ''}}" bindtap="toggleHideZeroNoise">
+        <view class="noise-chip hit-44 {{hideZeroNoise ? 'active' : ''}}" bindtap="toggleHideZeroNoise">
           <text class="nc-icon">{{hideZeroNoise ? '✓' : '○'}}</text>
           <text>过滤0元杂音</text>
         </view>
-        <view class="noise-chip {{onlyLargeAmount ? 'active' : ''}}" bindtap="toggleOnlyLargeAmount">
+        <view class="noise-chip hit-44 {{onlyLargeAmount ? 'active' : ''}}" bindtap="toggleOnlyLargeAmount">
           <text class="nc-icon">{{onlyLargeAmount ? '✓' : '○'}}</text>
           <text>大额(≥¥100)</text>
         </view>
@@ -161,29 +163,35 @@
     </view>
 
     <!-- 倒序线索时间轴流水视图 -->
-    <view wx:if="{{loading}}" class="empty-state"><text>费用流水加载中…</text></view>
-    <view wx:elif="{{loadError}}" class="empty-state"><text>费用加载失败</text><button class="btn-primary" bindtap="loadExpenses">重新加载</button></view>
-    <view wx:elif="{{!expenses.length}}" class="empty-state">
-      <text class="empty-title">当前筛选下暂无费用流水</text>
-      <text class="empty-desc" wx:if="{{noiseCount > 0}}">已为您过滤掉 {{noiseCount}} 笔0元或不合规杂音记录</text>
-      <button class="btn-secondary btn-sm" bindtap="resetExpFilters" style="margin-top:16rpx;">重置筛选条件</button>
+    <!-- 骨架屏统一走 TDesign t-skeleton（保留 wx:if 条件以衔接下方 wx:elif 链） -->
+    <t-skeleton wx:if="{{loading}}" class="skel-wrap" theme="paragraph" loading="{{true}}" />
+    <view wx:elif="{{expensesError}}" class="state-error">
+      <view class="state-error-icon"><icon name="alert" size="52" /></view>
+      <text class="state-error-title">费用加载失败</text>
+      <text class="state-error-desc">网络不稳定，请重试</text>
+      <view class="state-error-action"><button class="btn-primary btn-sm" bindtap="loadExpenses">重新加载</button></view>
     </view>
+    <t-empty wx:elif="{{!expenses.length}}" description="当前筛选下暂无费用流水">
+      <empty-illust slot="image" variant="receipt" />
+      <text slot="description" wx:if="{{noiseCount > 0}}" class="empty-desc">已为您过滤掉 {{noiseCount}} 笔0元或不合规杂音记录</text>
+      <button slot="action" class="btn-secondary btn-sm" bindtap="resetExpFilters">重置筛选条件</button>
+    </t-empty>
     <view wx:else class="fin-timeline">
       <view wx:for="{{expenses}}" wx:key="id" class="ftl-item">
         <view class="ftl-stem"></view>
-        <view class="ftl-node"><text class="ftl-glyph">{{item.categoryGlyph}}</text></view>
-        <view class="ftl-card">
+        <view class="ftl-node"></view>
+        <view class="ftl-card card--ticket">
           <view class="ftl-card-top">
             <view class="ftl-meta-line">
-              <text class="ftl-cat-tag">{{item.categoryLabel}}</text>
+              <t-tag theme="danger" variant="light" size="small">{{item.categoryLabel}}</t-tag>
               <text class="ftl-time-clue clue-{{item.timeClueTone}}">{{item.timeClue}}</text>
               <text class="ftl-date">{{item.expense_date}}</text>
             </view>
-            <text class="ftl-amount">-¥{{item.amountText}}</text>
+            <text class="ftl-amount text-danger font-mono">-¥{{item.amountText}}</text>
           </view>
           <view class="ftl-card-bot">
             <text class="ftl-desc">{{item.description || '无备注支出'}}</text>
-            <text class="act-btn del" data-id="{{item.id}}" bindtap="deleteExpense">删除</text>
+            <text class="act-btn del hit-44" data-id="{{item.id}}" bindtap="deleteExpense">删除</text>
           </view>
         </view>
       </view>
@@ -193,11 +201,17 @@
   <!-- 月报 -->
   <block wx:if="{{tab==='report'}}">
     <view class="section-head"><text class="section-title">月度报表</text></view>
-    <picker mode="date" fields="month" value="{{month}}" bindchange="changeMonth">
-      <view class="form-input month-input">{{month}} ▾</view>
-    </picker>
-    <view wx:if="{{reportLoading}}" class="empty-state"><text>加载中…</text></view>
-    <view wx:elif="{{loadError}}" class="empty-state"><text>报表加载失败</text><button class="btn-primary" bindtap="loadReport">重新加载</button></view>
+    <view class="form-input month-input" bindtap="pickMonth">{{month}} ▾</view>
+    <view wx:if="{{reportLoading}}" class="state-loading">
+      <view class="ui-spinner"></view>
+      <text class="state-loading-text">正在生成月度报表…</text>
+    </view>
+    <view wx:elif="{{reportError}}" class="state-error">
+      <view class="state-error-icon"><icon name="chart" size="52" /></view>
+      <text class="state-error-title">报表加载失败</text>
+      <text class="state-error-desc">请检查网络后重试</text>
+      <view class="state-error-action"><button class="btn-primary btn-sm" bindtap="loadReport">重新加载</button></view>
+    </view>
     <view wx:elif="{{monthlyReport}}" class="report-card">
       <view class="report-row"><text>收入</text><text class="ok">¥{{fmt.fixed(monthlyReport.revenue,2)}}</text></view>
       <view class="report-row"><text>采购成本</text><text>¥{{fmt.fixed(monthlyReport.purchase_cost,2)}}</text></view>
@@ -217,20 +231,41 @@
         <view wx:for="{{monthlyReport.expense_breakdown}}" wx:key="category" class="report-row sm"><text>{{item.category==='rent'?'租金':item.category==='utility'?'水电':item.category==='labor'?'人工':item.category==='fee'?'手续费':'其他'}}</text><text>¥{{fmt.fixed(item.amount,2)}}</text></view>
       </view>
     </view>
-    <view wx:else class="empty-state"><text>暂无报表数据</text></view>
+    <t-empty wx:else description="暂无报表数据">
+      <empty-illust slot="image" variant="receipt" />
+      <text slot="description" class="empty-desc">该月份还没有经营数据，请切换到有记录的月份查看</text>
+    </t-empty>
   </block>
 
   <!-- 发票 -->
   <block wx:if="{{tab==='invoices'}}">
-    <view class="section-head"><text class="section-title">发票归档</text><text class="link" bindtap="openInvForm">+ 归档</text></view>
-    <view wx:if="{{invoiceLoading}}" class="empty-state"><text>发票加载中…</text></view>
-    <view wx:elif="{{loadError}}" class="empty-state"><text>发票加载失败</text><button class="btn-primary" bindtap="loadInvoices">重新加载</button></view>
-    <view wx:elif="{{!invoices.length}}" class="empty-state"><text>暂无发票</text></view>
+    <view class="section-head"><text class="section-title">发票归档</text><text class="link hit-44" bindtap="openInvForm">+ 归档</text></view>
+    <view wx:if="{{invoiceLoading}}" class="state-loading">
+      <view class="ui-spinner"></view>
+      <text class="state-loading-text">发票加载中…</text>
+    </view>
+    <view wx:elif="{{invoiceError}}" class="state-error">
+      <view class="state-error-icon"><icon name="receipt" size="52" /></view>
+      <text class="state-error-title">发票加载失败</text>
+      <text class="state-error-desc">请检查网络后重试</text>
+      <view class="state-error-action"><button class="btn-primary btn-sm" bindtap="loadInvoices">重新加载</button></view>
+    </view>
+    <t-empty wx:elif="{{!invoices.length}}" description="暂无发票">
+      <empty-illust slot="image" variant="receipt" />
+      <text slot="description" class="empty-desc">点击右上方「归档」按钮归档发票</text>
+    </t-empty>
     <view wx:else class="cat-list">
-      <view wx:for="{{invoices}}" wx:key="id" class="cat-item">
-        <view class="cat-main"><text class="cat-name">{{item.invoice_number}}</text><text class="cat-meta">{{item.supplier_name||''}} · {{item.invoice_date}}</text></view>
-        <text class="cat-amount">¥{{fmt.fixed(item.amount,2)}}</text>
-      </view>
+      <t-cell-group theme="card">
+        <t-cell wx:for="{{invoices}}" wx:key="id"
+                title="{{item.invoice_number}}"
+                description="{{(item.supplier_name||'') + (item.invoice_date ? ' · ' + item.invoice_date : '')}}"
+                note="¥{{fmt.fixed(item.amount,2)}}"
+                arrow="{{false}}">
+          <view slot="left-icon" style="margin-right:12rpx;">
+            <t-tag theme="primary" variant="light" size="small">票</t-tag>
+          </view>
+        </t-cell>
+      </t-cell-group>
     </view>
   </block>
 
@@ -238,9 +273,7 @@
   <block wx:if="{{tab==='recon'}}">
     <view class="section-head"><text class="section-title">支付渠道对账</text></view>
     <view class="recon-toolbar">
-      <picker mode="date" value="{{reconDate}}" bindchange="changeReconDate">
-        <view class="recon-date">{{reconDate}} ▾</view>
-      </picker>
+      <view class="recon-date" bindtap="pickReconDate">{{reconDate}} ▾</view>
       <view class="recon-channel">
         <text class="type-chip {{reconChannel==='wechat'?'active':''}}" data-channel="wechat" bindtap="changeReconChannel">微信</text>
         <text class="type-chip {{reconChannel==='alipay'?'active':''}}" data-channel="alipay" bindtap="changeReconChannel">支付宝</text>
@@ -255,14 +288,28 @@
       <view><text class="recon-summary-label">匹配</text><text class="recon-summary-value">{{reconResult.matched_count}} 笔</text></view>
     </view>
 
-    <view wx:if="{{reconLoading}}" class="empty-state"><text>对账任务加载中…</text></view>
-    <view wx:elif="{{loadError}}" class="empty-state"><text>对账任务加载失败</text><button class="btn-primary" bindtap="loadReconciliation">重新加载</button></view>
-    <view wx:elif="{{!reconTasks.length}}" class="empty-state"><text>暂无对账任务</text></view>
+    <view wx:if="{{reconLoading}}" class="state-loading">
+      <view class="ui-spinner"></view>
+      <text class="state-loading-text">对账任务加载中…</text>
+    </view>
+    <view wx:elif="{{reconError}}" class="state-error">
+      <view class="state-error-icon"><icon name="clipboard" size="52" /></view>
+      <text class="state-error-title">对账任务加载失败</text>
+      <text class="state-error-desc">请检查网络后重试</text>
+      <view class="state-error-action"><button class="btn-primary btn-sm" bindtap="loadReconciliation">重新加载</button></view>
+    </view>
+    <t-empty wx:elif="{{!reconTasks.length}}" description="暂无对账任务">
+      <empty-illust slot="image" variant="receipt" />
+      <text slot="description" class="empty-desc">导入支付渠道账单后自动生成对账任务</text>
+    </t-empty>
     <view wx:else class="recon-list">
-      <view wx:for="{{reconTasks}}" wx:key="id" class="recon-item {{selectedReconTaskId===item.id?'selected':''}}" data-id="{{item.id}}" bindtap="openReconTask">
-        <view class="recon-item-head"><text class="recon-item-title">{{item.channel==='wechat'?'微信':'支付宝'}} · {{item.date}}</text><text class="recon-status {{item.status}}">{{item.statusText}}</text></view>
+      <view wx:for="{{reconTasks}}" wx:key="id" class="recon-item card--ticket {{selectedReconTaskId===item.id?'selected':''}}" data-id="{{item.id}}" bindtap="openReconTask">
+        <view class="recon-item-head">
+          <text class="recon-item-title">{{item.channel==='wechat'?'微信':'支付宝'}} · {{item.date}}</text>
+          <t-tag theme="{{(item.status==='balanced'||item.status==='resolved'||item.status==='matched')?'success':((item.status==='exception'||item.status==='discrepancy')?'danger':'warning')}}" variant="light" size="small">{{item.statusText}}</t-tag>
+        </view>
         <view class="recon-item-money"><text>系统 ¥{{fmt.fixed(item.system_total,2)}}</text><text>渠道 ¥{{fmt.fixed(item.channel_total,2)}}</text><text>差额 ¥{{fmt.fixed(item.diff_amount,2)}}</text></view>
-        <view class="recon-item-foot"><text>匹配 {{item.matched_count}} · 系统未匹配 {{item.unmatched_system}} · 渠道未匹配 {{item.unmatched_channel}}</text><text class="recon-rerun" data-date="{{item.date}}" data-channel="{{item.channel}}" catchtap="rerunReconciliation">重跑</text></view>
+        <view class="recon-item-foot"><text>匹配 {{item.matched_count}} · 系统未匹配 {{item.unmatched_system}} · 渠道未匹配 {{item.unmatched_channel}}</text><text class="recon-rerun hit-44" data-date="{{item.date}}" data-channel="{{item.channel}}" catchtap="rerunReconciliation">重跑</text></view>
       </view>
     </view>
 
@@ -279,7 +326,7 @@
 
   <!-- 帮工分账（T3）：记录型对账，无 view_profit 权限时整块隐藏 -->
   <block wx:if="{{tab==='shares' && canViewShares}}">
-    <view class="section-head"><text class="section-title">帮工分账</text><text class="link" bindtap="openShareForm">+ 记一笔</text></view>
+    <view class="section-head"><text class="section-title">帮工分账</text><text class="link hit-44" bindtap="openShareForm">+ 记一笔</text></view>
     <view class="share-note">分账只做记录，不改变利润报表</view>
     <view wx:if="{{sharesLoading}}" class="empty-state"><text>分账加载中…</text></view>
     <view wx:elif="{{sharesError}}" class="empty-state"><text>分账加载失败</text><button class="btn-primary" bindtap="loadShares">重新加载</button></view>
@@ -316,10 +363,11 @@
         <view class="type-chip {{expForm.payment_method==='wechat'?'active':''}}" data-field="payment_method" data-val="wechat" bindtap="onExpField">微信</view>
         <view class="type-chip {{expForm.payment_method==='bank_transfer'?'active':''}}" data-field="payment_method" data-val="bank_transfer" bindtap="onExpField">银行转账</view>
       </view>
-      <picker mode="date" value="{{expForm.expense_date}}" data-field="expense_date" bindchange="onExpField">
-        <view class="form-input">{{expForm.expense_date || '选择日期'}}</view>
-      </picker>
-      <view class="picker-actions"><button class="btn-secondary" disabled="{{expenseSubmitting}}" bindtap="closeExpForm">取消</button><button class="btn-primary" loading="{{expenseSubmitting}}" disabled="{{expenseSubmitting}}" bindtap="saveExpense">{{expenseSubmitting?'保存中':'保存'}}</button></view>
+      <view class="form-input" bindtap="pickExpenseDate">{{expForm.expense_date || '选择日期'}}</view>
+      <view class="picker-actions">
+        <t-button theme="default" variant="outline" size="medium" disabled="{{expenseSubmitting}}" bindtap="closeExpForm">取消</t-button>
+        <t-button theme="primary" size="medium" loading="{{expenseSubmitting}}" disabled="{{expenseSubmitting}}" bindtap="saveExpense">{{expenseSubmitting?'保存中':'保存'}}</t-button>
+      </view>
     </view>
   </view>
 
@@ -329,10 +377,11 @@
       <input class="form-input" placeholder="发票号码" value="{{invForm.invoice_number}}" data-field="invoice_number" bindinput="onInvField"/>
       <input class="form-input" placeholder="开票方" value="{{invForm.supplier_name}}" data-field="supplier_name" bindinput="onInvField"/>
       <input class="form-input" type="digit" placeholder="金额" value="{{invForm.amount}}" data-field="amount" bindinput="onInvField"/>
-      <picker mode="date" value="{{invForm.invoice_date}}" data-field="invoice_date" bindchange="onInvField">
-        <view class="form-input">{{invForm.invoice_date || '选择日期'}}</view>
-      </picker>
-      <view class="picker-actions"><button class="btn-secondary" disabled="{{invoiceSubmitting}}" bindtap="closeInvForm">取消</button><button class="btn-primary" loading="{{invoiceSubmitting}}" disabled="{{invoiceSubmitting}}" bindtap="saveInvoice">{{invoiceSubmitting?'归档中':'归档'}}</button></view>
+      <view class="form-input" bindtap="pickInvoiceDate">{{invForm.invoice_date || '选择日期'}}</view>
+      <view class="picker-actions">
+        <t-button theme="default" variant="outline" size="medium" disabled="{{invoiceSubmitting}}" bindtap="closeInvForm">取消</t-button>
+        <t-button theme="primary" size="medium" loading="{{invoiceSubmitting}}" disabled="{{invoiceSubmitting}}" bindtap="saveInvoice">{{invoiceSubmitting?'归档中':'归档'}}</t-button>
+      </view>
     </view>
   </view>
 
@@ -350,7 +399,10 @@
       </view>
       <input class="form-input" type="digit" placeholder="{{shareForm.basis==='percent'?'比例（%，如 10 表示 10%）':'金额（元）'}}" value="{{shareForm.amount}}" data-field="amount" bindinput="onShareField"/>
       <input class="form-input" placeholder="备注（可选）" value="{{shareForm.note}}" data-field="note" bindinput="onShareField"/>
-      <view class="picker-actions"><button class="btn-secondary" disabled="{{shareSubmitting}}" bindtap="closeShareForm">取消</button><button class="btn-primary" loading="{{shareSubmitting}}" disabled="{{shareSubmitting}}" bindtap="saveShare">{{shareSubmitting?'保存中':'保存'}}</button></view>
+      <view class="picker-actions">
+        <t-button theme="default" variant="outline" size="medium" disabled="{{shareSubmitting}}" bindtap="closeShareForm">取消</t-button>
+        <t-button theme="primary" size="medium" loading="{{shareSubmitting}}" disabled="{{shareSubmitting}}" bindtap="saveShare">{{shareSubmitting?'保存中':'保存'}}</t-button>
+      </view>
     </view>
   </view>
 
@@ -358,7 +410,7 @@
   <view class="mask" wx:if="{{showCashAuditModal}}" catchtap="closeCashAuditModal">
     <view class="cash-dialog" catchtap="stopMaskTap">
       <view class="cash-dlg-head">
-        <text class="cash-dlg-icon">🧾</text>
+        <icon name="receipt" size="44" color="var(--brand-ink)" />
         <view class="cash-dlg-titles">
           <text class="cash-dlg-title">晚市钱箱现金盘点审计交割单</text>
           <text class="cash-dlg-sub">实物现钞盘盈盘亏核算凭证</text>
@@ -386,3 +438,4 @@
     <text class="fbt-text">回顶</text>
   </view>
 </view>
+<ui-host id="ui-host" />

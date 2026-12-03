@@ -1,0 +1,32 @@
+<view class="pos-keyboard-container">
+  <!-- Row 1 -->
+  <view class="pos-key num-key" hover-class="key-active" hover-stay-time="80" data-val="1" bindtap="onTapKey">1</view>
+  <view class="pos-key num-key" hover-class="key-active" hover-stay-time="80" data-val="2" bindtap="onTapKey">2</view>
+  <view class="pos-key num-key" hover-class="key-active" hover-stay-time="80" data-val="3" bindtap="onTapKey">3</view>
+  <view class="pos-key delete-key" hover-class="key-active-del" hover-stay-time="80" bindtap="onTapDelete">
+    <text class="del-icon">⌫</text>
+    <text class="del-text">退格</text>
+  </view>
+
+  <!-- Row 2 -->
+  <view class="pos-key num-key" hover-class="key-active" hover-stay-time="80" data-val="4" bindtap="onTapKey">4</view>
+  <view class="pos-key num-key" hover-class="key-active" hover-stay-time="80" data-val="5" bindtap="onTapKey">5</view>
+  <view class="pos-key num-key" hover-class="key-active" hover-stay-time="80" data-val="6" bindtap="onTapKey">6</view>
+  <view class="pos-key clear-key" hover-class="key-active-clear" hover-stay-time="80" bindtap="onTapClear">
+    <text class="clear-text">C 清空</text>
+  </view>
+
+  <!-- Row 3 & Row 4: Confirmation spans 2 rows -->
+  <view class="pos-key num-key" hover-class="key-active" hover-stay-time="80" data-val="7" bindtap="onTapKey">7</view>
+  <view class="pos-key num-key" hover-class="key-active" hover-stay-time="80" data-val="8" bindtap="onTapKey">8</view>
+  <view class="pos-key num-key" hover-class="key-active" hover-stay-time="80" data-val="9" bindtap="onTapKey">9</view>
+  <view class="pos-key confirm-key {{confirmDisabled ? 'disabled' : ''}}" hover-class="{{confirmDisabled ? '' : 'key-active-confirm'}}" hover-stay-time="100" bindtap="onTapConfirm">
+    <text class="confirm-main">{{confirmText}}</text>
+    <text class="confirm-sub" wx:if="{{confirmSubText}}">{{confirmSubText}}</text>
+  </view>
+
+  <!-- Row 4 -->
+  <view class="pos-key num-key" hover-class="key-active" hover-stay-time="80" data-val="0" bindtap="onTapKey">0</view>
+  <view class="pos-key num-key fn-num" hover-class="key-active" hover-stay-time="80" data-val="00" bindtap="onTapKey">00</view>
+  <view class="pos-key num-key fn-num {{!showDecimal ? 'disabled' : ''}}" hover-class="key-active" hover-stay-time="80" data-val="." bindtap="onTapKey">.</view>
+</view>

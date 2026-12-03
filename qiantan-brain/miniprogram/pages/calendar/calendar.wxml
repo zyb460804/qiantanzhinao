@@ -1,18 +1,13 @@
 <!-- 经营日历 · 顺时而谋 · 二十四节气七十二候生鲜物候罗盘 (v3.0) -->
 <view class="page-shell calendar-page skin-{{skin}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
-  <!-- 加载态 -->
-  <view class="skeleton-wrap" wx:if="{{loading}}">
-    <view class="sk-hero"><view class="sk-line w60"></view><view class="sk-line w40"></view></view>
-    <view class="sk-card tall"></view>
-    <view class="sk-card tall"></view>
-  </view>
+  <!-- 加载态：骨架屏统一走 TDesign t-skeleton -->
+  <t-skeleton wx:if="{{loading}}" theme="paragraph" rowCol="{{[{width:'60%'},{width:'40%'},{width:'100%',height:'190rpx'},{width:'100%',height:'190rpx'}]}}" loading="{{true}}" />
 
   <!-- 错误态 -->
-  <view class="empty-state surface" wx:elif="{{hasError}}">
-    <mascot size="md" mood="think"/>
-    <text>节气数据加载失败</text>
-    <button class="btn-outline" bindtap="retry">重新加载</button>
-  </view>
+  <t-empty wx:elif="{{hasError}}" description="节气数据加载失败">
+    <mascot slot="image" size="md" mood="think"/>
+    <t-button slot="action" theme="primary" size="medium" bindtap="retry">重新加载</t-button>
+  </t-empty>
 
   <block wx:else>
     <!-- 国风墨金物候罗盘 Hero -->
@@ -42,12 +37,12 @@
       <!-- 双核心行动入口 -->
       <view class="hero-action-row">
         <button class="season-purchase-btn" bindtap="addToPurchase">
-          <text class="btn-icon">🛒</text>
+          <icon name="cart" size="sm" color="var(--green-950)" />
           <text>一键灌入当令采购单</text>
           <text class="btn-arrow">›</text>
         </button>
         <button class="season-marketing-btn" bindtap="openMarketingModal">
-          <text class="btn-icon">📜</text>
+          <icon name="doc" size="sm" color="var(--white)" />
           <text>顺时而食社群营销文案</text>
         </button>
       </view>
@@ -80,10 +75,10 @@
     <view class="matrix-card-wrap">
       <!-- 爆款列表 -->
       <block wx:if="{{activeMatrixTab === 'hot'}}">
-        <view wx:for="{{hotSeasonList}}" wx:key="name" class="matrix-item card--spotlight" style="--spot: rgba(27,122,68,0.12);">
+        <view wx:for="{{hotSeasonList}}" wx:key="name" class="matrix-item card card--ticket card--spotlight" style="--spot: rgba(27,122,68,0.12);">
           <view class="m-item-head">
             <text class="m-item-name">{{item.name}}</text>
-            <text class="m-item-badge badge-green">{{item.tag}}</text>
+            <t-tag theme="primary" variant="light">{{item.tag}}</t-tag>
             <text class="m-item-score">指数 {{item.score}}</text>
           </view>
           <text class="m-item-desc">{{item.desc}}</text>
@@ -96,10 +91,10 @@
 
       <!-- 尝鲜列表 -->
       <block wx:if="{{activeMatrixTab === 'fresh'}}">
-        <view wx:for="{{freshSeasonList}}" wx:key="name" class="matrix-item card--spotlight" style="--spot: rgba(217,154,38,0.12);">
+        <view wx:for="{{freshSeasonList}}" wx:key="name" class="matrix-item card card--ticket card--spotlight" style="--spot: rgba(217,154,38,0.12);">
           <view class="m-item-head">
             <text class="m-item-name">{{item.name}}</text>
-            <text class="m-item-badge badge-amber">{{item.tag}}</text>
+            <t-tag theme="warning" variant="light">{{item.tag}}</t-tag>
             <text class="m-item-score">指数 {{item.score}}</text>
           </view>
           <text class="m-item-desc">{{item.desc}}</text>
@@ -112,10 +107,11 @@
 
       <!-- 换季出清列表 -->
       <block wx:if="{{activeMatrixTab === 'clearance'}}">
-        <view wx:for="{{clearanceList}}" wx:key="name" class="matrix-item card--spotlight" style="--spot: rgba(210,60,45,0.12);">
+        <t-empty wx:if="{{!clearanceList.length}}" description="暂无换季出清数据（后端未下发过季清单）" />
+        <view wx:for="{{clearanceList}}" wx:key="name" class="matrix-item card card--ticket card--spotlight" style="--spot: rgba(210,60,45,0.12);">
           <view class="m-item-head">
             <text class="m-item-name">{{item.name}}</text>
-            <text class="m-item-badge badge-red">{{item.tag}}</text>
+            <t-tag theme="danger" variant="light">{{item.tag}}</t-tag>
             <text class="m-item-score">指数 {{item.score}}</text>
           </view>
           <text class="m-item-desc">{{item.desc}}</text>
@@ -173,11 +169,12 @@
       <view class="mkt-body">
         <text class="mkt-preview-text">{{marketingCopyText}}</text>
       </view>
-      <view class="mkt-actions">
-        <button class="mkt-btn-copy" bindtap="copyMarketingText">一键复制微信社群文案</button>
-        <button class="mkt-btn-close" bindtap="closeMarketingModal">关闭</button>
+      <view class="mkt-actions" style="display: flex; flex-direction: column; gap: 16rpx; margin-top: 24rpx;">
+        <t-button theme="primary" size="large" block="{{true}}" bindtap="copyMarketingText">一键复制微信社群文案</t-button>
+        <t-button theme="light" size="large" block="{{true}}" bindtap="closeMarketingModal">关闭</t-button>
       </view>
     </view>
   </view>
 
 </view>
+<ui-host id="ui-host" />

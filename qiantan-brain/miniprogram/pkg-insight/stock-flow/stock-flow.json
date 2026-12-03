@@ -1,0 +1,9 @@
+{
+  "navigationBarTitleText": "商品进销存",
+  "usingComponents": {},
+  "navigationBarBackgroundColor": "#FFFFFF",
+  "navigationBarTextStyle": "black",
+  "enablePullDownRefresh": true,
+  "backgroundColor": "#F3F5F1",
+  "backgroundTextStyle": "light"
+}

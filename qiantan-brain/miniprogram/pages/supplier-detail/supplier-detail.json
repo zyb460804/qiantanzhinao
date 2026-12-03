@@ -4,6 +4,6 @@
   },
   "navigationBarTitleText": "供应商详情",
   "enablePullDownRefresh": true,
-  "backgroundColor": "#F3F5F1",
+  "backgroundColor": "#EEF1EB",
   "backgroundTextStyle": "dark"
 }

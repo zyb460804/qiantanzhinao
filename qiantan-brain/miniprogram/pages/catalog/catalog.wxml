@@ -36,70 +36,78 @@
       </view>
     </view>
 
-    <!-- 搜索 + 新增 -->
+    <!-- 搜索 + 新增 (接入 t-search) -->
     <view class="cat-toolbar">
-      <view class="search-bar">
-        <icon name="search" size="sm" color="var(--muted)"></icon>
-        <input class="search-input" placeholder="搜索商品名称或分类" value="{{searchKeyword}}" bindinput="onSearchInput" confirm-type="search"/>
-        <text wx:if="{{searchKeyword}}" class="search-clear" bindtap="onSearchClear">清除</text>
+      <view class="cat-search-box">
+        <t-search
+          style="width:100%;"
+          placeholder="搜索商品名称或分类"
+          value="{{searchKeyword}}"
+          shape="round"
+          bind:change="onSearchInput"
+          bind:clear="onSearchClear"
+        />
       </view>
       <view class="cat-tool-actions">
-        <view class="btn-secondary btn-sm" bindtap="scanBarcode">
-          <text>📷 扫码</text>
-        </view>
-        <view class="btn-primary btn-sm" bindtap="openSkuForm">
-          <text class="btn-plus">＋</text><text>新增</text>
-        </view>
+        <t-button theme="default" variant="outline" size="medium" t-class="tool-t-btn" bindtap="scanBarcode">扫码</t-button>
+        <t-button theme="primary" size="medium" t-class="tool-t-btn" bindtap="openSkuForm">＋新增</t-button>
       </view>
+    </view>
+
+    <!-- 分类标签栏 (接入 t-tag) -->
+    <view class="cat-category-bar" wx:if="{{categories.length > 0}}">
+      <scroll-view class="cat-category-scroll" scroll-x enable-flex>
+        <view class="cat-tag-item" bindtap="onSelectCategory" data-cat="">
+          <t-tag theme="{{!selectedCategory ? 'primary' : 'default'}}" variant="{{!selectedCategory ? 'dark' : 'light'}}" size="medium">全部 ({{skus.length}})</t-tag>
+        </view>
+        <view wx:for="{{categories}}" wx:key="*this" class="cat-tag-item" bindtap="onSelectCategory" data-cat="{{item}}">
+          <t-tag theme="{{selectedCategory === item ? 'primary' : 'default'}}" variant="{{selectedCategory === item ? 'dark' : 'light'}}" size="medium">{{item}}</t-tag>
+        </view>
+      </scroll-view>
     </view>
 
     <!-- 生鲜标准库引导条 -->
     <view class="cat-quick-strip" wx:if="{{!noPermission}}">
       <view class="cat-quick-tip">
-        <text class="quick-tip-icon">💡</text>
+        <icon name="bulb" size="28" color="var(--corn-ink)" class="quick-tip-icon" />
         <text class="quick-tip-text">支持条码识货与生鲜常用分类库一键建立</text>
       </view>
-      <view class="cat-import-pill" bindtap="importStandardLibrary">
+      <view class="cat-import-pill hit-44" bindtap="importStandardLibrary">
         <text>+ 常用生鲜库导入</text>
       </view>
     </view>
 
     <view class="list-heading" wx:if="{{!loading && skus.length}}">
       <text class="list-title">商品档案</text>
-      <text class="list-count">{{searchKeyword ? '找到 ' + filteredSkus.length + ' 项' : '共 ' + skus.length + ' 项'}}</text>
+      <text class="list-count">{{searchKeyword || selectedCategory ? '找到 ' + filteredSkus.length + ' 项' : '共 ' + skus.length + ' 项'}}</text>
     </view>
 
-    <!-- 加载状态 -->
-    <view wx:if="{{loading}}" class="catalog-loading">
-      <view class="loading-dot"></view>
-      <text>正在加载商品档案…</text>
-    </view>
+    <!-- 加载状态：骨架屏统一走 TDesign t-skeleton（保留 wx:if 条件以衔接下方 wx:elif 链） -->
+    <t-skeleton wx:if="{{loading}}" class="skel-wrap" theme="paragraph" loading="{{true}}" />
 
     <!-- 无权限：员工不含 inventory_adjust -->
-    <view wx:elif="{{noPermission}}" class="empty-state cat-empty">
-      <view class="empty-illust">🔒</view>
-      <text class="empty-title">当前身份无商品管理权限</text>
-      <text class="empty-desc">请让老板在「员工管理」里为该员工开启库存调整权限</text>
-    </view>
+    <t-empty wx:elif="{{noPermission}}" description="当前身份无商品管理权限">
+      <icon slot="image" name="lock" size="72" color="var(--muted)" class="empty-illust" />
+      <text slot="description" class="empty-desc">请让老板在「员工管理」里为该员工开启库存调整权限</text>
+    </t-empty>
 
     <!-- 加载失败：不伪装成空状态 -->
-    <view wx:elif="{{loadError}}" class="empty-state cat-empty">
-      <view class="empty-illust">!</view>
-      <text class="empty-title">商品档案加载失败</text>
-      <text class="empty-desc">请检查网络后重试</text>
-      <button class="btn-primary empty-action" bindtap="retrySkus">重新加载</button>
-    </view>
+    <t-empty wx:elif="{{loadError}}" description="商品档案加载失败">
+      <empty-illust slot="image" variant="offline" />
+      <text slot="description" class="empty-desc">请检查网络后重试</text>
+      <button slot="action" class="btn-primary empty-action" bindtap="retrySkus">重新加载</button>
+    </t-empty>
 
     <!-- 使用页面自然滚动，避免固定高度列表造成大块空白和双重滚动 -->
-    <view wx:if="{{!loading && !loadError && (searchKeyword ? filteredSkus.length : skus.length)}}" class="sku-list">
-      <view wx:for="{{searchKeyword ? filteredSkus : skus}}" wx:key="sku_id"
+    <view wx:if="{{!loading && !loadError && (searchKeyword || selectedCategory ? filteredSkus.length : skus.length)}}" class="sku-list">
+      <view wx:for="{{searchKeyword || selectedCategory ? filteredSkus : skus}}" wx:key="sku_id"
             class="sku-card stagger" data-id="{{item.sku_id}}" bindtap="openDetail">
         <view class="sku-main">
-          <view class="sku-avatar">{{item._initial || '商'}}</view>
+          <t-avatar shape="round" size="medium" t-class="sku-avatar">{{item._initial || '商'}}</t-avatar>
           <view class="sku-content">
             <view class="sku-name-row">
               <text class="sku-name">{{item.name}}</text>
-              <text wx:if="{{item.category_group}}" class="sku-cat">{{item.category_group}}</text>
+              <t-tag wx:if="{{item.category_group}}" size="small" theme="primary" variant="light">{{item.category_group}}</t-tag>
             </view>
             <view class="sku-meta">
               <text>{{item.canonical_unit || '斤'}} / 标准单位</text>
@@ -109,35 +117,37 @@
           </view>
           <view class="sku-price-box">
             <text class="sku-price" wx:if="{{item.default_sale_price}}">¥{{fmt.fixed(item.default_sale_price, 2)}}</text>
-            <text class="sku-price muted" wx:else>待定价</text>
+            <t-tag wx:else size="small" theme="warning" variant="light">待定价</t-tag>
             <text class="sku-price-unit">/{{item.canonical_unit || '斤'}}</text>
           </view>
         </view>
         <view class="sku-footer">
           <text class="sku-detail-hint">管理别名、规格和供应商</text>
           <view class="sku-footer-actions">
-            <text class="text-action" data-id="{{item.sku_id}}" catchtap="openSkuForm">编辑</text>
-            <text class="detail-action" data-id="{{item.sku_id}}" catchtap="openDetail">查看详情 <text class="sku-arrow">›</text></text>
+            <view class="text-action-touch hit-44" data-id="{{item.sku_id}}" catchtap="openSkuForm">
+              <text class="text-action">编辑</text>
+            </view>
+            <view class="detail-action-touch hit-44" data-id="{{item.sku_id}}" catchtap="openDetail">
+              <text class="detail-action">查看详情 <text class="sku-arrow">›</text></text>
+            </view>
           </view>
         </view>
       </view>
     </view>
 
     <!-- 空状态 -->
-    <view wx:if="{{!loading && !loadError && skus.length === 0}}" class="empty-state cat-empty">
-      <view class="empty-illust">＋</view>
-      <text class="empty-title">建立第一份商品档案</text>
-      <text class="empty-desc">先添加商品名称、售价和标准单位，之后可继续维护别名、规格及供应商。</text>
-      <button class="btn-primary empty-action" bindtap="openSkuForm">新增商品</button>
-    </view>
+    <t-empty wx:if="{{!loading && !loadError && skus.length === 0}}" description="建立第一份商品档案">
+      <empty-illust slot="image" variant="basket" />
+      <text slot="description" class="empty-desc">先添加商品名称、售价和标准单位，之后可继续维护别名、规格及供应商。</text>
+      <button slot="action" class="btn-primary empty-action" bindtap="openSkuForm">新增商品</button>
+    </t-empty>
 
     <!-- 过滤无结果 -->
-    <view wx:if="{{!loading && !loadError && skus.length > 0 && searchKeyword && filteredSkus.length === 0}}" class="empty-state search-empty">
-      <icon name="search" size="lg" color="var(--muted)"></icon>
-      <text class="empty-title">没有匹配的商品</text>
-      <text class="empty-desc">换个名称或分类关键词试试</text>
-      <text class="clear-result" bindtap="onSearchClear">清除搜索</text>
-    </view>
+    <t-empty wx:if="{{!loading && !loadError && skus.length > 0 && (searchKeyword || selectedCategory) && filteredSkus.length === 0}}" description="没有匹配的商品">
+      <empty-illust slot="image" variant="search" />
+      <text slot="description" class="empty-desc">换个名称或分类关键词试试</text>
+      <view slot="action" class="clear-result" bindtap="onSearchClear">清除搜索</view>
+    </t-empty>
 
     <!-- 辅助管理入口 -->
     <view class="tools-section" wx:if="{{!loading}}">
@@ -147,7 +157,7 @@
       </view>
       <!-- 单位与换算已下沉为独立二级页，引导卡跳转 -->
       <view class="credit-jump-card" bindtap="goUnits">
-        <view class="cjc-icon">📐</view>
+        <view class="cjc-icon"><icon name="ruler" size="44" color="var(--brand-ink)" /></view>
         <view class="cjc-copy">
           <text class="cjc-title">单位与换算 · 独立管理</text>
           <text class="cjc-desc">单位字典 / 换算关系 / 商品特例，已搬到独立页面</text>
@@ -203,7 +213,7 @@
       </view>
       <view class="detail-hero-acts">
         <view class="act-chip" bindtap="openSkuForm" data-id="{{detailSku.sku_id}}"><icon name="edit" size="sm"></icon><text style="margin-left:8rpx;">编辑信息</text></view>
-        <text class="act-chip del" bindtap="deleteSku" data-id="{{detailSku.sku_id}}">停用</text>
+        <text class="act-chip del hit-44" bindtap="deleteSku" data-id="{{detailSku.sku_id}}">停用</text>
       </view>
     </view>
 
@@ -215,7 +225,7 @@
           <text class="dbh-title">别名</text>
           <text wx:if="{{detailAliases.length}}" class="dbh-badge">{{detailAliases.length}}</text>
         </view>
-        <text class="section-link" bindtap="openAliasForm">+ 添加</text>
+        <text class="section-link hit-44" bindtap="openAliasForm">+ 添加</text>
       </view>
       <view wx:if="{{detailAliases.length}}" class="tag-cloud">
         <view wx:for="{{detailAliases}}" wx:key="alias_id" class="alias-chip {{item.is_system ? 'sys' : ''}}">
@@ -234,14 +244,14 @@
           <text class="dbh-title">规格</text>
           <text wx:if="{{detailSpecs.length}}" class="dbh-badge">{{detailSpecs.length}}</text>
         </view>
-        <text class="section-link" bindtap="openSpecForm">+ 添加</text>
+        <text class="section-link hit-44" bindtap="openSpecForm">+ 添加</text>
       </view>
       <view wx:if="{{detailSpecs.length}}" class="spec-list">
         <view wx:for="{{detailSpecs}}" wx:key="spec_id" class="spec-row">
           <view class="spec-row-main">
             <text class="spec-row-name">{{item.name}}</text>
             <text wx:if="{{item.price_delta > 0}}" class="spec-row-delta up">+¥{{fmt.fixed(item.price_delta, 2)}}</text>
-            <text wx:elif="{{item.price_delta < 0}}" class="spec-row-delta down">-¥{{fmt.fixed(-item.price_delta, 2)}}</text>
+            <text wx:elif="{{0 > item.price_delta}}" class="spec-row-delta down">-¥{{fmt.fixed(-item.price_delta, 2)}}</text>
             <text wx:else class="spec-row-delta flat">平价</text>
           </view>
           <text class="spec-row-del" data-id="{{item.spec_id}}" catchtap="removeSpec">删除</text>
@@ -259,8 +269,8 @@
           <text wx:if="{{detailSupProds.length}}" class="dbh-badge">{{detailSupProds.length}}</text>
         </view>
         <view class="dbh-actions">
-          <text wx:if="{{detailSupProds.length >= 2}}" class="section-link compare-link" bindtap="openComparePanel">比价</text>
-          <text class="section-link" bindtap="openSupProdForm">+ 关联</text>
+          <text wx:if="{{detailSupProds.length >= 2}}" class="section-link compare-link hit-44" bindtap="openComparePanel">比价</text>
+          <text class="section-link hit-44" bindtap="openSupProdForm">+ 关联</text>
         </view>
       </view>
       <view wx:if="{{detailSupProds.length}}" class="supplier-list">
@@ -275,7 +285,7 @@
               </view>
             </view>
           </view>
-          <text class="act-chip del" data-id="{{item.id}}" catchtap="removeSupProd">解除</text>
+          <text class="act-chip del hit-44" data-id="{{item.id}}" catchtap="removeSupProd">解除</text>
         </view>
       </view>
       <text wx:else class="block-empty">暂未关联供应商 — 关联后可记录各供应商对该商品的报价</text>
@@ -375,8 +385,8 @@
         <input class="form-input" placeholder="商品条码（选填，扫码识货用）" value="{{skuForm.barcode}}" data-field="barcode" bindinput="onSkuField" maxlength="32"/>
 
       <view class="picker-actions">
-        <button class="btn-secondary" bindtap="closeSkuForm">取消</button>
-        <button class="btn-primary" bindtap="saveSku" loading="{{submitting}}">保存</button>
+        <t-button theme="default" variant="outline" size="medium" bindtap="closeSkuForm">取消</t-button>
+        <t-button theme="primary" size="medium" bindtap="saveSku" loading="{{submitting}}">保存</t-button>
       </view>
     </view>
   </view>
@@ -388,8 +398,8 @@
       <text class="form-hint">别名可用于语音录入和快速搜索匹配</text>
       <input class="form-input" placeholder="如：西红柿、洋柿子" value="{{aliasForm.alias}}" bindinput="onAliasField"/>
       <view class="picker-actions">
-        <button class="btn-secondary" bindtap="closeAliasForm">取消</button>
-        <button class="btn-primary" bindtap="saveAlias" loading="{{submitting}}">添加</button>
+        <t-button theme="default" variant="outline" size="medium" bindtap="closeAliasForm">取消</t-button>
+        <t-button theme="primary" size="medium" bindtap="saveAlias" loading="{{submitting}}">添加</t-button>
       </view>
     </view>
   </view>
@@ -406,8 +416,8 @@
         <text class="delta-unit">元</text>
       </view>
       <view class="picker-actions">
-        <button class="btn-secondary" bindtap="closeSpecForm">取消</button>
-        <button class="btn-primary" bindtap="saveSpec" loading="{{submitting}}">添加</button>
+        <t-button theme="default" variant="outline" size="medium" bindtap="closeSpecForm">取消</t-button>
+        <t-button theme="primary" size="medium" bindtap="saveSpec" loading="{{submitting}}">添加</t-button>
       </view>
     </view>
   </view>
@@ -442,10 +452,11 @@
       </block>
 
       <view class="picker-actions">
-        <button class="btn-secondary" bindtap="closeSupProdForm">取消</button>
-        <button class="btn-primary" bindtap="saveSupProd" disabled="{{!supProdForm.supplier_id}}" loading="{{submitting}}">确认关联</button>
+        <t-button theme="default" variant="outline" size="medium" bindtap="closeSupProdForm">取消</t-button>
+        <t-button theme="primary" size="medium" bindtap="saveSupProd" disabled="{{!supProdForm.supplier_id}}" loading="{{submitting}}">确认关联</t-button>
       </view>
     </view>
   </view>
 
 </view>
+<ui-host id="ui-host" />

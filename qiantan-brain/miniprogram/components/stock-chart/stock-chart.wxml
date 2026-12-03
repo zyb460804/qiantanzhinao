@@ -9,7 +9,7 @@
     <view class="sc-main">
       <view class="sc-line1">
         <text class="sc-name">{{item.name}}</text>
-        <text class="sc-qty" style="color:{{item.color}};">{{item.qtyText}}</text>
+        <text class="sc-qty">{{item.qtyText}}</text>
       </view>
       <view class="sc-track">
         <view class="sc-fill" style="width:{{item.pct}}%;background:{{item.color}};"></view>

@@ -1,13 +1,24 @@
 /** 采购清单 — AI建议→编辑→验收→入库→付款→对账 */
 var app = getApp();
+var ui = require('../../utils/ui');
 var skinBehavior = require('../../utils/skin-behavior');
 var PermissionGate = require('../../utils/permission-gate');
+var storage = require('../../utils/storage');
 // 金额千分位格式化（WXML 不能直接调函数，JS 层算好 *Text 字段再 setData）
 var fmtMoney = require('../../utils/format').money;
 var TimeFormat = require('../../utils/time-format');
 
 function money(v) { return Math.round(Number(v || 0) * 100) / 100; }
 function hasValue(v) { return v !== undefined && v !== null && v !== ''; }
+function parseNonNegInput(raw) {
+  var s = String(raw == null ? '' : raw).trim();
+  if (!s) return 0;
+  var n = parseFloat(s);
+  return isFinite(n) && n >= 0 ? n : 0;
+}
+function toInputStr(v) {
+  return hasValue(v) && v !== '' ? String(v) : '';
+}
 
 Page({
   behaviors: [skinBehavior],
@@ -18,6 +29,7 @@ Page({
     skinClass: '', loading: true, submitting: false,
     listData: null, editingItemId: '',
     confirmed: false, confirmResult: null,
+    currentStep: 0,
     // 加载失败标志（区分"今日无采购"与"加载失败"）
     loadError: false, historyError: false,
     // 验收模式
@@ -26,26 +38,42 @@ Page({
     acceptanceError: '',
     // 付款弹窗
     showPayment: false, paymentSupplierId: '', paymentSupplierName: '',
-    paymentAmount: 0, paymentMethod: 'cash', paymentNote: '',
+    paymentAmount: 0, paymentAmountInput: '', paymentMethod: 'cash', paymentNote: '',
     paymentSubmitting: false,
     // 供应商列表
     suppliers: [], showSupplierPicker: false, supplierPickItemId: '',
     // 对账单
     showStatement: false, statementData: null, statementSupplierId: '',
     // 退货
-    showReturn: false, returnItemId: '', returnReason: '', returnQty: 0,
+    showReturn: false, returnItemId: '', returnReason: '', returnQty: 0, returnQtyInput: '',
     returnSubmitting: false,
     // 采购历史
     showHistory: false, historyList: [], historyLoaded: false, historyDays: 30,
     // 手动录入
     showManual: false, manualItems: [], manualName: '', manualQty: '', manualUnit: '斤', manualCost: '',
     manualSubmitting: false,
+    // Phase 3 · Round 9：整箱去皮折算与进价异动预警计算器
+    showBoxCalc: false, boxPrice: '', boxGross: '', boxTare: '', boxLossRate: '', boxCalcAlert: '', boxCalcSpikeLevel: 'normal',
     // 中国菜市场常用单位选项（覆盖少量配菜、青菜、鱼类等场景）
     manualUnits: ['斤','公斤','两','个','袋','把','条','份'],
     manualUnitIdx: 0,
     // 修复（MOD-16）：硬编码的「批发行情罗盘」「产地直供」假数据卡已移除
     // （无行情数据源，展示固定数字会误导采购决策）
   },
+
+  onUnload: function () {
+    if (this._itemSaveTimers) {
+      var self = this;
+      Object.keys(this._itemSaveTimers).forEach(function (k) {
+        clearTimeout(self._itemSaveTimers[k]);
+      });
+      this._itemSaveTimers = {};
+    }
+    this._pendingItemSaves = {};
+    // 统一清理本页可能存在的 timer 句柄与网络监听（utils/page-cleanup）
+    require('../../utils/page-cleanup').cleanup(this);
+  },
+
 
   onLoad: function (options) {
     this._pendingStatementSupplierId = options && options.statement ? options.statement : '';
@@ -89,7 +117,15 @@ Page({
 
   _importPurchaseDraft: function () {
     var self = this;
-    var draft = wx.getStorageSync('purchaseDraft');
+    var draftKey = storage.purchaseDraftKey(app.getMerchantId());
+    var draft = wx.getStorageSync(draftKey);
+    if (!draft || !Array.isArray(draft) || draft.length === 0) {
+      var legacy = wx.getStorageSync('purchaseDraft');
+      if (Array.isArray(legacy) && legacy.length > 0) {
+        draft = legacy;
+        wx.removeStorageSync('purchaseDraft');
+      }
+    }
     if (!Array.isArray(draft) || draft.length === 0 || this._draftImporting) return Promise.resolve(false);
     this._draftImporting = true;
     this.setData({ submitting: true });
@@ -103,18 +139,20 @@ Page({
       };
     }).filter(function (item) { return item.name && item.qty > 0; });
     if (!items.length) {
+      wx.removeStorageSync(draftKey);
       wx.removeStorageSync('purchaseDraft');
       this._draftImporting = false;
       this.setData({ submitting: false });
       return Promise.resolve(false);
     }
     return app.request({ url: '/purchase/from-advice', method: 'POST', data: { items: items } }).then(function (data) {
+      wx.removeStorageSync(draftKey);
       wx.removeStorageSync('purchaseDraft');
       self._draftImporting = false;
       self.setData({ submitting: false });
       var unmatched = (data && data.unmatched_items) || [];
       if (unmatched.length) {
-        wx.showModal({ title: '已导入采购清单', content: '以下商品未在商品目录中找到：' + unmatched.join('、'), showCancel: false });
+        ui.alert({ title: '已导入采购清单', content: '以下商品未在商品目录中找到：' + unmatched.join('、') });
       } else {
         wx.showToast({ title: '时令商品已加入清单', icon: 'success' });
       }
@@ -125,17 +163,16 @@ Page({
       // 修复（MOD-85）：失败改为可操作提示——用户可选择清除毒草稿（商品名
       // 不在目录且当日无建议时每次重试必失败）或保留下次再试
       var detail = (err && err.body && err.body.detail) || '采购草稿导入失败';
-      wx.showModal({
+      ui.confirm({
         title: '草稿导入失败',
         content: detail + '\n「清除草稿」将丢弃这批待导商品，不再自动重试。',
         confirmText: '清除草稿',
-        cancelText: '保留重试',
-        success: function (r) {
-          if (r.confirm) {
-            wx.removeStorageSync('purchaseDraft');
-            wx.showToast({ title: '草稿已清除', icon: 'none' });
-          }
-        }
+        cancelText: '保留重试'
+      }).then(function (ok) {
+        if (!ok) return;
+        wx.removeStorageSync(draftKey);
+        wx.removeStorageSync('purchaseDraft');
+        wx.showToast({ title: '草稿已清除', icon: 'none' });
       });
       return false;
     });
@@ -155,12 +192,30 @@ Page({
     });
   },
 
+  _calcCurrentStep: function (list, acceptanceMode) {
+    if (acceptanceMode) return 1;
+    if (!list) return 0;
+    if (list.status === 'confirmed' || list.status === 'partial_arrival' || list.status === 'accepted') return 1;
+    if (list.purchased_count > 0 || list.status === 'stored' || list.status === 'completed') return 2;
+    return 0;
+  },
+
   loadList: function () {
     var self = this;
     this.setData({ loading: true, loadError: false });
     return app.request({ url: '/purchase/today' }).then(function (data) {
       var decorated = self._decorateList(data);
-      self.setData({ loading: false, loadError: false, listData: decorated, confirmed: false, confirmResult: null, editingItemId: '', acceptanceMode: false, acceptanceItems: {} });
+      self.setData({
+        loading: false,
+        loadError: false,
+        listData: decorated,
+        confirmed: false,
+        confirmResult: null,
+        editingItemId: '',
+        acceptanceMode: false,
+        acceptanceItems: {},
+        currentStep: self._calcCurrentStep(decorated, false)
+      });
     }).catch(function (err) {
       self.setData({ loading: false, loadError: true });
       wx.showToast({ title: (err && err.body && err.body.detail) || '采购清单加载失败，请下拉刷新重试', icon: 'none' });
@@ -201,6 +256,7 @@ Page({
       product_name: item.product_name || ('商品' + item.product_id),
       recommended_qty: recQty, actual_qty: actQty, unit: item.unit || '斤',
       estimated_unit_cost: estCost, actual_unit_cost: actCost,
+      actual_unit_cost_input: toInputStr(actCost),
       estimated_cost: Number(item.estimated_cost) || money(recQty * estCost),
       actual_subtotal: actualSubtotal,
       reason: item.reason || '', status: rawStatus,
@@ -273,7 +329,10 @@ Page({
   // ── 手动录入 ──────────────────────────────────────────
 
   showManualForm: function () {
-    this.setData({ showManual: true, manualItems: [], manualName: '', manualQty: '', manualUnit: '斤', manualUnitIdx: 0, manualCost: '' });
+    this.setData({
+      showManual: true, manualItems: [], manualName: '', manualQty: '', manualUnit: '斤', manualUnitIdx: 0, manualCost: '',
+      showBoxCalc: false, boxPrice: '', boxGross: '', boxTare: '', boxLossRate: '', boxCalcAlert: '', boxCalcSpikeLevel: 'normal'
+    });
   },
 
   closeManualForm: function () {
@@ -289,20 +348,88 @@ Page({
     this.setData(up);
   },
 
-  // 单位 picker 专用 handler：picker selector 返回的是 index，需映射为单位名
-  onManualUnitChange: function (e) {
-    var idx = parseInt(e.detail.value, 10) || 0;
-    var unit = this.data.manualUnits[idx] || '斤';
-    this.setData({ manualUnitIdx: idx, manualUnit: unit });
+  toggleBoxCalc: function () {
+    var haptic = require('../../utils/haptic');
+    if (haptic && haptic.selection) haptic.selection();
+    this.setData({ showBoxCalc: !this.data.showBoxCalc });
+  },
+
+  onBoxCalcField: function (e) {
+    var f = e.currentTarget.dataset.field;
+    var v = e.detail && e.detail.value !== undefined ? e.detail.value : e.currentTarget.dataset.val;
+    var up = {};
+    up[f] = v;
+    this.setData(up);
+  },
+
+  applyBoxToNet: function (e) {
+    var ds = (e && e.currentTarget && e.currentTarget.dataset) || {};
+    var wholesaleCalc = require('../../utils/wholesale-calc');
+    var res = wholesaleCalc.calcBoxToNet({
+      boxPrice: ds.boxPrice != null ? ds.boxPrice : this.data.boxPrice,
+      boxCount: ds.boxCount != null ? ds.boxCount : 1,
+      grossWeight: ds.grossWeight != null ? ds.grossWeight : this.data.boxGross,
+      tareWeight: ds.tareWeight != null ? ds.tareWeight : (this.data.boxTare || 0),
+      lossRate: ds.lossRate != null ? ds.lossRate : (this.data.boxLossRate || 0),
+      historyAvgCost: ds.historyAvgCost != null ? ds.historyAvgCost : 0
+    });
+    if (!res.ok) {
+      wx.showToast({ title: res.message || '请填写有效的整箱价与毛重', icon: 'none' });
+      return null;
+    }
+    var summary = '去皮净重 ' + res.netWeight + ' 斤 · 折合进价 ¥' + res.netUnitCost + '/斤';
+    if (res.lossRatio > 0) {
+      summary += '（含损保本 ¥' + res.effectiveBreakevenCost + '/斤）';
+    }
+    if (res.alertText) {
+      summary += ' · ' + res.alertText;
+    }
+    this.setData({
+      manualQty: String(res.netWeight),
+      manualCost: String(res.netUnitCost),
+      manualUnit: '斤',
+      manualUnitIdx: 0,
+      boxCalcAlert: summary,
+      boxCalcSpikeLevel: res.priceSpikeLevel
+    });
+    wx.showToast({ title: '已折算去皮净重与单价', icon: 'success' });
+    return res;
+  },
+
+  // 单位选择（原 mode="selector" 原生 picker，改走 ui.pickFrom）：
+  // 保留 manualUnitIdx / manualUnit 两个字段的写入口径，addManualItem 仍按单位名取值
+  pickManualUnit: function () {
+    var self = this;
+    var units = this.data.manualUnits || [];
+    ui.pickFrom({
+      title: '选择单位',
+      options: units.map(function (u, i) { return { label: u, value: i }; }),
+      value: this.data.manualUnitIdx,
+      searchable: false
+    }).then(function (r) {
+      if (!r) return;
+      var idx = Number(r.value) || 0;
+      var unit = self.data.manualUnits[idx] || '斤';
+      self.setData({ manualUnitIdx: idx, manualUnit: unit });
+    });
   },
 
   addManualItem: function () {
     var name = (this.data.manualName || '').trim();
-    var qty = parseFloat(this.data.manualQty);
+    var qtyStr = String(this.data.manualQty || '').trim();
+    var qty = Number(qtyStr);
     var unit = this.data.manualUnit || this.data.manualUnits[this.data.manualUnitIdx] || '斤';
-    var cost = parseFloat(this.data.manualCost) || 0;
+    var costStr = String(this.data.manualCost || '').trim();
+    var cost = costStr === '' ? 0 : Number(costStr);
     if (!name) { wx.showToast({ title: '请输入商品名', icon: 'none' }); return; }
-    if (!qty || qty <= 0) { wx.showToast({ title: '请输入有效数量', icon: 'none' }); return; }
+    if (!qtyStr || !isFinite(qty) || !/^\d+(\.\d+)?$/.test(qtyStr) || qty <= 0 || qty > 100000) {
+      wx.showToast({ title: qty > 100000 ? '数量不能超过100000' : '请输入有效数量', icon: 'none' });
+      return;
+    }
+    if (costStr !== '' && (!isFinite(cost) || !/^\d+(\.\d+)?$/.test(costStr) || cost < 0 || cost > 1000000)) {
+      wx.showToast({ title: '单价需在 0~1000000 元之间', icon: 'none' });
+      return;
+    }
     var items = this.data.manualItems.concat([{ name: name, qty: qty, unit: unit, cost: cost }]);
     this.setData({ manualItems: items, manualName: '', manualQty: '', manualCost: '' });
   },
@@ -355,24 +482,24 @@ Page({
   confirmOrder: function () {
     var self = this;
     if (this.data.submitting || !this.data.listData) return;
-    wx.showModal({
+    ui.confirm({
       title: '确认采购单', content: '确认后将正式生成采购订单，确定吗？',
-      confirmText: '确认下单', cancelText: '再改改',
-      success: function (r) {
-        if (!r.confirm) return;
-        self.setData({ submitting: true });
-        app.request({ url: '/purchase/' + self.data.listData.list_id + '/confirm-order', method: 'POST', data: {} })
-          .then(function (data) {
-            self.setData({ submitting: false });
-            wx.showToast({ title: '采购单已确认', icon: 'success' });
-            self.loadList();
-          }).catch(function (err) {
-            self.setData({ submitting: false });
-            // H2：区分网络/业务错误，下单失败不再静默
-            var isNet = err && err.type === 'network_error';
-            wx.showToast({ title: isNet ? '网络异常，请检查网络后重试' : ((err.body && err.body.detail) || '确认下单失败'), icon: 'none' });
-          });
-      },
+      confirmText: '确认下单', cancelText: '再改改'
+    }).then(function (ok) {
+      if (!ok) return;
+      self.setData({ submitting: true });
+      self._flushPendingSaves().then(function () {
+        return app.request({ url: '/purchase/' + self.data.listData.list_id + '/confirm-order', method: 'POST', data: {} });
+      }).then(function (data) {
+        self.setData({ submitting: false });
+        wx.showToast({ title: '采购单已确认', icon: 'success' });
+        self.loadList();
+      }).catch(function (err) {
+        self.setData({ submitting: false });
+        // H2：区分网络/业务错误，下单失败不再静默
+        var isNet = err && err.type === 'network_error';
+        wx.showToast({ title: isNet ? '网络异常，请检查网络后重试' : ((err.body && err.body.detail) || '确认下单失败'), icon: 'none' });
+      });
     });
   },
 
@@ -398,10 +525,11 @@ Page({
           total_cost: h.total_actual_cost || h.total_estimated_cost || 0,
           payment_status: h.payment_status,
           created_at: h.created_at,
+          created_at_text: h.created_at ? TimeFormat.cstTime(h.created_at) : '',
         };
       });
       var histNote = paginationTotal != null && paginationTotal > items.length
-        ? '近 ' + this.data.historyDays + ' 天共 ' + paginationTotal + ' 单，仅显示最近 ' + items.length + ' 单'
+        ? '近 ' + self.data.historyDays + ' 天共 ' + paginationTotal + ' 单，仅显示最近 ' + items.length + ' 单'
         : '';
       self.setData({ historyList: items, historyLoaded: true, historyError: false, historyNote: histNote });
     }).catch(function () {
@@ -427,6 +555,54 @@ Page({
 
   startEdit: function (e) { this.setData({ editingItemId: e.currentTarget.dataset.id }); },
 
+  _scheduleItemSave: function (itemId) {
+    var self = this;
+    if (!this._itemSaveTimers) this._itemSaveTimers = {};
+    if (!this._pendingItemSaves) this._pendingItemSaves = {};
+    if (this._itemSaveTimers[itemId]) clearTimeout(this._itemSaveTimers[itemId]);
+    this._pendingItemSaves[itemId] = true;
+    this._itemSaveTimers[itemId] = setTimeout(function () {
+      delete self._itemSaveTimers[itemId];
+      self._commitItemSave(itemId);
+    }, 350);
+  },
+
+  _commitItemSave: function (itemId) {
+    var list = this.data.listData;
+    if (!list) {
+      if (this._pendingItemSaves) delete this._pendingItemSaves[itemId];
+      return Promise.resolve();
+    }
+    var idx = this._findItemIndex(list.items, itemId);
+    if (idx < 0) {
+      if (this._pendingItemSaves) delete this._pendingItemSaves[itemId];
+      return Promise.resolve();
+    }
+    var item = list.items[idx];
+    if (this._pendingItemSaves) delete this._pendingItemSaves[itemId];
+    var self = this;
+    return app.request({
+      url: '/purchase/item/' + itemId,
+      method: 'PUT',
+      data: { actual_qty: item.actual_qty, actual_unit_cost: item.actual_unit_cost }
+    }).catch(function (err) {
+      wx.showToast({ title: (err && err.body && err.body.detail) || '数量保存失败，已恢复服务端数据', icon: 'none' });
+      self.loadList();
+    });
+  },
+
+  _flushPendingSaves: function () {
+    var self = this;
+    var timers = this._itemSaveTimers || {};
+    var pending = this._pendingItemSaves || {};
+    var ids = Object.keys(pending);
+    ids.forEach(function (id) {
+      if (timers[id]) { clearTimeout(timers[id]); delete timers[id]; }
+    });
+    if (!ids.length) return Promise.resolve();
+    return Promise.all(ids.map(function (id) { return self._commitItemSave(id); }));
+  },
+
   editQty: function (e) {
     var itemId = e.currentTarget.dataset.id;
     var num = parseFloat(e.detail.value);
@@ -441,16 +617,17 @@ Page({
     items[idx] = item;
     var total = this._recomputeTotal(items);
     this.setData({ 'listData.items': items, 'listData.total_actual_cost': total, 'listData.total_actual_cost_text': fmtMoney(total) });
+    this._scheduleItemSave(itemId);
   },
 
   editCost: function (e) {
     var itemId = e.currentTarget.dataset.id;
-    var num = parseFloat(e.detail.value);
-    if (!isFinite(num) || num < 0) num = 0;
+    var raw = e.detail.value != null ? String(e.detail.value) : '';
+    var num = parseNonNegInput(raw);
     var list = this.data.listData; if (!list) return;
     var idx = this._findItemIndex(list.items, itemId); if (idx < 0) return;
     var items = list.items.slice();
-    var item = Object.assign({}, items[idx], { actual_unit_cost: num });
+    var item = Object.assign({}, items[idx], { actual_unit_cost_input: raw, actual_unit_cost: num });
     item.actual_subtotal = money(item.actual_qty * num);
     items[idx] = item;
     var total = this._recomputeTotal(items);
@@ -460,15 +637,28 @@ Page({
   saveItem: function (e) {
     var itemId = e.currentTarget.dataset.id;
     var field = e.currentTarget.dataset.field;
-    var num = parseFloat(e.detail.value);
-    if (!isFinite(num) || num < 0) { wx.showToast({ title: '数量和单价不能为负数', icon: 'none' }); this.loadList(); return; }
+    var raw = e.detail.value != null ? String(e.detail.value).trim() : '';
+    var num = parseFloat(raw);
+    if (!raw || !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw) || !isFinite(num) || num < 0) {
+      wx.showToast({ title: field === 'cost' ? '请输入有效单价' : '数量和单价不能为负数', icon: 'none' });
+      this.loadList();
+      return;
+    }
     if (this.data.submitting) return;
+    if (this._itemSaveTimers && this._itemSaveTimers[itemId]) {
+      clearTimeout(this._itemSaveTimers[itemId]);
+      delete this._itemSaveTimers[itemId];
+    }
+    if (this._pendingItemSaves) delete this._pendingItemSaves[itemId];
     var list = this.data.listData; if (!list) return;
     var idx = this._findItemIndex(list.items, itemId); if (idx < 0) return;
     var items = list.items.slice();
     var item = Object.assign({}, items[idx]);
     if (field === 'qty') item.actual_qty = num;
-    else if (field === 'cost') item.actual_unit_cost = num;
+    else if (field === 'cost') {
+      item.actual_unit_cost = num;
+      item.actual_unit_cost_input = String(num);
+    }
     item.actual_subtotal = money(item.actual_qty * item.actual_unit_cost);
     items[idx] = item;
     var apiData = { actual_qty: item.actual_qty, actual_unit_cost: item.actual_unit_cost };
@@ -494,11 +684,18 @@ Page({
   cancelItem: function (e) {
     var itemId = e.currentTarget.dataset.id, self = this;
     if (this.data.submitting) return;
-    wx.showModal({ title: '取消采购', content: '确认取消该采购项？', confirmColor: '#d93a2b', success: function (r) {
-      if (!r.confirm) return;
+    var list = this.data.listData;
+    var item = (list && list.items || []).filter(function (it) { return it.item_id === itemId; })[0];
+    ui.danger({
+      title: '取消采购',
+      content: '确认取消' + (item && item.product_name ? '「' + item.product_name + '」' : '该采购项') + '？',
+      consequence: '取消后这一项不再计入本单采购额，今日清单里也不会再提醒进货。',
+      confirmText: '取消这一项'
+    }).then(function (ok) {
+      if (!ok) return;
       self.setData({ submitting: true });
       app.request({ url: '/purchase/item/' + itemId, method: 'DELETE' }).then(function () { self.setData({ submitting: false }); wx.showToast({ title: '已取消', icon: 'none' }); self.loadList(); }).catch(function (err) { self.setData({ submitting: false }); wx.showToast({ title: (err.body && err.body.detail) || '取消失败', icon: 'none' }); self.loadList(); });
-    }});
+    });
   },
 
   // ── 供应商选择 ────────────────────────────────────────
@@ -526,6 +723,7 @@ Page({
   // ── 到货验收 ──────────────────────────────────────────
 
   enterAcceptance: function () {
+    this._flushPendingSaves();
     var list = this.data.listData;
     if (!list) return;
     var acc = {};
@@ -540,45 +738,92 @@ Page({
         package_count: item.package_count || 0,
         gross_weight: prefilledWeight, tare_weight: 0,
         net_weight: prefilledWeight, actual_unit_cost: item.actual_unit_cost,
+        gross_weight_input: prefilledWeight ? String(prefilledWeight) : '',
+        tare_weight_input: '',
+        net_weight_input: prefilledWeight ? String(prefilledWeight) : '',
+        shortage_qty_input: '',
+        damaged_qty_input: '',
+        rejected_qty_input: '',
+        returned_qty_input: '',
+        actual_unit_cost_input: item.actual_unit_cost ? String(item.actual_unit_cost) : '',
         quality_ok: true, acceptance_notes: ''
       };
     });
-    this.setData({ acceptanceMode: true, acceptanceItems: acc, acceptanceError: '' });
+    this.setData({ acceptanceMode: true, acceptanceItems: acc, acceptanceError: '', currentStep: 1 });
   },
 
-  exitAcceptance: function () { this.setData({ acceptanceMode: false, acceptanceError: '' }); },
+  exitAcceptance: function () {
+    this.setData({
+      acceptanceMode: false,
+      acceptanceError: '',
+      currentStep: this._calcCurrentStep(this.data.listData, false)
+    });
+  },
 
   editAcceptanceField: function (e) {
     var itemId = e.currentTarget.dataset.id;
     var field = e.currentTarget.dataset.field;
-    var val = parseFloat(e.detail.value) || 0;
-    var acc = this.data.acceptanceItems;
-    if (!acc[itemId]) acc[itemId] = {};
-    acc[itemId][field] = val;
+    var raw = e.detail.value != null ? String(e.detail.value) : '';
+    var val = parseNonNegInput(raw);
+    var acc = Object.assign({}, this.data.acceptanceItems || {});
+    var row = Object.assign({}, acc[itemId] || {});
+    row[field] = val;
+    if (field !== 'arrival_qty' && field !== 'accepted_qty') {
+      row[field + '_input'] = raw;
+    }
     // 净重自动计算: 毛重 - 皮重
     if (field === 'gross_weight' || field === 'tare_weight') {
-      var g = Number(acc[itemId].gross_weight) || 0;
-      var t = Number(acc[itemId].tare_weight) || 0;
-      acc[itemId].net_weight = Math.max(0, g - t);
-      acc[itemId].accepted_qty = acc[itemId].net_weight;
+      var g = Number(row.gross_weight) || 0;
+      var t = Number(row.tare_weight) || 0;
+      row.net_weight = Math.max(0, Math.round((g - t) * 1000) / 1000);
+      row.net_weight_input = row.net_weight > 0
+        ? String(row.net_weight)
+        : (String(row.gross_weight_input || '').trim() === '' && String(row.tare_weight_input || '').trim() === '' ? '' : '0');
+      row.accepted_qty = row.net_weight;
     }
+    acc[itemId] = row;
+    this.setData({ acceptanceItems: acc });
+  },
+
+  blurAcceptanceField: function (e) {
+    var itemId = e.currentTarget.dataset.id;
+    var field = e.currentTarget.dataset.field;
+    var acc = Object.assign({}, this.data.acceptanceItems || {});
+    var row = Object.assign({}, acc[itemId] || {});
+    var raw = e.detail && e.detail.value != null ? String(e.detail.value) : String(row[field + '_input'] || '');
+    var trimmed = raw.trim();
+    var val = parseNonNegInput(trimmed);
+    row[field] = val;
+    row[field + '_input'] = trimmed === '' ? '' : String(val);
+    if (field === 'gross_weight' || field === 'tare_weight') {
+      var g = Number(row.gross_weight) || 0;
+      var t = Number(row.tare_weight) || 0;
+      row.net_weight = Math.max(0, Math.round((g - t) * 1000) / 1000);
+      row.net_weight_input = row.net_weight > 0
+        ? String(row.net_weight)
+        : (String(row.gross_weight_input || '').trim() === '' && String(row.tare_weight_input || '').trim() === '' ? '' : '0');
+      row.accepted_qty = row.net_weight;
+    }
+    acc[itemId] = row;
     this.setData({ acceptanceItems: acc });
   },
 
   editAcceptanceStr: function (e) {
     var itemId = e.currentTarget.dataset.id;
     var field = e.currentTarget.dataset.field;
-    var acc = this.data.acceptanceItems;
-    if (!acc[itemId]) acc[itemId] = {};
-    acc[itemId][field] = e.detail.value || '';
+    var acc = Object.assign({}, this.data.acceptanceItems || {});
+    var row = Object.assign({}, acc[itemId] || {});
+    row[field] = e.detail.value || '';
+    acc[itemId] = row;
     this.setData({ acceptanceItems: acc });
   },
 
   toggleQuality: function (e) {
     var itemId = e.currentTarget.dataset.id;
-    var acc = this.data.acceptanceItems;
-    if (!acc[itemId]) acc[itemId] = { quality_ok: true };
-    acc[itemId].quality_ok = !acc[itemId].quality_ok;
+    var acc = Object.assign({}, this.data.acceptanceItems || {});
+    var row = Object.assign({ quality_ok: true }, acc[itemId] || {});
+    row.quality_ok = !row.quality_ok;
+    acc[itemId] = row;
     this.setData({ acceptanceItems: acc });
   },
 
@@ -647,11 +892,14 @@ Page({
     // 静默返回，不弹 toast（按钮隐藏后正常路径到不了这里）。
     var listStatus = this.data.listData.status;
     if (listStatus === 'stored' || listStatus === 'completed') return;
+    var self = this;
     this.setData({ submitting: true });
-    app.request({ url: '/purchase/' + this.data.listData.list_id + '/confirm', method: 'POST', data: {} })
-      .then(function (data) {
+    this._flushPendingSaves().then(function () {
+      return app.request({ url: '/purchase/' + self.data.listData.list_id + '/confirm', method: 'POST', data: {} });
+    }).then(function (data) {
         var result = Object.assign({}, data || {}, { total_actual_cost_text: fmtMoney(data && data.total_actual_cost) });
         self.setData({ submitting: false, confirmed: true, confirmResult: result });
+        self.loadList();
       })
       .catch(function (err) {
         self.setData({ submitting: false });
@@ -670,7 +918,7 @@ Page({
     // 后端命中的话会返回原付款记录，避免弱网下用户重复点击造成重复付款。
     this.setData({
       showPayment: true, paymentSupplierId: '', paymentSupplierName: '',
-      paymentAmount: 0, paymentNote: '', paymentPayableIds: [],
+      paymentAmount: 0, paymentAmountInput: '', paymentNote: '', paymentPayableIds: [],
       paymentIdempotencyKey: 'pay-' + Date.now() + '-' + Math.floor(Math.random() * 1000000),
     });
     this.loadSuppliers();
@@ -687,28 +935,49 @@ Page({
         if (item.supplier_id === supplierId && item.status !== 'cancelled') amount += Number(item.actual_subtotal) || 0;
       });
     }
+    var initAmt = money(amount);
     var self = this;
     this.setData({
       paymentSupplierId: supplierId,
       paymentSupplierName: e.currentTarget.dataset.name,
-      paymentAmount: money(amount),
+      paymentAmount: initAmt,
+      paymentAmountInput: initAmt > 0 ? String(initAmt) : '',
       paymentPayableIds: []
     });
     app.request({ url: '/accounts/supplier/' + supplierId + '/statement' }).then(function (data) {
+      if (self.data.paymentSupplierId !== supplierId) return;
       var openRows = (data.items || []).filter(function (row) {
         return row.direction === 'purchase' && Number(row.remaining_amount) > 0;
       });
       var ids = openRows.map(function (row) { return row.id; });
       var remaining = openRows.reduce(function (sum, row) { return sum + Number(row.remaining_amount || 0); }, 0);
-      self.setData({ paymentPayableIds: ids, paymentAmount: money(remaining) });
+      var remAmt = money(remaining);
+      self.setData({
+        paymentPayableIds: ids,
+        paymentAmount: remAmt,
+        paymentAmountInput: remAmt > 0 ? String(remAmt) : ''
+      });
     }).catch(function () {
+      if (self.data.paymentSupplierId !== supplierId) return;
       // 修复（MOD-36①）：对账单拉取失败曾静默吞掉——payable_ids 保持 []，
       // 用户按建议金额提交必 422。失败时提示改手动输入。
       wx.showToast({ title: '应付账款明细获取失败，请手动输入金额', icon: 'none', duration: 2500 });
     });
   },
 
-  editPaymentAmount: function (e) { this.setData({ paymentAmount: parseFloat(e.detail.value) || 0 }); },
+  editPaymentAmount: function (e) {
+    var raw = e.detail.value != null ? String(e.detail.value) : '';
+    this.setData({ paymentAmountInput: raw, paymentAmount: parseNonNegInput(raw) });
+  },
+  blurPaymentAmount: function (e) {
+    var raw = e && e.detail && e.detail.value != null ? String(e.detail.value) : String(this.data.paymentAmountInput || '');
+    var trimmed = raw.trim();
+    var val = parseNonNegInput(trimmed);
+    this.setData({
+      paymentAmount: val,
+      paymentAmountInput: trimmed === '' ? '' : String(val)
+    });
+  },
   editPaymentNote: function (e) { this.setData({ paymentNote: e.detail.value || '' }); },
   selectPaymentMethod: function (e) { this.setData({ paymentMethod: e.currentTarget.dataset.method }); },
 
@@ -716,6 +985,8 @@ Page({
     var self = this;
     if (this.data.paymentSubmitting) return;
     if (!this.data.paymentSupplierId) { wx.showToast({ title: '请选择供应商', icon: 'none' }); return; }
+    var amtRaw = String(this.data.paymentAmountInput || '').trim();
+    if (amtRaw && !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(amtRaw)) { wx.showToast({ title: '请输入有效金额', icon: 'none' }); return; }
     if (!this.data.paymentAmount || this.data.paymentAmount <= 0) { wx.showToast({ title: '请输入金额', icon: 'none' }); return; }
     // 修复（MOD-36②）：schema 对 payable_ids 有 min_length=1，空数组提交必 422
     // 且 accounts 层更友好的 400 兜底不可达——前置拦截给可操作提示
@@ -734,6 +1005,7 @@ Page({
       self.setData({ paymentSubmitting: false, showPayment: false });
       wx.showToast({ title: '付款成功', icon: 'success' });
       self.loadSuppliers();
+      self.loadList();
     }).catch(function (err) {
       self.setData({ paymentSubmitting: false });
       // 修复（MOD-36③）：422 的 detail 是数组，直接塞 title 呈现乱码——
@@ -785,17 +1057,37 @@ Page({
     var accepted = Number(item.accepted_qty) || 0;
     var returned = Number(item.returned_qty) || 0;
     var returnable = Math.max(0, accepted - returned);
-    this.setData({ showReturn: true, returnItemId: itemId, returnReason: '', returnQty: returnable });
+    this.setData({
+      showReturn: true,
+      returnItemId: itemId,
+      returnReason: '',
+      returnQty: returnable,
+      returnQtyInput: returnable > 0 ? String(returnable) : ''
+    });
   },
 
   closeReturn: function () { this.setData({ showReturn: false }); },
   editReturnReason: function (e) { this.setData({ returnReason: e.detail.value || '' }); },
-  editReturnQty: function (e) { this.setData({ returnQty: parseFloat(e.detail.value) || 0 }); },
+  editReturnQty: function (e) {
+    var raw = e.detail.value != null ? String(e.detail.value) : '';
+    this.setData({ returnQtyInput: raw, returnQty: parseNonNegInput(raw) });
+  },
+  blurReturnQty: function (e) {
+    var raw = e && e.detail && e.detail.value != null ? String(e.detail.value) : String(this.data.returnQtyInput || '');
+    var trimmed = raw.trim();
+    var val = parseNonNegInput(trimmed);
+    this.setData({
+      returnQty: val,
+      returnQtyInput: trimmed === '' ? '' : String(val)
+    });
+  },
 
   submitReturn: function () {
     var self = this;
     if (this.data.returnSubmitting) return;
     if (!this.data.returnReason.trim()) { wx.showToast({ title: '请填写退货原因', icon: 'none' }); return; }
+    var qtyRaw = String(this.data.returnQtyInput || '').trim();
+    if (qtyRaw && !/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(qtyRaw)) { wx.showToast({ title: '请输入有效退货数量', icon: 'none' }); return; }
     if (!this.data.returnQty || this.data.returnQty <= 0) { wx.showToast({ title: '请输入退货数量', icon: 'none' }); return; }
     this.setData({ returnSubmitting: true });
     app.request({ url: '/purchase/items/' + this.data.returnItemId + '/return', method: 'POST', data: {
@@ -806,16 +1098,27 @@ Page({
       wx.showToast({ title: '退货完成', icon: 'success' }); self.loadList();
     }).catch(function (err) {
       self.setData({ returnSubmitting: false });
-      wx.showToast({ title: (err.body && err.body.detail) || '退货失败', icon: 'none' });
+      wx.showToast({ title: (err && err.body && err.body.detail) || '退货失败', icon: 'none' });
     });
   },
 
   // ── 导航 ──────────────────────────────────────────────
 
   // 流程分段导航（①要进什么/②货到验收/③钱货两清）：点击平滑滚动到对应段锚点
+  onStepChange: function (e) {
+    var step = typeof e.detail.current === 'number' ? e.detail.current : Number(e.currentTarget.dataset.step || 0);
+    this.setData({ currentStep: step });
+    var stages = ['a', 'b', 'c'];
+    this.scrollToStage({ currentTarget: { dataset: { stage: stages[step] || 'a' } } });
+  },
+
   scrollToStage: function (e) {
     var stage = e.currentTarget.dataset.stage;
     if (!stage) return;
+    var stepMap = { a: 0, b: 1, c: 2 };
+    if (stepMap[stage] !== undefined) {
+      this.setData({ currentStep: stepMap[stage] });
+    }
     var q = wx.createSelectorQuery();
     q.select('#stage-' + stage).boundingClientRect();
     q.selectViewport().scrollOffset();
@@ -883,10 +1186,9 @@ Page({
     wx.setClipboardData({
       data: text,
       success: function () {
-        wx.showModal({
+        ui.alert({
           title: '订货单已复制到剪贴板',
           content: '已为您整理好格式，可直接切换到微信粘贴发给供货商。\n\n预览：\n' + text.substring(0, 120) + (text.length > 120 ? '...' : ''),
-          showCancel: false,
           confirmText: '好，去微信发'
         });
       }

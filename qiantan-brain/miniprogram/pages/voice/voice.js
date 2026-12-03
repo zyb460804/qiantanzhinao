@@ -20,7 +20,7 @@
  *     汇总条 + 结果区加大底部留白（.with-records），最后一张卡按钮不再贴 TabBar。
  *
  * v3.2 要点（低置信兜底路径体验重构）：
- *   - 串行 wx.showModal 纠错弹窗 → 页内纠错卡：商品 chips 点选（解析候选 +
+ *   - 串行原生纠错弹窗 → 页内纠错卡：商品 chips 点选（解析候选 +
  *     商户 SKU 缓存 + 打字兜底）、数量/金额 digit 数字键盘带单位、
  *     「重说这一项」单字段重录回填。correct 提交协议字段不变。
  *   - 多意图消费：后端 parse-text/upload 返回 events 数组（length>1）时
@@ -38,6 +38,7 @@
  *   - 新增 onPullDownRefresh、chooseDialect、retryUpload 入口。
  */
 var app = getApp();
+var ui = require('../../utils/ui');
 var streamText = require('../../utils/stream-text').streamText;
 var storage = require('../../utils/storage');
 var recorder = require('../../utils/recorder');
@@ -134,6 +135,8 @@ Page({
 
   onHide: function () {
     this._clearTypingTimer();
+    // R1：采购清单提示弹窗计时器，切后台时取消，避免隐藏态弹窗
+    if (this._purchaseHintTimer) { clearTimeout(this._purchaseHintTimer); this._purchaseHintTimer = null; }
     // 切后台/切 tab 时若仍在录音（含纠错卡「重说这一项」），立即停止并标记取消，
     // 避免 onStop 在隐藏态触发静默上传。
     if (this.data.state === 'listening' || this.data.state === 'respeaking') {
@@ -142,6 +145,14 @@ Page({
       if (this.data.state === 'listening') this.setData({ state: 'idle' });
       else this._restoreAfterRespeak();
     }
+  },
+
+  onUnload: function () {
+    // A1-04：与 onHide 对称，补取消流式打字 cancel 对象，避免卸载后残留 setData / 弹窗
+    this._bumpParseSeq();
+    this._clearTypingTimer();
+    if (this._purchaseHintTimer) { clearTimeout(this._purchaseHintTimer); this._purchaseHintTimer = null; }
+    require('../../utils/page-cleanup').cleanup(this);
   },
 
   onPullDownRefresh: function () {
@@ -176,23 +187,28 @@ Page({
     var itemList = this._dialectOptions.map(function (it) {
       return it.code === current ? '✓ ' + it.name : it.name;
     });
-    wx.showActionSheet({
-      itemList: itemList,
-      success: function (res) {
-        var picked = self._dialectOptions[res.tapIndex];
-        if (picked && picked.code !== current) {
-          storage.setVoiceDialect(picked.code);
-          self.setData({ dialectLabel: picked.name });
-          wx.showToast({ title: '已切换：' + picked.name, icon: 'none' });
-        }
-      },
-      fail: function () { /* 用户取消选择，无需处理 */ },
+    ui.choose({
+      title: '选择方言',
+      items: itemList.map(function (label) { return { label: label }; }),
+    }).then(function (r) {
+      if (!r) return;
+      var picked = self._dialectOptions[r.index];
+      if (picked && picked.code !== current) {
+        storage.setVoiceDialect(picked.code);
+        self.setData({ dialectLabel: picked.name });
+        wx.showToast({ title: '已切换：' + picked.name, icon: 'none' });
+      }
     });
   },
 
   // ── 模式切换 (草稿保护) ──────────────────
   // v3.2：切换时同步清掉多意图/纠错卡状态，避免确认卡跨模式残留。
+  _bumpParseSeq: function () {
+    this._parseSeq = (this._parseSeq || 0) + 1;
+    return this._parseSeq;
+  },
   _clearRecordState: function (extra) {
+    this._bumpParseSeq();
     return Object.assign({
       state: 'idle', parsed: null, asrText: '', streamingText: '',
       parsedEvents: null, parseWarning: '', confirmedCount: 0,
@@ -202,11 +218,10 @@ Page({
   switchToVoice: function () {
     var self = this;
     if (this.data.textInput && this.data.textInput.trim()) {
-      wx.showModal({
+      ui.confirm({
         title: '切换到语音', content: '文字输入的内容将会丢失，确定切换吗？',
-        success: function (res) {
-          if (res.confirm) { self._clearTypingTimer(); self.setData(self._clearRecordState({ mode: 'voice', textInput: '' })); }
-        },
+      }).then(function (ok) {
+        if (ok) { self._clearTypingTimer(); self.setData(self._clearRecordState({ mode: 'voice', textInput: '' })); }
       });
     } else {
       this._clearTypingTimer(); this.setData(this._clearRecordState({ mode: 'voice' }));
@@ -234,6 +249,12 @@ Page({
   quickFillDemoText: function (e) {
     var text = e.currentTarget.dataset.text;
     if (!text) return;
+    // 解析飞行期点击示例条：文本会填入输入框但 submitText 静默 return——
+    // 用户会以为「点了没反应」，给明确反馈（demo 条不随 state 隐藏，保留可点性）
+    if (this.data.state !== 'idle') {
+      wx.showToast({ title: '正在解析上一条，稍候再试', icon: 'none' });
+      return;
+    }
     var haptic = require('../../utils/haptic');
     haptic.medium();
     this.setData({
@@ -250,6 +271,11 @@ Page({
   quickFillAskText: function (e) {
     var text = e.currentTarget.dataset.text;
     if (!text) return;
+    // 同 quickFillDemoText：飞行期点击给明确反馈，避免「点了没反应」
+    if (this.data.state !== 'idle') {
+      wx.showToast({ title: '正在解析上一条，稍候再试', icon: 'none' });
+      return;
+    }
     var haptic = require('../../utils/haptic');
     haptic.medium();
     this.setData({
@@ -317,6 +343,7 @@ Page({
   onCancel: function () {
     if (this.data.state !== 'listening') return;
     // 修复：先置取消标志再 stop，确保 onStop 回调见到 _cancelledFlag=true 走丢弃分支。
+    this._bumpParseSeq();
     this._cancelledFlag = true;
     try { recorder.stopRecording(); } catch (e) {}
     this.setData({ state: 'idle' });
@@ -337,6 +364,7 @@ Page({
   // 上传进度经 onProgressUpdate 回调透传。
   _uploadRecording: function (filePath) {
     var self = this;
+    var seq = this._bumpParseSeq();
     this.setData({ uploadProgress: 0 });
 
     app.uploadFile({
@@ -344,10 +372,14 @@ Page({
       filePath: filePath,
       name: 'audio',
       formData: { dialect: storage.getVoiceDialect() },
-      onProgressUpdate: function (res) { self.setData({ uploadProgress: res.progress }); },
+      onProgressUpdate: function (res) {
+        if (self._parseSeq !== seq) return;
+        self.setData({ uploadProgress: res.progress });
+      },
     }).then(function (data) {
+      if (self._parseSeq !== seq || self._cancelledFlag) return;
       if (!data) { self.setData({ state: 'error' }); return; }
-      var asrText = data.asr_text || '';
+      var asrText = (data.asr_text || '').trim();
       var parsed = data.parsed;
       var hasEvents = Array.isArray(data.events) && data.events.length > 0;
       if (asrText) {
@@ -370,11 +402,12 @@ Page({
           self.parseText(asrText);
         }
       } else {
-        self.setData({ state: 'idle', mode: 'text' });
+        self._clearTypingTimer();
+        self.setData(self._clearRecordState({ mode: 'text', uploadProgress: 0 }));
         wx.showToast({ title: '语音识别未成功，请使用文字输入', icon: 'none', duration: 2500 });
       }
     }).catch(function (err) {
-      if (self._cancelledFlag) return;
+      if (self._parseSeq !== seq || self._cancelledFlag) return;
       // 员工身份过期：app 层已退出员工身份并 toast，这里只回到错误态，避免误导性的「网络异常」文案
       if (err && err.type === 'staff_auth_expired') { self.setData({ state: 'error' }); return; }
       // 网络失败：wx.saveFile 持久化临时音频文件，避免断网即丢；提供重传入口。
@@ -414,14 +447,19 @@ Page({
   // ── 文本解析 (核心) ──────────────────────────
   parseText: function (text) {
     var self = this;
+    var seq = this._bumpParseSeq();
     return app.request({ url: '/voice/parse-text', method: 'POST', data: { text: text } })
       .then(function (res) {
+        if (self._parseSeq !== seq) return;
         // 语音问经营：后端意图分流为问数时渲染军师卡（answer 自带降级话术），
         // 否则走原记账卡渲染（零行为改变）。
         if (res && res.intent_hint === 'question') { self._applyAdvisor(res); return; }
         // v3.2：兼容多意图契约（events 数组 + warning），单条时状态与旧版一致（'success'）。
         self._applyParsed(res, 'success');
-      }).catch(function () { self.setData({ state: 'error' }); });
+      }).catch(function () {
+        if (self._parseSeq !== seq) return;
+        self.setData({ state: 'error' });
+      });
   },
 
   // ── 语音问经营：军师答案卡（复用参谋页卡片结构，样式随本页 wxss）──
@@ -550,22 +588,21 @@ Page({
     var name = m && m[1] ? m[1].trim() : '';
     // 后端兜底名「未知商品」没有引导价值，退回通用文案
     if (name === '未知商品') name = '';
-    wx.showModal({
+    ui.confirm({
       title: name ? '未找到商品“' + name + '”' : '这个商品还没建档',
       content: name
         ? '是否现在去商品目录建档？添加一次（名字+单位即可），以后语音就能直接认出它。'
         : '去商品目录添加一次（名字+单位即可），以后语音就能直接认出它。现在去添加吗？',
       confirmText: '去添加',
-      success: function (r) {
-        if (!r.confirm) return;
-        if (!app.hasPermission('inventory_adjust')) {
-          wx.showToast({ title: '当前身份无商品管理权限，请让老板建档', icon: 'none' });
-          return;
-        }
-        wx.navigateTo({ url: '/pages/catalog/catalog' });
-      },
-      // fail/取消：安静返回，卡片与解析结果保持原状，摊主可改后再试
+    }).then(function (ok) {
+      if (!ok) return;
+      if (!app.hasPermission('inventory_adjust')) {
+        wx.showToast({ title: '当前身份无商品管理权限，请让老板建档', icon: 'none' });
+        return;
+      }
+      wx.navigateTo({ url: '/pages/catalog/catalog' });
     });
+    // 取消：安静返回，卡片与解析结果保持原状，摊主可改后再试
   },
 
   // ── 「还没进货」引导（X4）──────────────────────
@@ -585,23 +622,22 @@ Page({
     }
     if (name === '未知商品') name = '';
     var self = this;
-    wx.showModal({
+    ui.confirm({
       title: name ? '“' + name + '”还没有进货记录' : '这个商品还没有进货记录',
       content: name
         ? '先记一笔进货（如「进了' + name + '20斤40块」），库存有了才能卖，账才对得上。现在记一笔吗？'
         : '先记一笔进货（如「进了土豆20斤40块」），库存有了才能卖，账才对得上。现在记一笔吗？',
       confirmText: '去记进货',
-      success: function (r) {
-        if (!r.confirm) return;
-        // 保持当前语音页（voice 本身是 tab 页，等价于 switchTab 回
-        // /pages/voice/voice 的“保持当前页”路径）：切到文字输入并预填「进了+品名」，
-        // 摊主补上数量/金额即可入第一笔进货。
-        self.setData({ mode: 'text', correction: null, parsed: null, parsedEvents: null });
-        var ta = { detail: { value: '进了' + name } };
-        try { self.onTextInput(ta); } catch (e) {}
-      },
-      // fail/取消：安静返回，卡片与解析结果保持原状，可换说法重试或去纠错卡修改
+    }).then(function (ok) {
+      if (!ok) return;
+      // 保持当前语音页（voice 本身是 tab 页，等价于 switchTab 回
+      // /pages/voice/voice 的“保持当前页”路径）：切到文字输入并预填「进了+品名」，
+      // 摊主补上数量/金额即可入第一笔进货。
+      self.setData({ mode: 'text', correction: null, parsed: null, parsedEvents: null });
+      var ta = { detail: { value: '进了' + name } };
+      try { self.onTextInput(ta); } catch (e) {}
     });
+    // 取消：安静返回，卡片与解析结果保持原状，可换说法重试或去纠错卡修改
   },
 
   // ── 语音进货与采购清单联动 ──────────────────────────
@@ -610,6 +646,7 @@ Page({
   // 摊主以为核销了、下次进采购页条目仍是待采购。现改为如实提示 + 引导去采购页确认。
   _autoReconcilePurchase: function (record) {
     if (!record || record.event_type !== 'purchase') return;
+    var self = this;
     var productName = String(record.product || record.product_word || '').trim();
     if (!productName) return;
     var qty = Number(record.quantity || 0);
@@ -622,16 +659,17 @@ Page({
         return pName === productName || pName.indexOf(productName) >= 0 || productName.indexOf(pName) >= 0;
       });
       if (match) {
-        setTimeout(function () {
-          wx.showModal({
+        if (self._purchaseHintTimer) clearTimeout(self._purchaseHintTimer);
+        self._purchaseHintTimer = setTimeout(function () {
+          self._purchaseHintTimer = null;
+          ui.confirm({
             title: '采购清单有待核销项',
             content: '语音进货已入账。采购清单里还有待采购项「' + match.product_name + '」' +
               (Number(match.recommended_qty) || '') + '，去采购管理确认验收后才会核销。',
             confirmText: '去核销',
             cancelText: '知道了',
-            success: function (r) {
-              if (r.confirm) wx.navigateTo({ url: '/pages/purchase/purchase' });
-            }
+          }).then(function (ok) {
+            if (ok) wx.navigateTo({ url: '/pages/purchase/purchase' });
           });
         }, 1500);
       }
@@ -715,16 +753,15 @@ Page({
           self._showPurchaseGuide(record, detail);
         } else {
           // ③ 显式 sale 等方向 + 库存不足：维持既有「去记进货」文案
-          wx.showModal({
+          ui.confirm({
             title: '还没记过这笔货的进货',
             content: '先记一笔进货（例如「进了土豆20斤40块」），库存有了再卖，账才对得上。现在切换到文字输入吗？',
             confirmText: '去记进货',
-            success: function (r) {
-              if (!r.confirm) return;
-              self.setData({ mode: 'text', correction: null, parsed: null, parsedEvents: null });
-              var ta = { detail: { value: '进了' } };
-              try { self.onTextInput(ta); } catch (e) {}
-            },
+          }).then(function (ok) {
+            if (!ok) return;
+            self.setData({ mode: 'text', correction: null, parsed: null, parsedEvents: null });
+            var ta = { detail: { value: '进了' } };
+            try { self.onTextInput(ta); } catch (e) {}
           });
         }
       }
@@ -813,9 +850,12 @@ Page({
   },
 
   closeCorrection: function () {
-    if (this.data.state === 'respeaking') {
+    if (this.data.state === 'respeaking' || (this.data.state === 'uploading' && this.data.correction)) {
       this._cancelledFlag = true;
-      try { recorder.stopRecording(); } catch (e) {}
+      this._bumpParseSeq();
+      if (this.data.state === 'respeaking') {
+        try { recorder.stopRecording(); } catch (e) {}
+      }
       this._restoreAfterRespeak();
     }
     this.setData({ correction: null });
@@ -833,8 +873,20 @@ Page({
   onCorrectParty: function (e) {
     this.setData({ correction: Object.assign({}, this.data.correction, { party: e.detail.value }) });
   },
+  onPopupVisibleChange: function (e) {
+    if (e && e.detail && !e.detail.visible) {
+      this.closeCorrection();
+    }
+  },
+  onStepperQuantityChange: function (e) {
+    var val = e && e.detail && e.detail.value;
+    if (this.data.correction) {
+      this.setData({ correction: Object.assign({}, this.data.correction, { quantity: String(val != null ? val : '') }) });
+    }
+  },
   onCorrectQuantity: function (e) {
-    this.setData({ correction: Object.assign({}, this.data.correction, { quantity: e.detail.value }) });
+    var val = e && e.detail ? (e.detail.value != null ? e.detail.value : e.detail) : '';
+    this.setData({ correction: Object.assign({}, this.data.correction, { quantity: val }) });
   },
   onCorrectAmount: function (e) {
     this.setData({ correction: Object.assign({}, this.data.correction, { amount: e.detail.value }) });
@@ -868,14 +920,19 @@ Page({
     }
     if (!this.data.correction) return;
     if (this.data.state !== 'success' && this.data.state !== 'confirm_needed') return;
+    var respeakSeq = this._bumpParseSeq();
     this._cancelledFlag = false;
     this._stateBeforeRespeak = this.data.state;
     this.setData({ state: 'respeaking' });
     recorder.startRecording().then(function (res) {
-      if (self._cancelledFlag) { self._restoreAfterRespeak(); return; }
+      if (self._cancelledFlag || self._parseSeq !== respeakSeq) {
+        if (self._parseSeq === respeakSeq) self._restoreAfterRespeak();
+        return;
+      }
       self.setData({ state: 'uploading', uploadProgress: 0 });
       self._uploadRespeak(res && res.tempFilePath);
     }).catch(function () {
+      if (self._parseSeq !== respeakSeq) return;
       if (!self._cancelledFlag) wx.showToast({ title: '没录上，再试一次', icon: 'none' });
       self._restoreAfterRespeak();
     });
@@ -888,15 +945,21 @@ Page({
   _uploadRespeak: function (filePath) {
     var self = this;
     if (!filePath) { this._restoreAfterRespeak(); return; }
+    var seq = this._bumpParseSeq();
+    var targetLogId = this.data.correction && this.data.correction.voice_log_id;
     app.uploadFile({
       url: '/voice/upload',
       filePath: filePath,
       name: 'audio',
       formData: { dialect: storage.getVoiceDialect() },
-      onProgressUpdate: function (res) { self.setData({ uploadProgress: res.progress }); },
+      onProgressUpdate: function (res) {
+        if (self._parseSeq !== seq || self._cancelledFlag) return;
+        self.setData({ uploadProgress: res.progress });
+      },
     }).then(function (data) {
+      if (self._parseSeq !== seq || self._cancelledFlag) return;
       self._restoreAfterRespeak();
-      if (!self.data.correction) return;  // 卡片已被收起，丢弃本次回填
+      if (!self.data.correction || (targetLogId && self.data.correction.voice_log_id !== targetLogId)) return;  // 卡片已被收起或切换，丢弃本次回填
       var parsed = data && data.parsed;
       var asrText = (data && data.asr_text) || '';
       var patch = {};
@@ -913,6 +976,7 @@ Page({
       self.setData({ correction: Object.assign({}, self.data.correction, patch) });
       wx.showToast({ title: '已填入，请核对', icon: 'none' });
     }).catch(function () {
+      if (self._parseSeq !== seq || self._cancelledFlag) return;
       self._restoreAfterRespeak();
       // app 层已 toast（网络/服务端），纠错卡保留已填内容继续手动改。
     });
@@ -936,30 +1000,31 @@ Page({
       wx.showToast({ title: '请先选好商品', icon: 'none' }); return;
     }
 
-    var qNum = parseFloat(c.quantity);
-    if (c.quantity !== '' && isNaN(qNum)) {
+    var qStr = String(c.quantity == null ? '' : c.quantity).trim();
+    var qNum = Number(qStr);
+    if (qStr !== '' && (!isFinite(qNum) || !/^-?\d+(\.\d+)?$/.test(qStr))) {
       wx.showToast({ title: '数量请输入数字', icon: 'none' }); return;
     }
-    // 修复（MOD-62）：数量=0 会被 confirm 落一条 quantity=0、金额 0 的流水
-    // 污染日结/报表明细——前端与后端口径对齐拦截
-    if (c.quantity !== '' && qNum === 0) {
-      wx.showToast({ title: '数量需大于 0', icon: 'none' }); return;
+    // 修复（MOD-62）：数量<=0 会被 confirm 落一条脏流水（后端上限 100000）——前端与后端口径对齐拦截
+    if (qStr !== '' && (qNum <= 0 || qNum > 100000)) {
+      wx.showToast({ title: qNum <= 0 ? '数量需大于 0' : '数量需不超过 100000', icon: 'none' }); return;
     }
-    if (c.event_type !== 'credit' && missing.indexOf('quantity') >= 0 && c.quantity === '') {
+    if (c.event_type !== 'credit' && missing.indexOf('quantity') >= 0 && qStr === '') {
       wx.showToast({ title: '请补充数量', icon: 'none' }); return;
     }
 
-    var aNum = parseFloat(c.amount);
-    if (c.amount !== '' && isNaN(aNum)) {
+    var aStr = String(c.amount == null ? '' : c.amount).trim();
+    var aNum = Number(aStr);
+    if (aStr !== '' && (!isFinite(aNum) || !/^-?\d+(\.\d+)?$/.test(aStr))) {
       wx.showToast({ title: '金额请输入数字', icon: 'none' }); return;
     }
     // 契约对齐：后端 corrections 金额白名单 0~1000000，前端先拦一次省一次失败往返。
-    if (c.amount !== '' && (aNum < 0 || aNum > 1000000)) {
+    if (aStr !== '' && (aNum < 0 || aNum > 1000000)) {
       wx.showToast({ title: '金额需在 0~1000000 元之间', icon: 'none' }); return;
     }
     // 修复（MOD-61）：后端 /voice/confirm 复检 total_amount<=0 直接 400——
     // 金额=0 能保存纠错但确认必败，前端与 confirm 口径对齐拦 0
-    if (c.amount !== '' && aNum === 0) {
+    if (aStr !== '' && aNum === 0) {
       wx.showToast({ title: '金额需大于 0（确认时后端会拒绝 0 金额）', icon: 'none' }); return;
     }
 
@@ -974,8 +1039,8 @@ Page({
 
     var corrections = {};
     if (product && product !== (record.product || '')) corrections.product = product;
-    if (c.quantity !== '' && qNum !== record.quantity) corrections.quantity = qNum;
-    if (c.amount !== '' && aNum !== record.total_amount) corrections.total_amount = aNum;
+    if (qStr !== '' && qNum !== record.quantity) corrections.quantity = qNum;
+    if (aStr !== '' && aNum !== record.total_amount) corrections.total_amount = aNum;
     // 类型/方向纠错（v3.3）：只在纠错卡里改过且与解析值不同时才提交（五值枚举）。
     if (c.event_type && c.event_type !== (record.event_type || '')) corrections.event_type = c.event_type;
     // 客户名纠错（v3.4）：credit 事件专用，只在改过且与解析值不同时提交
@@ -1030,6 +1095,7 @@ Page({
 
   resetToIdle: function () {
     // 离开/重置时一并清理暂存路径、多意图/纠错卡状态与残留打字定时器。
+    this._bumpParseSeq();
     this._pendingUploadPath = null;
     this._confirmAllRunning = false;
     this._stateBeforeRespeak = null;
@@ -1086,15 +1152,16 @@ Page({
     var self = this;
     var logId = e.currentTarget.dataset.id;
     if (!logId) return;
-    wx.showModal({
-      title: '撤销确认', content: '撤销后库存和批次将自动回滚，确定撤销吗？', confirmColor: '#d93a2b',
-      success: function (res) {
-        if (res.confirm) {
-          app.request({ url: '/voice/' + logId + '/void', method: 'POST', data: { reason: '用户手动撤销' } })
-            .then(function () { wx.showToast({ title: '已撤销', icon: 'success' }); self.loadTodayCount(); })
-            .catch(function () {});
-        }
-      },
+    ui.danger({
+      title: '撤销确认', content: '撤销后库存和批次将自动回滚，确定撤销吗？',
+      consequence: '这笔流水会从台账撤销，相关库存与批次数量回滚，无法自动恢复。',
+      confirmText: '确定', cancelText: '取消',
+    }).then(function (ok) {
+      if (ok) {
+        app.request({ url: '/voice/' + logId + '/void', method: 'POST', data: { reason: '用户手动撤销' } })
+          .then(function () { wx.showToast({ title: '已撤销', icon: 'success' }); self.loadTodayCount(); })
+          .catch(function () {});
+      }
     });
   },
 });

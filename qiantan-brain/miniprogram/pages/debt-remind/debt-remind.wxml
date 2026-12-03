@@ -1,0 +1,15 @@
+<view class="page-shell dr-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+  <view class="dr-card">
+    <text class="dr-title">欠款提醒</text>
+    <block wx:if="{{valid}}">
+      <text class="dr-name">{{customerName}}</text>
+      <text class="dr-amount">{{amountText}} 元</text>
+      <text class="dr-desc">以上金额由摊主在小程序内登记，如有疑问请到摊前与摊主当面核对。</text>
+      <view class="dr-copy hit-44" bindtap="copyAmountText">复制文字发给摊主</view>
+    </block>
+    <block wx:else>
+      <text class="dr-desc">您收到一条摊主发来的欠款提醒，但卡片信息不完整。请到摊位与摊主当面核对欠款金额。</text>
+    </block>
+  </view>
+</view>
+<ui-host id="ui-host" />

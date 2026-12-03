@@ -1,0 +1,34 @@
+// ROLES 仅用于显示已有员工的角色标签（含 market_admin 以便历史数据正常渲染）。
+// 添加/编辑表单的可选角色由 Page data.roleOptions 提供（已剔除 market_admin）。
+var ROLES = ['owner','manager','cashier','purchaser','stocker','market_admin'];
+var ROLE_LABELS = { owner:'摊主', manager:'经理', cashier:'收银员', purchaser:'采购员', stocker:'理货员', market_admin:'市场管理' };
+var PERM_LABELS = {
+  view_profit:'查看利润', change_price:'修改价格', purchase_confirm:'确认采购',
+  supplier_payment:'供应商付款', credit_sale:'赊账销售', order_refund:'订单退款',
+  inventory_adjust:'库存调整', record_waste:'记录损耗', daily_settle:'日结锁定',
+  void_record:'作废记录', export_data:'导出数据', manage_staff:'管理员工',
+  batch_lock:'锁定批次', batch_destroy:'销毁批次'
+};
+
+module.exports = {
+  roleLabel: function(r) { return ROLE_LABELS[r] || r; },
+  // roleIndex 现在基于动态 roleOptions 计算 picker 索引；fallback 到 cashier 索引
+  roleIndex: function(r, roleOptions) {
+    if (roleOptions && roleOptions.length) {
+      for (var i = 0; i < roleOptions.length; i++) {
+        if (roleOptions[i].role === r) return i;
+      }
+      return 0;
+    }
+    // 兜底（roleOptions 尚未加载完成时）
+    for (var j = 0; j < ROLES.length; j++) { if (ROLES[j] === r) return j; }
+    return 2;
+  },
+  permLabel: function(p) { return PERM_LABELS[p] || p; },
+  isDanger: function(p) {
+    if (p === 'void_record') return true;
+    if (p === 'batch_destroy') return true;
+    if (p === 'order_refund') return true;
+    return false;
+  }
+};

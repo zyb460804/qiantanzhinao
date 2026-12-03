@@ -1,66 +1,73 @@
-.sandbox-page { padding-top: 22rpx; }
-.sandbox-hero { background: var(--green-950); }
-.lab-steps { position: relative; z-index: 2; display: flex; gap: 20rpx; margin-top: 30rpx; padding-top: 20rpx; border-top: 1rpx solid rgba(255,255,255,.13); color: rgba(255,255,255,.45); font-size: 22rpx; }
-.lab-steps .active { color: var(--corn); font-weight: 700; }
-.config-panel { padding: 28rpx; background: var(--paper); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
-.field-row { display: flex; align-items: center; justify-content: space-between; padding-bottom: 26rpx; border-bottom: 1rpx solid var(--line); }
+.sandbox-page { padding-top: var(--sp-20); }
+/* v6.1 纸面价牌：hero 底色交给全局 .page-hero（纸面），不再钉深底 */
+.lab-steps { position: relative; z-index: 2; display: flex; gap: var(--sp-20); margin-top: var(--sp-28); padding-top: var(--sp-20); border-top: 1rpx solid var(--on-dark-12); color: var(--on-dark-45); font-size: var(--fs-xs); }
+/* 活动步骤用麦穗深墨（--warn-bright 是深底亮字，纸面上对比不足，v6.1 起 hero 内由
+   .page-hero 作用域翻转兜住；此处显式写 corn-ink 双保险） */
+.lab-steps .active { color: var(--corn-ink); font-weight: var(--fw-semibold); }
+.config-panel { padding: var(--sp-28); background: var(--paper); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.field-row { display: flex; align-items: center; justify-content: space-between; padding-bottom: var(--sp-24); border-bottom: 1rpx solid var(--line); }
 .field-label, .field-help { display: block; }
-.field-label { color: var(--ink); font-size: 26rpx; font-weight: 700; }
-.field-help { margin-top: 3rpx; color: var(--muted); font-size: 22rpx; }
-.picker-value { display: flex; align-items: center; gap: 14rpx; min-width: 210rpx; padding: 16rpx 18rpx; color: var(--green-800); background: var(--green-50); border-radius: 15rpx; font-size: 25rpx; font-weight: 700; }
+.field-label { color: var(--ink); font-size: var(--fs-md); font-weight: var(--fw-semibold); }
+.field-help { margin-top: var(--sp-4); color: var(--muted); font-size: var(--fs-xs); }
+.picker-value { display: flex; align-items: center; gap: var(--sp-12); min-width: 210rpx; min-height: 88rpx; padding: var(--sp-16) var(--sp-16); color: var(--brand-ink); background: var(--green-50); border-radius: var(--r-md); font-size: var(--fs-md); font-weight: var(--fw-semibold); }
 .picker-value > text { margin-left: auto; }
-.field-block { padding: 28rpx 0; border-bottom: 1rpx solid var(--line); }
+.field-block { padding: var(--sp-28) 0; border-bottom: 1rpx solid var(--line); }
 .slider-head { display: flex; align-items: flex-end; justify-content: space-between; }
-.quantity-value { color: var(--green-800); font-size: 42rpx; font-weight: 800; }
-.quantity-value > text { font-size: 22rpx; font-weight: 500; }
-.field-block slider { margin: 22rpx 0 0; }
-.range-label { display: flex; justify-content: space-between; color: var(--muted); font-size: 22rpx; }
-.price-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16rpx; padding-top: 26rpx; }
+.quantity-value { color: var(--brand-ink); font-size: var(--fs-2xl-sm); font-weight: var(--fw-semibold); }
+.quantity-value > text { font-size: var(--fs-xs); font-weight: var(--fw-medium); }
+.field-block slider { margin: var(--sp-20) 0 0; }
+.range-label { display: flex; justify-content: space-between; color: var(--muted); font-size: var(--fs-xs); }
+.price-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-16); padding-top: var(--sp-24); }
 .price-field { min-width: 0; }
-.money-input { display: flex; align-items: center; margin-top: 12rpx; padding: 18rpx; background: var(--paper-2); border: 1rpx solid var(--line); border-radius: 16rpx; color: var(--green-800); font-size: 25rpx; font-weight: 700; }
-.money-input input { flex: 1; min-width: 0; margin-left: 7rpx; color: var(--ink); font-size: 29rpx; }
-.money-input .unit { color: var(--muted); font-size: 22rpx; font-weight: 500; }
-.run-button { display: flex; align-items: center; justify-content: center; gap: 14rpx; min-height: 96rpx; margin-top: 28rpx; color: #fff; background: var(--green-800); border-radius: var(--r-lg); font-size: 29rpx; font-weight: 750; box-shadow: 0 12rpx 26rpx rgba(27, 122, 68,.22); }
-.run-mark { display: flex; align-items: center; justify-content: center; width: 40rpx; height: 40rpx; color: var(--green-950); background: var(--corn); border-radius: 12rpx; font-size: 22rpx; font-weight: 800; }
+.money-input { display: flex; align-items: center; margin-top: var(--sp-12); padding: var(--sp-16); background: var(--paper-2); border: 1rpx solid var(--line); border-radius: var(--r-md); color: var(--brand-ink); font-size: var(--fs-md); font-weight: var(--fw-semibold); }
+.money-input input { flex: 1; min-width: 0; margin-left: var(--sp-8); color: var(--ink); font-size: var(--fs-base); }
+.money-input .unit { color: var(--muted); font-size: var(--fs-xs); font-weight: var(--fw-medium); }
+.run-button { display: flex; align-items: center; justify-content: center; gap: var(--sp-12); min-height: 96rpx; margin-top: var(--sp-28); color: var(--white); background: var(--green-800); border-radius: var(--r-lg); font-size: var(--fs-base); font-weight: var(--fw-semibold); box-shadow: 0 12rpx 26rpx var(--brand-tint-22); transition: transform var(--dur-fast), opacity var(--dur-fast); }
+.run-button:active { transform: scale(0.98); opacity: 0.88; }
+.run-button[disabled] { opacity: 0.5; box-shadow: none; pointer-events: none; }
+.run-mark { display: flex; align-items: center; justify-content: center; width: 40rpx; height: 40rpx; color: var(--green-950); background: var(--corn); border-radius: var(--r-sm); font-size: var(--fs-xs); font-weight: var(--fw-semibold); }
 /* P0-2 UI 面：试算失败持久错误态 */
-.sim-error { padding: 34rpx 30rpx; background: var(--paper); border: 1rpx solid var(--tomato-soft); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
-.sim-error-title { display: block; font-size: 30rpx; font-weight: 750; color: var(--tomato-600); }
-.sim-error-desc { display: block; margin-top: 8rpx; font-size: 24rpx; line-height: 1.6; color: var(--ink-2); }
-.sim-error .btn-sm { margin-top: 20rpx; }
-.profit-card { padding: 30rpx; background: var(--paper); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
-.profit-label { display: block; color: var(--muted); font-size: 22rpx; }
-.profit-number { display: block; margin-top: 3rpx; font-size: 60rpx; line-height: 1.25; font-weight: 820; letter-spacing: -2rpx; }
-.profit-grid { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 24rpx; padding: 22rpx 0; background: var(--paper-2); border-radius: 18rpx; }
-.profit-grid > view { padding: 0 14rpx; text-align: center; border-right: 1rpx solid var(--line); }
+.sim-error { padding: var(--sp-32) var(--sp-28); background: var(--paper); border: 1rpx solid var(--tomato-soft); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.sim-error-title { display: block; font-size: var(--fs-lgp); font-weight: var(--fw-semibold); color: var(--tomato-600); }
+.sim-error-desc { display: block; margin-top: var(--sp-8); font-size: var(--fs-sm); line-height: 1.6; color: var(--ink-2); }
+.sim-error .btn-sm { margin-top: var(--sp-20); }
+.profit-card { padding: var(--sp-28); background: var(--paper); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.profit-label { display: block; color: var(--muted); font-size: var(--fs-xs); }
+.profit-number { display: block; margin-top: var(--sp-4); font-size: var(--fs-num-3); line-height: 1.25; font-weight: var(--fw-semibold); letter-spacing: -2rpx; }
+.profit-grid { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: var(--sp-24); padding: var(--sp-20) 0; background: var(--paper-2); border-radius: var(--r-lg); }
+.profit-grid > view { padding: 0 var(--sp-12); text-align: center; border-right: 1rpx solid var(--line); }
 .profit-grid > view:last-child { border-right: 0; }
 .profit-grid text { display: block; }
-.profit-grid text:first-child { color: var(--ink); font-size: 27rpx; font-weight: 750; }
-.profit-grid text:last-child { margin-top: 4rpx; color: var(--muted); font-size: 22rpx; }
-.cost-lines { margin-top: 20rpx; }
-.cost-lines > view { display: flex; justify-content: space-between; padding: 10rpx 0; color: var(--ink-2); font-size: 23rpx; }
-.recommendation { display: flex; align-items: flex-start; gap: 14rpx; margin-top: 18rpx; padding: 18rpx; color: var(--green-800); background: var(--green-50); border-radius: 16rpx; font-size: 23rpx; }
-.rec-mark { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; width: 34rpx; height: 34rpx; color: #fff; background: var(--green-700); border-radius: var(--r-sm); font-size: 22rpx; font-weight: 800; }
-.compare-card { padding: 26rpx; background: var(--paper); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.profit-grid text:first-child { color: var(--ink); font-size: var(--fs-md); font-weight: var(--fw-semibold); }
+.profit-grid text:last-child { margin-top: var(--sp-4); color: var(--muted); font-size: var(--fs-xs); }
+.cost-lines { margin-top: var(--sp-20); }
+.cost-lines > view { display: flex; justify-content: space-between; padding: var(--sp-8) 0; color: var(--ink-2); font-size: var(--fs-sm); }
+.recommendation { display: flex; align-items: flex-start; gap: var(--sp-12); margin-top: var(--sp-16); padding: var(--sp-16); color: var(--brand-ink); background: var(--green-50); border-radius: var(--r-md); font-size: var(--fs-sm); }
+.rec-mark { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; width: 34rpx; height: 34rpx; color: var(--white); background: var(--green-700); border-radius: var(--r-sm); font-size: var(--fs-xs); font-weight: var(--fw-semibold); }
+.compare-card { padding: var(--sp-24); background: var(--paper); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
 /* 方案净收益横条（纯 CSS，替代原 canvas 柱图） */
-.scheme-bars { display: flex; flex-direction: column; gap: 16rpx; margin-bottom: 20rpx; }
-.scheme-bar-row { display: flex; align-items: center; gap: 16rpx; }
-.scheme-bar-name { flex: 0 0 110rpx; color: var(--ink-2); font-size: 23rpx; }
+.scheme-bars { display: flex; flex-direction: column; gap: var(--sp-16); margin-bottom: var(--sp-20); }
+.scheme-bar-row { display: flex; align-items: center; gap: var(--sp-16); }
+.scheme-bar-name { flex: 0 0 110rpx; color: var(--ink-2); font-size: var(--fs-sm); }
 .scheme-bar-track { flex: 1; height: 16rpx; overflow: hidden; background: var(--paper-3); border-radius: var(--r-pill); }
 .scheme-bar-fill { height: 100%; border-radius: var(--r-pill); background: var(--green-600); transition: width var(--dur-slow) var(--ease-expo); }
 .scheme-bar-fill.is-neg { background: var(--tomato); }
 .scheme-bar-fill.is-best { background: var(--green-800); box-shadow: 0 0 0 4rpx var(--green-100); }
-.scheme-bar-val { flex: 0 0 auto; min-width: 110rpx; text-align: right; font-family: var(--font-num); font-size: 24rpx; font-weight: 800; font-variant-numeric: tabular-nums; }
-.compare-table { overflow: hidden; border: 1rpx solid var(--line); border-radius: 16rpx; }
-.table-row { display: grid; grid-template-columns: 1.15fr 1fr 1fr 1fr; padding: 18rpx 14rpx; border-bottom: 1rpx solid var(--line); color: var(--ink-2); font-size: 22rpx; text-align: right; }
+.scheme-bar-val { flex: 0 0 auto; min-width: 110rpx; text-align: right; font-family: var(--font-num); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; font-size: var(--fs-sm); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+.compare-table { overflow: hidden; border: 1rpx solid var(--line); border-radius: var(--r-md); }
+.table-row { display: grid; grid-template-columns: 1.15fr 1fr 1fr 1fr; padding: var(--sp-16) var(--sp-12); border-bottom: 1rpx solid var(--line); color: var(--ink-2); font-size: var(--fs-xs); text-align: right; }
 .table-row:last-child { border-bottom: 0; }
+/* grid 的 1fr 等价于 minmax(auto,1fr)：方案名/金额等长文本会撑破轨道把右侧列挤出容器；
+   给单元格显式 min-width:0 + 单行省略，保证 320px 窄屏 4 列不溢出、右对齐数字仍可见 */
+.table-row > text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table-row text:first-child { text-align: left; }
-.table-head { color: var(--muted); background: var(--paper-2); font-size: 22rpx; font-weight: 650; }
-.scheme-name { color: var(--ink); font-weight: 700; }
+.table-head { color: var(--muted); background: var(--paper-2); font-size: var(--fs-xs); font-weight: var(--fw-semibold); }
+.scheme-name { color: var(--ink); font-weight: var(--fw-semibold); }
 
 /* ── 大赛路演：突发外部情景冲击预设 ── */
 .scenario-strip {
-  margin-bottom: 24rpx;
-  padding: 22rpx 24rpx;
+  margin-bottom: var(--sp-24);
+  padding: var(--sp-20) var(--sp-24);
   background: var(--paper);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
@@ -69,12 +76,12 @@
 .scenario-title-bar {
   display: flex;
   align-items: center;
-  gap: 12rpx;
-  margin-bottom: 16rpx;
+  gap: var(--sp-12);
+  margin-bottom: var(--sp-16);
 }
 .scenario-bar-title {
-  font-size: 24rpx;
-  font-weight: 800;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
   color: var(--ink);
 }
 .scenario-scroll {
@@ -83,17 +90,17 @@
 }
 .scenario-row {
   display: flex;
-  gap: 14rpx;
+  gap: var(--sp-12);
 }
 .scenario-chip {
   flex: 0 0 250rpx;
-  padding: 18rpx 16rpx;
+  padding: var(--sp-16) var(--sp-16);
   background: var(--paper-2);
-  border-radius: 16rpx;
+  border-radius: var(--r-md);
   border: 2rpx solid transparent;
   display: flex;
   flex-direction: column;
-  gap: 6rpx;
+  gap: var(--sp-4);
   transition: all var(--dur-fast);
 }
 .scenario-chip.active {
@@ -104,13 +111,197 @@
   transform: scale(0.97);
 }
 .scenario-name {
-  font-size: 24rpx;
-  font-weight: 750;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
   color: var(--ink);
 }
 .scenario-desc {
-  font-size: 20rpx;
+  font-size: var(--fs-sm);
   color: var(--muted);
   line-height: 1.4;
   white-space: normal;
 }
+
+/* ── 生鲜损耗与保鲜毛利测算器样式 (Round 5 扩充) ── */
+.sandbox-tabs {
+  margin-bottom: var(--sp-20);
+}
+.cat-scroll {
+  white-space: nowrap;
+  width: 100%;
+  margin-bottom: var(--sp-16);
+}
+.cat-chip-row {
+  display: inline-flex;
+  gap: var(--sp-12);
+  padding: var(--sp-4) 0;
+}
+.cat-chip {
+  display: inline-flex;
+  flex-direction: column;
+  padding: var(--sp-12) var(--sp-20);
+  background: var(--paper);
+  border: 1rpx solid var(--line);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+.cat-chip:active {
+  transform: scale(0.97);
+}
+.cat-chip.active {
+  background: var(--green-50);
+  border-color: var(--primary);
+}
+.cat-name {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+}
+.cat-loss {
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+  margin-top: var(--sp-4);
+}
+.cat-chip.active .cat-loss {
+  color: var(--brand-ink);
+  font-weight: var(--fw-semibold);
+}
+.cat-hint-box {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  padding: var(--sp-12) var(--sp-16);
+  background: var(--green-50);
+  border-radius: var(--radius-md);
+  margin-bottom: var(--sp-20);
+}
+.cat-hint-text {
+  font-size: var(--fs-xs);
+  color: var(--brand-ink);
+  line-height: 1.4;
+}
+.margin-inputs {
+  margin-bottom: var(--sp-24);
+}
+.margin-result-card {
+  padding: var(--sp-24);
+  background: var(--paper);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+  border: 1rpx solid var(--line);
+}
+.m-metric-hero {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  padding: var(--sp-12) 0;
+}
+.m-hero-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.m-hero-divider {
+  width: 1rpx;
+  background: var(--line);
+  margin: 0 var(--sp-16);
+}
+.m-hero-label {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  margin-bottom: var(--sp-8);
+}
+.m-hero-val {
+  font-size: var(--fs-2xl);
+  font-weight: var(--fw-semibold);
+  line-height: 1.2;
+}
+.m-hero-val.green {
+  color: var(--brand-ink);
+}
+.m-hero-val.warn {
+  color: var(--corn-ink);
+}
+.m-unit {
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-regular);
+  color: var(--muted);
+  margin-left: 2rpx;
+}
+.m-hero-sub {
+  font-size: var(--fs-2xs);
+  color: var(--muted);
+  margin-top: var(--sp-8);
+}
+.m-detail-rows {
+  margin-top: var(--sp-20);
+  padding-top: var(--sp-16);
+  border-top: 1rpx solid var(--line);
+}
+.m-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--sp-8) 0;
+}
+.m-label {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.m-val {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+}
+.m-advice-box {
+  background: var(--paper-2);
+  border-radius: var(--radius-md);
+  padding: var(--sp-16);
+  margin-top: var(--sp-20);
+  border-left: 6rpx solid var(--primary);
+}
+.m-advice-title {
+  display: block;
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+  margin-bottom: var(--sp-4);
+}
+.m-advice-content {
+  display: block;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  line-height: 1.5;
+}
+.apply-btn {
+  margin-top: var(--sp-24);
+  width: 100%;
+}
+.sandbox-sync-btn {
+  margin-top: var(--sp-16);
+  width: 100%;
+}
+
+/* ── 长辈关怀模式防折行防溢出适配 (Round 6 深度打磨) ── */
+.mode-elder .m-metric-hero {
+  flex-direction: column;
+  gap: var(--sp-16);
+}
+.mode-elder .m-hero-divider {
+  width: 100%;
+  height: 1rpx;
+  margin: var(--sp-8) 0;
+}
+.mode-elder .cat-chip {
+  padding: var(--sp-16) var(--sp-24);
+}
+.mode-elder .cat-name {
+  font-size: var(--fs-md);
+}
+
+/* picker 迁移后：可点击商品选择控件按下反馈 */
+.picker-value { transition: opacity var(--dur-fast) var(--ease-out); }
+.picker-value:active { opacity: .55; }

@@ -72,7 +72,17 @@ Page({
     docEffectiveDate: '',
     sections: [],
     docOpen: 0,   // 默认展开第一条；-1 表示全部收起
+    collapseValue: [0],
   },
+
+  onUnload: function () {
+
+    // 统一清理本页可能存在的 timer 句柄与网络监听（utils/page-cleanup）
+
+    require('../../utils/page-cleanup').cleanup(this);
+
+  },
+
 
   onLoad: function (options) {
     var type = options.type || 'guide';
@@ -81,12 +91,26 @@ Page({
       skinClass: 'skin-' + app.resolveSkin(),
       uiDark: app.globalData.theme === 'dark',
       elderMode: !!app.globalData.elderMode,
+      reduce: !!(app.globalData && app.globalData.reduceMotion),
       docTitle: doc.title,
       docVersion: doc.version || '',
       docEffectiveDate: doc.effective_date || '',
       sections: doc.sections,
     });
     wx.setNavigationBarTitle({ title: doc.title });
+  },
+
+  onShow: function () {
+    this.setData({
+      skinClass: 'skin-' + app.resolveSkin(),
+      uiDark: app.globalData.theme === 'dark',
+      elderMode: !!app.globalData.elderMode,
+      reduce: !!(app.globalData && app.globalData.reduceMotion),
+    });
+  },
+
+  onCollapseChange: function (e) {
+    this.setData({ collapseValue: e.detail.value });
   },
 
   toggleAcc: function (e) {

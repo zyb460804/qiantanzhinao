@@ -5,9 +5,11 @@
  * 弹性档位切换带 price_tier 重新请求后端（本地系数乘法会系统性偏离真实建议）。
  */
 var app = getApp();
+var ui = require('../../utils/ui');
 var skinBehavior = require('../../utils/skin-behavior');
 var PermissionGate = require('../../utils/permission-gate');
 var haptic = require('../../utils/haptic');
+var storage = require('../../utils/storage');
 
 var ANOMALY_TYPE_LABELS = {
   zero_sales: '连续零销',
@@ -136,6 +138,8 @@ function normalizeNewsvendor(data) {
     list: list.map(function (item, index) {
       return {
         key: 'newsvendor-' + index,
+        sku_id: (item && item.sku_id) || '',
+        product_id: item && item.product_id != null ? item.product_id : null,
         product_name: (item && item.product_name) || '未知商品',
         selling_price_text: textNumber(item && item.selling_price),
         unit_cost_text: textNumber(item && item.unit_cost),
@@ -158,7 +162,7 @@ Page({
     skinClass: '',
     loading: true,
     allFailed: false,
-    activeTab: 'all', // all | pricing | newsvendor | anomaly
+    activeTab: 'pricing', // pricing（默认，动作型数据） | all 总览 | newsvendor | anomaly
     discountTier: 'balanced', // conservative | balanced | aggressive
 
     anomaly: null,
@@ -170,11 +174,26 @@ Page({
     tierSwitching: false,
   },
 
+  onUnload: function () {
+
+    // 统一清理本页可能存在的 timer 句柄与网络监听（utils/page-cleanup）
+
+    require('../../utils/page-cleanup').cleanup(this);
+    this._applyBusy = false; // N5：请求在途时卸载，释放写操作锁
+
+  },
+
+
   onLoad: function () {
     // 修复（MOD-96）：同 report——无 view_profit 的员工深链直达时友好回退
     if (!PermissionGate.guard('view_profit')) return;
     this.applySkinClass(app.resolveSkin());
     this._loadAll();
+  },
+
+  onShow: function () {
+    if (!PermissionGate.guard('view_profit')) return;
+    this.applySkinClass(app.resolveSkin());
   },
 
   onPullDownRefresh: function () {
@@ -188,7 +207,15 @@ Page({
   },
 
   switchTab: function (e) {
-    var tab = e.currentTarget.dataset.tab;
+    var tab = (e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.tab) || (e && e.detail && e.detail.value);
+    if (!tab) return;
+    haptic.selection();
+    this.setData({ activeTab: tab });
+  },
+
+  onTabChange: function (e) {
+    var tab = (e && e.detail && e.detail.value) || (e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.tab);
+    if (!tab) return;
     haptic.selection();
     this.setData({ activeTab: tab });
   },
@@ -200,12 +227,15 @@ Page({
     var tier = e.currentTarget.dataset.tier;
     if (tier === this.data.discountTier || this.data.tierSwitching) return;
     haptic.selection();
+    var seq = (this._pricingSeq = (this._pricingSeq || 0) + 1);
     this.setData({ discountTier: tier, tierSwitching: true });
     app.request({ url: '/insights/pricing-suggestions', data: { days: 7, price_tier: tier, limit: 20 } })
       .then(function (res) {
+        if (seq !== self._pricingSeq) return;
         self.setData({ pricing: normalizePricing(res), pricingError: false, tierSwitching: false });
       })
       .catch(function (err) {
+        if (seq !== self._pricingSeq) return;
         self.setData({ tierSwitching: false });
         app.logError('insight/pricing-tier', err, { silent: true });
         wx.showToast({ title: '档位切换失败，建议未更新', icon: 'none' });
@@ -220,55 +250,91 @@ Page({
       wx.showToast({ title: '该建议未关联 SKU，无法下发', icon: 'none' });
       return;
     }
+    var newPrice = Number(item.recommended_price_text);
+    if (!isFinite(newPrice) || newPrice <= 0 || newPrice > 1000000) {
+      wx.showToast({ title: '建议售价无效，无法下发', icon: 'none' });
+      return;
+    }
     haptic.medium();
-    wx.showModal({
+    // N5：改价是写操作，确认回调连点会重复 POST
+    if (this._applyBusy) return;
+    ui.confirm({
       title: '确认改价并同步价签',
       content: '将【' + item.product_name + '】售价改为 ¥' + item.recommended_price_text +
         '（原价 ¥' + item.original_price_text + '），改价后同步电子价签与收银台。',
       confirmText: '确认改价',
       cancelText: '取消',
-      success: function (res) {
-        if (!res.confirm) return;
-        app.request({
-          url: '/insights/pricing-suggestions/apply',
-          method: 'POST',
-          data: { sku_id: item.sku_id, new_price: Number(item.recommended_price_text) },
-        }).then(function () {
-          haptic.success();
-          wx.showToast({ title: '已改价并同步价签', icon: 'success' });
-        }).catch(function (err) {
-          app.logError('insight/pricing-apply', err, { silent: true });
-          wx.showToast({ title: (err && err.body && err.body.detail) || '下发失败，请重试', icon: 'none' });
-        });
-      }
+    }).then(function (ok) {
+      if (!ok || self._applyBusy) return;
+      self._applyBusy = true;
+      app.request({
+        url: '/insights/pricing-suggestions/apply',
+        method: 'POST',
+        data: { sku_id: item.sku_id, new_price: newPrice },
+      }).then(function () {
+        self._applyBusy = false;
+        haptic.success();
+        wx.showToast({ title: '已改价并同步价签', icon: 'success' });
+        self._loadAll(); // N5：改价后刷新建议/价目，避免屏上仍是旧价旧建议
+      }).catch(function (err) {
+        self._applyBusy = false;
+        app.logError('insight/pricing-apply', err, { silent: true });
+        wx.showToast({ title: (err && err.body && err.body.detail) || '下发失败，请重试', icon: 'none' });
+      });
     });
   },
 
   // 采纳报童最优进货量
   adoptOptimalOrder: function (e) {
     var item = e.currentTarget.dataset.item;
+    if (!item) return;
+    var optQty = Number(item.optimal_quantity);
+    if (!isFinite(optQty) || optQty <= 0) {
+      wx.showToast({
+        title: (isFinite(optQty) && optQty === 0) ? '当前建议无需补货' : '建议进货量无效',
+        icon: 'none'
+      });
+      return;
+    }
     haptic.success();
-    var draft = wx.getStorageSync('purchaseDraft') || [];
-    var optQty = toNumber(item.optimal_quantity) || 20;
-
-    draft.push({
+    var draftKey = storage.purchaseDraftKey(app.getMerchantId());
+    var existing = wx.getStorageSync(draftKey);
+    var draft = Array.isArray(existing) ? existing.slice() : [];
+    var entry = {
+      sku_id: item.sku_id || '',
+      product_id: item.product_id != null ? item.product_id : null,
       name: item.product_name,
       qty: optQty,
       unit: item.unit || '斤',
       from: '报童最优解建议',
       is_suggestion: true
-    });
-    wx.setStorageSync('purchaseDraft', draft);
+    };
+    var matchIdx = -1;
+    for (var i = 0; i < draft.length; i++) {
+      var d = draft[i];
+      if (!d) continue;
+      if ((entry.sku_id && d.sku_id === entry.sku_id)
+        || (entry.product_id != null && d.product_id != null && String(d.product_id) === String(entry.product_id))
+        || (entry.name && d.name === entry.name)) {
+        matchIdx = i;
+        break;
+      }
+    }
+    if (matchIdx >= 0) {
+      draft[matchIdx] = Object.assign({}, draft[matchIdx], entry);
+    } else {
+      draft.push(entry);
+    }
+    wx.setStorageSync(draftKey, draft);
 
-    wx.showModal({
+    ui.confirm({
       title: '报童采购建议',
       content: '已将【' + item.product_name + '】的最优进货量 ' + optQty + (item.unit || '斤') + ' 加入采购清单。',
       confirmText: '去采购下单',
       cancelText: '继续分析',
-      success: function (res) {
-        if (res.confirm) {
-          wx.navigateTo({ url: '/pages/purchase/purchase' });
-        }
+    }).then(function (ok) {
+      if (ok) {
+        wx.navigateTo({ url: '/pages/purchase/purchase' });
       }
     });
   },
@@ -283,7 +349,9 @@ Page({
 
   _loadAll: function (onDone) {
     var self = this;
-    this.setData({ loading: true, allFailed: false });
+    var loadSeq = (this._loadSeq = (this._loadSeq || 0) + 1);
+    var pricingSeq = (this._pricingSeq = (this._pricingSeq || 0) + 1);
+    this.setData({ loading: true, allFailed: false, tierSwitching: false });
 
     // 三个接口并行；各自失败置独立 error 态（返回 null），不再用演示数据掩盖失败。
     Promise.all([
@@ -306,21 +374,28 @@ Page({
           return null;
         }),
     ]).then(function (results) {
+      if (loadSeq !== self._loadSeq) {
+        if (onDone) onDone();
+        return;
+      }
       var anomaly = results[0];
       var pricing = results[1];
       var newsvendor = results[2];
       var allFailed = !anomaly && !pricing && !newsvendor;
-
-      self.setData({
+      var patch = {
         loading: false,
         allFailed: allFailed,
         anomaly: anomaly,
         anomalyError: !anomaly,
-        pricing: pricing,
-        pricingError: !pricing,
         newsvendor: newsvendor,
         newsvendorError: !newsvendor,
-      });
+      };
+      if (pricingSeq === self._pricingSeq) {
+        patch.pricing = pricing;
+        patch.pricingError = !pricing;
+      }
+
+      self.setData(patch);
 
       if (onDone) onDone();
     });

@@ -1,9 +1,13 @@
 const app = getApp();
+var skinBehavior = require('../../utils/skin-behavior');
 
 Page({
+  behaviors: [skinBehavior],
   data: {
     skin: app.resolveSkin(),            // 初始：手动 > 按时段
     dark: app.globalData.theme === 'dark',
+    uiDark: app.globalData.theme === 'dark',
+    elderMode: !!app.globalData.elderMode,
     reduce: app.globalData.reduceMotion,
     skinList: ['morning', 'noon', 'evening'],
     skinLabel: { morning: '早市', noon: '午市', evening: '晚市' },
@@ -30,17 +34,28 @@ Page({
     qty: 3,                    // 步进器数量
   },
 
+  onShow() {
+    if (this.applySkin) this.applySkin(app.resolveSkin());
+    this.setData({ dark: app.globalData.theme === 'dark' });
+  },
+  onUnload() {
+    require('../../utils/page-cleanup').cleanup(this);
+  },
+
   // 时段皮肤：写入 globalData + 持久化，所有页面 onShow 时通过 Theme.apply 拾取
   setSkin(e) {
-    var skin = e.currentTarget.dataset.s;
-    app.setSkinManual(skin);
-    this.setData({ skin: skin });
+    var ds = (e && e.currentTarget && e.currentTarget.dataset) || {};
+    var skin = ds.s || ds.skin;
+    if (skin) {
+      app.setSkinManual(skin);
+    }
+    if (this.applySkin) this.applySkin(skin || app.resolveSkin());
   },
   // 深色模式：写入 globalData.theme + 持久化，避免「演示开关」误导
   toggleDark() {
     var next = !this.data.dark;
     app.setTheme(next ? 'dark' : 'light');
-    this.setData({ dark: next });
+    this.setData({ dark: next, uiDark: next });
   },
   // 减少动效：通过 app.setReduceMotion 同步 globalData + 持久化 + stream-text
   toggleReduce() {

@@ -1,9 +1,11 @@
 {
   "navigationBarTitleText": "收款台",
-  "usingComponents": {},
+  "usingComponents": {
+    "pos-keyboard": "/components/pos-keyboard/pos-keyboard"
+  },
   "navigationBarBackgroundColor": "#FFFFFF",
   "navigationBarTextStyle": "black",
-  "backgroundColor": "#F3F5F1",
+  "backgroundColor": "#EEF1EB",
   "backgroundTextStyle": "dark",
   "enablePullDownRefresh": true
 }

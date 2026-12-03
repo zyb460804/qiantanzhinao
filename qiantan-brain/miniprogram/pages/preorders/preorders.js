@@ -4,6 +4,7 @@
  * 数据源：/ops/preorders 系列；核销后到收银台正常开单（本页不碰资金/库存）。
  */
 var app = getApp();
+var ui = require('../../utils/ui');
 var skinBehavior = require('../../utils/skin-behavior');
 var fmt = require('../../utils/format');
 
@@ -35,11 +36,23 @@ Page({
     customerChips: [],   // 近期预订过的客户称呼，登记时一键复用
   },
 
+  onUnload: function () {
+
+    // 统一清理本页可能存在的 timer 句柄与网络监听（utils/page-cleanup）
+
+    require('../../utils/page-cleanup').cleanup(this);
+
+  },
+
+
   onLoad: function () {
     this.applySkinClass && this.applySkinClass(app.resolveSkin());
   },
 
-  onShow: function () { this.loadPreorders(); },
+  onShow: function () {
+    this.applySkinClass && this.applySkinClass(app.resolveSkin());
+    this.loadPreorders();
+  },
 
   // 错误态文案引导「下拉重试」，必须有对应处理器才不会点了没反应
   onPullDownRefresh: function () {
@@ -207,13 +220,36 @@ Page({
     }
     this.setData(patch);
   },
-  pickUnit: function (e) {
-    var patch = {};
-    patch['form.unit'] = this.data.units[Number(e.detail.value)] || '斤';
-    this.setData(patch);
+  // 单位（原 range 原生 picker，改走 ui.pickFrom）：仍写回 form.unit
+  pickUnit: function () {
+    var self = this;
+    var units = this.data.units || [];
+    ui.pickFrom({
+      title: '选择单位',
+      options: units.map(function (u) { return { label: u, value: u }; }),
+      value: this.data.form.unit,
+      searchable: false
+    }).then(function (r) {
+      if (!r) return;
+      self.setData({ 'form.unit': r.value || '斤' });
+    });
   },
-  pickDate: function (e) {
-    this.setData({ 'form.pickup_date': e.detail.value });
+  // 取货日期（原 mode="date" start="{{dateStart}}" 原生 picker）：
+  // 原 start 限制「不早于今天」，换成弹层后保留同一约束（早于 dateStart 给 toast 拦回）
+  pickPickupDate: function () {
+    var self = this;
+    ui.pickDate({
+      value: this.data.form.pickup_date || this.data.dateStart || '',
+      title: '哪天来取',
+      quick: false
+    }).then(function (v) {
+      if (!v) return;
+      if (self.data.dateStart && v < self.data.dateStart) {
+        wx.showToast({ title: '取货日不能早于今天', icon: 'none' });
+        return;
+      }
+      self.setData({ 'form.pickup_date': v });
+    });
   },
 
   submitPreorder: function () {
@@ -221,13 +257,18 @@ Page({
     var f = this.data.form;
     var name = (f.customer_name || '').trim();
     var item = (f.item_name || '').trim();
-    var qty = Number(f.quantity);
+    var qtyStr = String(f.quantity == null ? '' : f.quantity).trim();
+    var qty = Number(qtyStr);
     if (!name) { wx.showToast({ title: '写个客户称呼', icon: 'none' }); return; }
     if (!item) { wx.showToast({ title: '留什么货？', icon: 'none' }); return; }
-    if (!(qty > 0)) { wx.showToast({ title: '数量要大于0', icon: 'none' }); return; }
+    if (!qtyStr || !isFinite(qty) || !/^\d+(\.\d+)?$/.test(qtyStr) || !(qty > 0)) { wx.showToast({ title: '数量要大于0', icon: 'none' }); return; }
     // 修复（MOD-87）：无上限的极端输入（1e9）落 Numeric(12,2) 直接 DB 溢出 → 500；
     // 上限与采购/语音记账 10 万口径对齐
     if (qty > 100000) { wx.showToast({ title: '数量超出上限（≤10万）', icon: 'none' }); return; }
+    if (f.pickup_date && this.data.dateStart && f.pickup_date < this.data.dateStart) {
+      wx.showToast({ title: '取货日不能早于今天', icon: 'none' });
+      return;
+    }
     this.setData({ submitting: true });
     var payload = {
       customer_name: name, item_name: item, quantity: qty,
@@ -244,7 +285,7 @@ Page({
       data: payload,
     }).then(function () {
       wx.showToast({ title: '已登记，等客来取', icon: 'success' });
-      try { var h = require('../../utils/haptic'); haptic.medium(); } catch (e) {}
+      try { var h = require('../../utils/haptic'); h.medium(); } catch (e) {}
       self.setData({ showForm: false, submitting: false });
       self.loadPreorders();
     }).catch(function (err) {
@@ -306,20 +347,25 @@ Page({
   cancelPreorder: function (e) {
     var self = this;
     var id = e.currentTarget.dataset.id;
-    wx.showModal({
+    // 防重复提交：取消预订是写操作，连点/确认回调重入会重复 POST（与 fulfillPreorder 的 _fulfillBusy 同款实例锁）
+    if (this._cancelBusy) return;
+    ui.danger({
       title: '取消这笔预订？',
       content: '取消后客户来取时请当面说明。',
+      consequence: '这笔预留会从待取看板移除，不再提醒你留货。',
       confirmText: '取消预订',
-      cancelText: '再想想',
-      success: function (res) {
-        if (!res.confirm) return;
-        app.request({ url: '/ops/preorders/' + id + '/cancel', method: 'POST' }).then(function () {
-          wx.showToast({ title: '已取消', icon: 'none' });
-          self.loadPreorders();
-        }).catch(function (err) {
-          wx.showToast({ title: (err.body && err.body.detail) || '取消失败', icon: 'none' });
-        });
-      },
+      cancelText: '再想想'
+    }).then(function (ok) {
+      if (!ok || self._cancelBusy) return;
+      self._cancelBusy = true;
+      app.request({ url: '/ops/preorders/' + id + '/cancel', method: 'POST' }).then(function () {
+        self._cancelBusy = false;
+        wx.showToast({ title: '已取消', icon: 'none' });
+        self.loadPreorders();
+      }).catch(function (err) {
+        self._cancelBusy = false;
+        wx.showToast({ title: (err.body && err.body.detail) || '取消失败', icon: 'none' });
+      });
     });
   },
 });

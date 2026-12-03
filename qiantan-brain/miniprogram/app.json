@@ -22,6 +22,7 @@
     "pages/supplier-detail/supplier-detail",
     "pages/staff/staff",
     "pages/login/login",
+    "pages/debt-remind/debt-remind",
     "pages/styleguide/styleguide"
   ],
   "subPackages": [
@@ -30,7 +31,9 @@
       "pages": [
         "insight/insight",
         "report/report",
-        "regulars/regulars"
+        "regulars/regulars",
+        "price-trend/price-trend",
+        "stock-flow/stock-flow"
       ]
     },
     {
@@ -50,18 +53,20 @@
       ]
     }
   ],
+  "darkmode": true,
+  "themeLocation": "theme.json",
   "window": {
-    "navigationBarBackgroundColor": "#FFFFFF",
+    "navigationBarBackgroundColor": "@navBgColor",
     "navigationBarTitleText": "千摊智脑",
-    "navigationBarTextStyle": "black",
-    "backgroundColor": "#F3F5F1",
-    "backgroundTextStyle": "dark"
+    "navigationBarTextStyle": "@navTxtStyle",
+    "backgroundColor": "@bgColor",
+    "backgroundTextStyle": "@bgTxtStyle"
   },
   "tabBar": {
-    "color": "#87918A",
-    "selectedColor": "#1B7A44",
-    "backgroundColor": "#FFFFFF",
-    "borderStyle": "white",
+    "color": "@tabColor",
+    "selectedColor": "@tabSelectedColor",
+    "backgroundColor": "@tabBgColor",
+    "borderStyle": "@tabBorderStyle",
     "list": [
       {
         "pagePath": "pages/index/index",
@@ -95,15 +100,81 @@
       }
     ]
   },
-  "style": "v2",
   "usingComponents": {
     "icon": "/components/icon/icon",
-    "mascot": "/components/mascot/mascot"
+    "mascot": "/components/mascot/mascot",
+    "t-button": "tdesign-miniprogram/button/button",
+    "t-icon": "tdesign-miniprogram/icon/icon",
+    "t-notice-bar": "tdesign-miniprogram/notice-bar/notice-bar",
+    "t-progress": "tdesign-miniprogram/progress/progress",
+    "t-stepper": "tdesign-miniprogram/stepper/stepper",
+    "t-tag": "tdesign-miniprogram/tag/tag",
+    "t-badge": "tdesign-miniprogram/badge/badge",
+    "t-popup": "tdesign-miniprogram/popup/popup",
+    "t-cell": "tdesign-miniprogram/cell/cell",
+    "t-cell-group": "tdesign-miniprogram/cell-group/cell-group",
+    "t-dialog": "tdesign-miniprogram/dialog/dialog",
+    "t-toast": "tdesign-miniprogram/toast/toast",
+    "t-steps": "tdesign-miniprogram/steps/steps",
+    "t-step-item": "tdesign-miniprogram/step-item/step-item",
+    "t-search": "tdesign-miniprogram/search/search",
+    "t-tabs": "tdesign-miniprogram/tabs/tabs",
+    "t-tab-panel": "tdesign-miniprogram/tab-panel/tab-panel",
+    "t-avatar": "tdesign-miniprogram/avatar/avatar",
+    "t-swipe-cell": "tdesign-miniprogram/swipe-cell/swipe-cell",
+    "t-divider": "tdesign-miniprogram/divider/divider",
+    "t-empty": "tdesign-miniprogram/empty/empty",
+    "ui-host": "/components/ui-host/ui-host",
+    "t-drawer": "tdesign-miniprogram/drawer/drawer",
+    "t-dropdown-menu": "tdesign-miniprogram/dropdown-menu/dropdown-menu",
+    "t-dropdown-item": "tdesign-miniprogram/dropdown-item/dropdown-item",
+    "t-date-time-picker": "tdesign-miniprogram/date-time-picker/date-time-picker",
+    "t-picker": "tdesign-miniprogram/picker/picker",
+    "t-picker-item": "tdesign-miniprogram/picker-item/picker-item",
+    "t-calendar": "tdesign-miniprogram/calendar/calendar",
+    "t-cascader": "tdesign-miniprogram/cascader/cascader",
+    "t-skeleton": "tdesign-miniprogram/skeleton/skeleton",
+    "t-result": "tdesign-miniprogram/result/result",
+    "t-collapse": "tdesign-miniprogram/collapse/collapse",
+    "t-collapse-panel": "tdesign-miniprogram/collapse-panel/collapse-panel",
+    "t-checkbox": "tdesign-miniprogram/checkbox/checkbox",
+    "t-checkbox-group": "tdesign-miniprogram/checkbox-group/checkbox-group",
+    "t-input": "tdesign-miniprogram/input/input",
+    "t-loading": "tdesign-miniprogram/loading/loading",
+    "t-message": "tdesign-miniprogram/message/message",
+    "t-upload": "tdesign-miniprogram/upload/upload",
+    "t-image-viewer": "tdesign-miniprogram/image-viewer/image-viewer",
+    "t-qrcode": "tdesign-miniprogram/qrcode/qrcode",
+    "t-sticky": "tdesign-miniprogram/sticky/sticky",
+    "t-segmented": "tdesign-miniprogram/segmented/segmented",
+    "t-chat-list": "tdesign-miniprogram/chat-list/chat-list",
+    "t-chat-message": "tdesign-miniprogram/chat-message/chat-message",
+    "t-chat-content": "tdesign-miniprogram/chat-content/chat-content",
+    "t-chat-sender": "tdesign-miniprogram/chat-sender/chat-sender",
+    "t-chat-markdown": "tdesign-miniprogram/chat-markdown/chat-markdown",
+    "t-chat-thinking": "tdesign-miniprogram/chat-thinking/chat-thinking",
+    "t-chat-loading": "tdesign-miniprogram/chat-loading/chat-loading",
+    "t-chat-actionbar": "tdesign-miniprogram/chat-actionbar/chat-actionbar",
+    "t-pull-down-refresh": "tdesign-miniprogram/pull-down-refresh/pull-down-refresh",
+    "t-guide": "tdesign-miniprogram/guide/guide",
+    "t-form": "tdesign-miniprogram/form/form",
+    "t-form-item": "tdesign-miniprogram/form-item/form-item",
+    "t-radio": "tdesign-miniprogram/radio/radio",
+    "t-radio-group": "tdesign-miniprogram/radio-group/radio-group",
+    "t-switch": "tdesign-miniprogram/switch/switch",
+    "t-text": "tdesign-miniprogram/text/text"
   },
   "sitemapLocation": "sitemap.json",
   "lazyCodeLoading": "requiredComponents",
   "preloadRule": {
     "pages/profile/profile": {
+      "network": "all",
+      "packages": [
+        "pkg-insight",
+        "pkg-settings"
+      ]
+    },
+    "pages/index/index": {
       "network": "all",
       "packages": [
         "pkg-insight",

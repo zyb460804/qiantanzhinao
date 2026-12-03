@@ -1,0 +1,7 @@
+{
+  "navigationBarTitleText": "进价行情",
+  "usingComponents": {
+    "empty-illust": "/components/empty-illust/empty-illust"
+  },
+  "enablePullDownRefresh": true
+}

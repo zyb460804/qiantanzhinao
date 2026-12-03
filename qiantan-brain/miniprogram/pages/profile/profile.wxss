@@ -4,35 +4,37 @@
  * 文字全部走 app.wxss 的 t-* 词汇表，本地只留布局与品牌细节。
  * ============================================================ */
 
-.profile-page { padding-top: 22rpx; padding-bottom: 160rpx; }
+.profile-page { padding-top: var(--sp-20); padding-bottom: var(--sp-160); }
 
 /* ── ① 经营快照（金额/统计行走全局 hero DNA，这里只管周累计胶囊）── */
-.snapshot-hero { padding-bottom: 34rpx; }
-.snapshot-main { position: relative; z-index: 2; margin-top: 16rpx; }
+.snapshot-hero { padding-bottom: var(--sp-32); }
+.snapshot-main { position: relative; z-index: 2; margin-top: var(--sp-16); }
 /* 涨跌色（profile.js 的 dayChangeDir 是 up/down，映射到 hero 深底配色） */
 .hero-stat-num.up { color: var(--up-bright); }
 .hero-stat-num.down { color: var(--down-bright); }
 .snapshot-week {
-  position: relative; z-index: 2; display: block; margin-top: 22rpx;
-  padding: 14rpx 22rpx; background: rgba(255,255,255,.10);
+  /* 热区：父级 .page-hero 为 overflow:hidden，伪元素会被裁剪，直接撑到 44pt（88rpx） */
+  position: relative; z-index: 2; display: flex; align-items: center; justify-content: center;
+  min-height: 88rpx; margin-top: var(--sp-20);
+  padding: var(--sp-12) var(--sp-20); background: var(--on-dark-10);
   border-radius: var(--r-pill); font-size: var(--fs-sm);
-  color: rgba(255,255,255,.82); text-align: center;
+  color: var(--on-dark-86); text-align: center;
 }
 
 /* 骨架屏 */
-.sk-bar { padding: 20rpx 0; position: relative; z-index: 2; }
-.sk-bar .sk-line { height: 28rpx; margin: 12rpx 0; background: rgba(255,255,255,.16); }
+.sk-bar { padding: var(--sp-20) 0; position: relative; z-index: 2; }
+.sk-bar .sk-line { height: 28rpx; margin: var(--sp-12) 0; background: var(--on-dark-16); }
 
 /* ── 员工身份切换横条 ── */
 .identity-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 16rpx;
-  margin-top: var(--s-2); padding: 24rpx 28rpx;
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-16);
+  margin-top: var(--s-2); padding: var(--sp-24) var(--sp-28);
   background: var(--paper); border: 1rpx solid var(--ring); border-radius: var(--r-lg);
   box-shadow: var(--shadow-sm);
 }
 .identity-bar.is-staff { border-left: 8rpx solid var(--green-700); }
-.identity-info { display: flex; flex-direction: column; gap: 6rpx; min-width: 0; }
-.identity-action { flex: 0 0 auto; font-size: var(--fs-sm); font-weight: 700; color: var(--primary); }
+.identity-info { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
+.identity-action { flex: 0 0 auto; font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--brand-ink); }
 
 /* ── ② 常用功能：分组卡（上双格 + 下采购行）──
  * QA#7（文字竖排挤压）加固：原 display:grid + 1fr 1fr 的列宽是 minmax(auto,1fr)，
@@ -43,16 +45,16 @@
 .feature-grid { display: flex; }
 .feature-cell {
   flex: 1 1 0; min-width: 0;
-  display: flex; align-items: center; gap: 18rpx; padding: 28rpx 24rpx;
+  display: flex; align-items: center; gap: var(--sp-16); padding: var(--sp-28) var(--sp-24);
   transition: background var(--dur-fast) var(--ease-out);
 }
 .feature-cell:active { background: var(--paper-2); }
 .feature-cell + .feature-cell { border-left: 1rpx solid var(--line-soft); }
-.feature-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4rpx; }
+.feature-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-4); }
 .feature-copy .t-card-title { white-space: nowrap; }
 .feature-row {
-  display: flex; align-items: center; gap: 18rpx;
-  padding: 22rpx 24rpx; border-top: 1rpx solid var(--line-soft);
+  display: flex; align-items: center; gap: var(--sp-16);
+  padding: var(--sp-20) var(--sp-24); border-top: 1rpx solid var(--line-soft);
   transition: background var(--dur-fast) var(--ease-out);
 }
 .feature-row:active { background: var(--paper-2); }
@@ -67,23 +69,32 @@
 /* ── ④ 工具格（配全局 .ui-quick-grid 网格；软底字块缩小一档更安静）── */
 .tool-glyph {
   display: flex; align-items: center; justify-content: center;
-  width: 64rpx; height: 64rpx; border-radius: 18rpx;
-  font-size: 26rpx; font-weight: 800;
+  width: 64rpx; height: 64rpx; border-radius: var(--r-lg);
+  font-size: var(--fs-md); font-weight: var(--fw-semibold);
 }
 .tool-glyph.blue { color: var(--info-ink); background: var(--info-soft); }
 .tool-glyph.corn { color: var(--corn-ink); background: var(--corn-soft); }
-.tool-glyph.green { color: var(--green-800); background: var(--green-100); }
+.tool-glyph.green { color: var(--brand-ink); background: var(--green-100); }
 
 /* ── ⑤ 设置与帮助：帮助四格（分组卡内平底，hairline 由网格缝提供）── */
 .help-wrap { padding: var(--s-2); border-top: 1rpx solid var(--line-soft); }
-.help-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12rpx; }
+.help-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--sp-12); }
 .help-item {
-  display: flex; flex-direction: column; align-items: center; gap: 10rpx;
-  padding: 20rpx 8rpx; background: var(--paper-2); border-radius: var(--r-md);
+  display: flex; flex-direction: column; align-items: center; gap: var(--sp-8);
+  padding: var(--sp-20) var(--sp-8); background: var(--paper-2); border-radius: var(--r-md);
   transition: background var(--dur-fast) var(--ease-out);
 }
 .help-item:active { background: var(--paper-3); }
 
 /* 进阶工具分区标题（v3.4 调研重组）：弱化层级，与主区拉开视觉差 */
 .profile-adv-head { margin-top: var(--s-2); }
-.section-title--sub { font-size: var(--fs-base); color: var(--muted); font-weight: 600; }
+.section-title--sub { font-size: var(--fs-base); color: var(--muted); font-weight: var(--fw-semibold); }
+
+/* ── R1 无障碍 · 深色模式文字对比度（第三轮循环打磨） ──────────────
+ * 「退出登录」(profile.wxml:167) 内联 color:var(--tomato) 用的是浅色态
+ * 价签红主值 #cb3122，压深色卡纸 --paper #182019 仅 3.177:1（need 4.5）。
+ * --tomato 同时是 btn-tomato / badge-tomato 底色，提亮会破坏其上白字，
+ * 故不覆写全局主值：在 .ui-dark 作用域内把该文字节点上的 --tomato
+ * 就近重绑定到 N4 文字令牌 --danger-ink（深色 #ffb4a8 → 9.802:1）。
+ * 内联 var() 按元素就近解析；浅色模式无 .ui-dark 前缀，行为不变。 */
+.ui-dark .list-item text.grow { --tomato: var(--danger-ink); }

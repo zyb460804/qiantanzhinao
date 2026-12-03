@@ -1,14 +1,14 @@
-<view class="page-shell skin-{{skin}} {{dark ? 'ui-dark' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+<view class="page-shell skin-{{skin}} {{dark || uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <view class="skin-ambient-layer"></view>
 
-  <!-- 头部：灯箱招牌 -->
+  <!-- 头部：石板价牌 -->
   <view class="page-hero rise sg-hero">
     <view class="row" style="gap:20rpx;">
       <mascot size="md" mood="cheer" />
       <view>
         <text class="eyebrow">千摊智脑 · 设计系统</text>
-        <text class="hero-title">鲜 · 晨光菜市 v5.0</text>
-        <text class="hero-desc">青菜绿 × 价签红 × 麦穗金 — 当前皮肤：{{skinLabel[skin]}}{{dark ? ' · 深色' : ''}}</text>
+        <text class="hero-title">棚下市集 v6.0</text>
+        <text class="hero-desc">青菜绿 × 周转筐蓝 × 石板粉笔 — 当前皮肤：{{skinLabel[skin]}}{{dark ? ' · 深色' : ''}}</text>
       </view>
     </view>
   </view>
@@ -17,18 +17,18 @@
   <view class="sg-controls">
     <view class="sg-control-title">时段皮肤</view>
     <view class="btn-row">
-      <view class="chip {{skin==='morning'?'chip--on':''}}" bindtap="setSkin" data-s="morning">🌅 早市</view>
-      <view class="chip {{skin==='noon'?'chip--on':''}}" bindtap="setSkin" data-s="noon">☀️ 午市</view>
-      <view class="chip {{skin==='evening'?'chip--on':''}}" bindtap="setSkin" data-s="evening">🌇 晚市</view>
+      <view class="chip hit-44 {{skin==='morning'?'chip--on':''}}" bindtap="setSkin" data-s="morning">🌅 早市</view>
+      <view class="chip hit-44 {{skin==='noon'?'chip--on':''}}" bindtap="setSkin" data-s="noon">☀️ 午市</view>
+      <view class="chip hit-44 {{skin==='evening'?'chip--on':''}}" bindtap="setSkin" data-s="evening">🌇 晚市</view>
     </view>
     <view class="btn-row" style="margin-top:16rpx;">
-      <view class="chip {{dark?'chip--on':''}}" bindtap="toggleDark">🌙 深色模式</view>
-      <view class="chip {{reduce?'chip--on':''}}" bindtap="toggleReduce">🚫 减少动效</view>
+      <view class="chip hit-44 {{dark?'chip--on':''}}" bindtap="toggleDark">🌙 深色模式</view>
+      <view class="chip hit-44 {{reduce?'chip--on':''}}" bindtap="toggleReduce">🚫 减少动效</view>
     </view>
   </view>
 
   <!-- 色彩 -->
-  <view class="section-head"><text class="section-title">色彩</text><text class="section-caption">鲜青菜绿 · 主导</text></view>
+  <view class="section-head"><text class="section-title">色彩</text><text class="section-caption">青菜绿主导 · 筐蓝帮手 · 石板粉笔</text></view>
   <view class="card card--flush stagger--on">
     <view class="sg-swatch-head">青菜绿（品牌）</view>
     <view class="sg-swatches">
@@ -43,6 +43,14 @@
       <view class="sg-swatch"><view class="sg-swatch-color" style="background:var(--tomato-soft)"></view><text class="sg-swatch-name">tomato-soft</text></view>
       <view class="sg-swatch"><view class="sg-swatch-color" style="background:var(--corn)"></view><text class="sg-swatch-name">corn</text></view>
       <view class="sg-swatch"><view class="sg-swatch-color" style="background:var(--corn-soft)"></view><text class="sg-swatch-name">corn-soft</text></view>
+    </view>
+    <view class="sg-swatch-head">结构 · 周转筐蓝 / 石板粉笔（v6 新增）</view>
+    <view class="sg-swatches">
+      <view class="sg-swatch"><view class="sg-swatch-color" style="background:var(--crate-700)"></view><text class="sg-swatch-name">crate-700</text></view>
+      <view class="sg-swatch"><view class="sg-swatch-color" style="background:var(--crate-300)"></view><text class="sg-swatch-name">crate-300</text></view>
+      <view class="sg-swatch"><view class="sg-swatch-color" style="background:var(--crate-50)"></view><text class="sg-swatch-name">crate-50</text></view>
+      <view class="sg-swatch"><view class="sg-swatch-color" style="background:var(--slate)"></view><text class="sg-swatch-name">slate</text></view>
+      <view class="sg-swatch"><view class="sg-swatch-color" style="background:var(--chalk)"></view><text class="sg-swatch-name">chalk</text></view>
     </view>
     <view class="sg-swatch-head">白瓷中性</view>
     <view class="sg-swatches">
@@ -94,8 +102,17 @@
   </view>
 
   <!-- 按钮 -->
-  <view class="section-head"><text class="section-title">按钮</text><text class="section-caption">胶囊 · 主按钮带内高光与辉光</text></view>
+  <view class="section-head"><text class="section-title">按钮</text><text class="section-caption">TDesign t-button 与晨光菜市胶囊风格</text></view>
   <view class="card stagger--on">
+    <view class="sg-sub" style="margin-bottom:12rpx;">TDesign 规范组件</view>
+    <view class="btn-row" style="margin-bottom:16rpx; display:flex; gap:16rpx; flex-wrap:wrap;">
+      <t-button theme="primary" size="medium">青菜绿主按钮</t-button>
+      <t-button theme="danger" size="medium">价签红按钮</t-button>
+      <t-button theme="light" size="medium">次按钮</t-button>
+      <t-button theme="primary" variant="outline" size="medium">描边</t-button>
+      <t-button theme="primary" variant="text" size="medium">文字按钮 ›</t-button>
+    </view>
+    <view class="sg-sub" style="margin-bottom:12rpx; margin-top:16rpx;">经典晨光胶囊按钮</view>
     <view class="btn-row" style="margin-bottom:16rpx;">
       <view class="btn-primary btn--sheen">记一笔</view>
       <view class="btn-tomato">报损</view>
@@ -177,9 +194,9 @@
   <view class="card stagger--on">
     <view class="sg-sub">seg（胶囊容器式）</view>
     <view class="seg" style="margin-bottom:20rpx;">
-      <view class="seg-item {{segIdx===0?'is-active':''}}" bindtap="setSeg" data-i="0">日</view>
-      <view class="seg-item {{segIdx===1?'is-active':''}}" bindtap="setSeg" data-i="1">周</view>
-      <view class="seg-item {{segIdx===2?'is-active':''}}" bindtap="setSeg" data-i="2">月</view>
+      <view class="seg-item hit-44 {{segIdx===0?'is-active':''}}" bindtap="setSeg" data-i="0">日</view>
+      <view class="seg-item hit-44 {{segIdx===1?'is-active':''}}" bindtap="setSeg" data-i="1">周</view>
+      <view class="seg-item hit-44 {{segIdx===2?'is-active':''}}" bindtap="setSeg" data-i="2">月</view>
     </view>
     <view class="sg-sub">seg-tabs（下划线式）</view>
     <view class="sg-seg-tabs-demo">
@@ -190,11 +207,11 @@
     <view class="divider"></view>
     <view class="row-between" style="padding:8rpx 0;">
       <view><text class="strong">语音记账完成后自动汇总</text><text class="muted-text" style="display:block;font-size:var(--fs-xs);margin-top:4rpx;">每天 21:30 生成日结小票</text></view>
-      <view class="switch {{switchA?'is-on':''}}" bindtap="toggleSwitch" data-k="switchA"></view>
+      <view class="switch sg-hit-sq {{switchA?'is-on':''}}" bindtap="toggleSwitch" data-k="switchA"></view>
     </view>
     <view class="row-between" style="padding:8rpx 0;">
       <view><text class="strong">临期商品自动降价提醒</text><text class="muted-text" style="display:block;font-size:var(--fs-xs);margin-top:4rpx;">提前 1 天推送</text></view>
-      <view class="switch {{switchB?'is-on':''}}" bindtap="toggleSwitch" data-k="switchB"></view>
+      <view class="switch sg-hit-sq {{switchB?'is-on':''}}" bindtap="toggleSwitch" data-k="switchB"></view>
     </view>
   </view>
 
@@ -230,6 +247,25 @@
     <view class="row-between" style="padding:6rpx 0;"><text class="muted-text">今日毛利</text><text class="num strong" style="color:var(--green-700);">¥ 743.50</text></view>
   </view>
 
+  <!-- v6 签名元素：双声部数字 + 筐格 -->
+  <view class="section-head"><text class="section-title">v6 签名 · 双声部数字</text><text class="section-caption">石板上写板书，纸面上印小票</text></view>
+  <view class="card card--flush stagger--on">
+    <view style="padding:28rpx 24rpx 24rpx;background:var(--slate);">
+      <text class="sg-sub" style="color:var(--chalk-dim);">板书 · 石板价牌上的数字（黑体重磅）</text>
+      <text style="display:block;font-family:var(--font-body);font-weight:600;font-size:var(--fs-num-3);letter-spacing:-2rpx;line-height:1;color:var(--chalk);">¥ 743.50</text>
+    </view>
+    <view style="padding:20rpx 24rpx 28rpx;">
+      <text class="sg-sub">印刷 · 纸面小票上的金额（宋体 tabular）</text>
+      <text class="num strong" style="display:block;font-size:var(--fs-2xl);line-height:1.15;">¥ 743.50</text>
+    </view>
+  </view>
+  <view class="section-head"><text class="section-title">筐格 · 九宫格入口</text><text class="section-caption">周转筐分格隐喻，格缝用淡筐蓝</text></view>
+  <view class="ui-quick-grid stagger--on">
+    <view class="ui-quick-cell"><text class="ui-quick-glyph">🧺</text><text>进货</text></view>
+    <view class="ui-quick-cell"><text class="ui-quick-glyph">🏷️</text><text>改价</text></view>
+    <view class="ui-quick-cell"><text class="ui-quick-glyph">📉</text><text>报损</text></view>
+  </view>
+
   <!-- 洞察卡 -->
   <view class="section-head"><text class="section-title">洞察卡</text></view>
   <view class="card insight stagger--on">
@@ -251,12 +287,10 @@
   </view>
 
   <!-- v5.1 搜索 & 公告 -->
-  <view class="section-head"><text class="section-title">搜索 · 公告</text><text class="section-caption">ui- 前缀扩展组件</text></view>
+  <view class="section-head"><text class="section-title">搜索 · 公告</text><text class="section-caption">TDesign t-search 搜索组件</text></view>
   <view class="stagger--on">
-    <view class="ui-search" style="margin-bottom:16rpx;">
-      <text class="ui-search-glyph">🔍</text>
-      <input class="ui-search-input" placeholder="搜商品 / 批次 / 备注" placeholder-style="color:var(--muted)" />
-      <text class="ui-search-cancel">搜索</text>
+    <view style="margin-bottom:16rpx;">
+      <t-search placeholder="搜商品 / 批次 / 备注" shape="round" />
     </view>
     <view class="ui-notice">
       <text class="ui-notice-badge">快讯</text>
@@ -266,14 +300,14 @@
   </view>
 
   <!-- v5.1 步骤条 -->
-  <view class="section-head"><text class="section-title">步骤条</text></view>
+  <view class="section-head"><text class="section-title">步骤条</text><text class="section-caption">TDesign t-steps 规范步骤条</text></view>
   <view class="card stagger--on">
-    <view class="ui-steps">
-      <view class="ui-step is-done"><view class="ui-step-dot">✓</view>生成清单</view>
-      <view class="ui-step is-done"><view class="ui-step-dot">✓</view>确认采购</view>
-      <view class="ui-step is-current"><view class="ui-step-dot">3</view>到货验收</view>
-      <view class="ui-step"><view class="ui-step-dot">4</view>入库付款</view>
-    </view>
+    <t-steps current="2" theme="dot">
+      <t-step-item title="生成清单" />
+      <t-step-item title="确认采购" />
+      <t-step-item title="到货验收" />
+      <t-step-item title="入库付款" />
+    </t-steps>
   </view>
 
   <!-- v5.1 选择控件 -->
@@ -417,14 +451,12 @@
   <!-- 底部弹层 -->
   <view class="section-head"><text class="section-title">底部弹层 Sheet</text></view>
   <view class="card stagger--on">
-    <view class="btn-primary btn-block" bindtap="openSheet">打开 Sheet 演示</view>
+    <t-button theme="primary" size="large" block="{{true}}" bindtap="openSheet">打开 Sheet 演示</t-button>
   </view>
   <!-- 骨架屏 -->
-  <view class="section-head"><text class="section-title">骨架屏（流光）</text></view>
+  <view class="section-head"><text class="section-title">骨架屏（TDesign t-skeleton）</text></view>
   <view class="card stagger--on">
-    <view class="skeleton sk-line" style="width:60%"></view>
-    <view class="skeleton sk-line" style="width:90%"></view>
-    <view class="skeleton sk-line" style="width:75%"></view>
+    <t-skeleton theme="paragraph" rowCol="{{[{width:'60%'},{width:'90%'},{width:'75%'}]}}" loading="{{true}}" />
   </view>
 
   <!-- 图标 -->
@@ -466,3 +498,5 @@
     </view>
   </view>
 </view>
+
+<ui-host id="ui-host" />

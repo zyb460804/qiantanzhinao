@@ -1,39 +1,5 @@
 <!-- 员工管理 — 列表·新增·编辑·停用·权限查看 -->
-<wxs module="S">
-  // ROLES 仅用于显示已有员工的角色标签（含 market_admin 以便历史数据正常渲染）。
-  // 添加/编辑表单的可选角色由 Page data.roleOptions 提供（已剔除 market_admin）。
-  var ROLES = ['owner','manager','cashier','purchaser','stocker','market_admin'];
-  var ROLE_LABELS = { owner:'摊主', manager:'经理', cashier:'收银员', purchaser:'采购员', stocker:'理货员', market_admin:'市场管理' };
-  var PERM_LABELS = {
-    view_profit:'查看利润', change_price:'修改价格', purchase_confirm:'确认采购',
-    supplier_payment:'供应商付款', credit_sale:'赊账销售', order_refund:'订单退款',
-    inventory_adjust:'库存调整', record_waste:'记录损耗', daily_settle:'日结锁定',
-    void_record:'作废记录', export_data:'导出数据', manage_staff:'管理员工',
-    batch_lock:'锁定批次', batch_destroy:'销毁批次'
-  };
-  module.exports = {
-    roleLabel: function(r) { return ROLE_LABELS[r] || r; },
-    // roleIndex 现在基于动态 roleOptions 计算 picker 索引；fallback 到 cashier 索引
-    roleIndex: function(r, roleOptions) {
-      if (roleOptions && roleOptions.length) {
-        for (var i = 0; i < roleOptions.length; i++) {
-          if (roleOptions[i].role === r) return i;
-        }
-        return 0;
-      }
-      // 兜底（roleOptions 尚未加载完成时）
-      for (var j = 0; j < ROLES.length; j++) { if (ROLES[j] === r) return j; }
-      return 2;
-    },
-    permLabel: function(p) { return PERM_LABELS[p] || p; },
-    isDanger: function(p) {
-      if (p === 'void_record') return true;
-      if (p === 'batch_destroy') return true;
-      if (p === 'order_refund') return true;
-      return false;
-    }
-  };
-</wxs>
+<wxs module="S" src="./staff.wxs" />
 
 <view class="page-shell staff-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
 
@@ -57,15 +23,15 @@
       <view class="shift-row" wx:for="{{shiftChannels}}" wx:key="method">
         <text class="shift-label">{{item.label}}</text>
         <text class="shift-count">{{item.count}} 笔</text>
-        <text class="shift-amt">¥{{item.amount}}</text>
+        <text class="shift-amt">¥{{item.amountText || item.amount}}</text>
       </view>
     </view>
     <view class="shift-total">
       <text>实收净额</text>
-      <text class="shift-net">¥{{shiftNet}}</text>
+      <text class="shift-net">¥{{shiftNetText}}</text>
     </view>
     <view class="shift-foot">
-      收款 ¥{{shiftReceived}}<text wx:if="{{shiftRefund > 0}}"> · 退款 ¥{{shiftRefund}}</text>
+      收款 ¥{{shiftReceivedText}}<text wx:if="{{shiftRefund > 0}}"> · 退款 ¥{{shiftRefundText}}</text>
       · 挂单 {{shiftOrders.held || 0}} · 赊账 {{shiftOrders.credit || 0}} · 退款单 {{shiftOrders.refunded || 0}}
     </view>
   </view>
@@ -103,7 +69,7 @@
         <text class="roster-title">交接班对账</text>
         <text class="roster-desc">按今日真实收款流水生成交割单</text>
       </view>
-      <button class="btn-handover-entry" bindtap="openHandoverModal">生成交接班对账 ›</button>
+      <t-button theme="primary" variant="outline" size="small" bindtap="openHandoverModal">生成交接班对账 ›</t-button>
     </view>
     <view class="shift-foot">上方「今日收款」为 /ops/shift-summary 真实数据，交割单据此生成。</view>
   </view>
@@ -115,10 +81,10 @@
   <view class="staff-toolbar">
     <text class="toolbar-hint" wx:if="{{staffList.length > 0}}">共 {{staffList.length}} 位员工</text>
     <text class="toolbar-hint muted" wx:else>暂未添加员工</text>
-    <button class="btn-primary btn-sm" bindtap="openForm" data-mode="create">+ 添加员工</button>
+    <t-button theme="primary" size="medium" bindtap="openForm" data-mode="create">+ 添加员工</t-button>
   </view>
   <view class="staff-toolbar secondary">
-    <text class="toolbar-link {{showInactive ? 'active' : ''}}" bindtap="toggleInactive">
+    <text class="toolbar-link hit-44 {{showInactive ? 'active' : ''}}" bindtap="toggleInactive">
       {{showInactive ? '▾ 隐藏已停用' : '▸ 查看已停用'}}{{inactiveList.length > 0 ? ' (' + inactiveList.length + ')' : ''}}
     </text>
   </view>
@@ -127,45 +93,43 @@
   <view class="staff-list inactive" wx:if="{{showInactive}}">
     <view class="empty-tip" wx:if="{{loadingInactive}}"><text class="muted">加载中…</text></view>
     <view class="empty-tip" wx:elif="{{inactiveList.length === 0}}"><text class="muted">没有已停用的员工</text></view>
-    <view wx:for="{{inactiveList}}" wx:key="staff_id" class="staff-card inactive">
+    <view wx:for="{{inactiveList}}" wx:key="staff_id" class="staff-card inactive card card--ticket">
       <view class="staff-row">
-        <view class="staff-avatar {{item.role}}"></view>
+        <t-avatar size="medium" shape="round" style="--td-avatar-bg-color: var(--green-700); color: #fff;">{{item.initial || '工'}}</t-avatar>
         <view class="staff-info">
           <text class="staff-name">{{item.name}}</text>
-          <text class="staff-role-tag {{item.role}}">{{S.roleLabel(item.role)}}</text>
+          <t-tag theme="{{item.role === 'owner' ? 'danger' : item.role === 'manager' ? 'warning' : 'primary'}}" variant="light">{{S.roleLabel(item.role)}}</t-tag>
         </view>
-        <button class="btn-secondary btn-sm" data-id="{{item.staff_id}}" catchtap="reactivate">恢复</button>
+        <t-button theme="light" size="small" data-id="{{item.staff_id}}" catchtap="reactivate">恢复</t-button>
       </view>
     </view>
   </view>
 
   <!-- 加载态 / 错误态 -->
-  <view class="empty-state surface" wx:if="{{loading}}">
-    <view class="sk-line w60"></view>
-    <view class="sk-line w40"></view>
+  <view class="empty-state surface" wx:if="{{loading}}" style="padding: 32rpx;">
+    <t-skeleton theme="paragraph" rowCol="{{[{ width: '60%' }, { width: '40%' }]}}" loading="{{true}}"></t-skeleton>
   </view>
   <view class="empty-state surface" wx:elif="{{loadError}}">
-    <mascot size="md" mood="idle"/>
-    <text class="empty-title">数据加载失败</text>
-    <button class="btn-ghost btn-sm" bindtap="loadAll">重试</button>
+    <t-empty icon="error-circle" description="数据加载失败">
+      <t-button slot="action" theme="light" size="small" bindtap="loadAll">重试</t-button>
+    </t-empty>
   </view>
 
   <!-- 员工列表 -->
   <block wx:else>
     <view class="empty-state surface" wx:if="{{staffList.length === 0}}">
-      <mascot size="md" mood="idle"/>
-      <text class="empty-title">还没有员工</text>
-      <text>添加员工后，他们可用自己的身份登录并按角色限权操作，不用共享你的微信。</text>
-      <button class="btn-primary" bindtap="openForm" data-mode="create" style="margin-top:24rpx;width:320rpx;">+ 添加第一位员工</button>
+      <t-empty icon="user" description="还没有员工">
+        <t-button slot="action" theme="primary" size="medium" bindtap="openForm" data-mode="create">+ 添加第一位员工</t-button>
+      </t-empty>
     </view>
     <view class="staff-list">
-      <view wx:for="{{staffList}}" wx:key="staff_id" class="staff-card {{expandedId === item.staff_id ? 'expanded' : ''}}">
+      <view wx:for="{{staffList}}" wx:key="staff_id" class="staff-card card card--ticket {{expandedId === item.staff_id ? 'expanded' : ''}}">
         <!-- 主行 -->
         <view class="staff-row" data-id="{{item.staff_id}}" bindtap="toggleExpand">
-          <view class="staff-avatar {{item.role}}"></view>
+          <t-avatar size="medium" shape="round" style="--td-avatar-bg-color: var(--green-700); color: #fff;">{{item.initial || '工'}}</t-avatar>
           <view class="staff-info">
             <text class="staff-name">{{item.name}}</text>
-            <text class="staff-role-tag {{item.role}}">{{S.roleLabel(item.role)}}</text>
+            <t-tag theme="{{item.role === 'owner' ? 'danger' : item.role === 'manager' ? 'warning' : 'primary'}}" variant="light">{{S.roleLabel(item.role)}}</t-tag>
           </view>
           <text class="staff-arrow">{{expandedId === item.staff_id ? '▾' : '▸'}}</text>
         </view>
@@ -179,9 +143,9 @@
           <view class="perm-tags">
             <text wx:for="{{item.permissions}}" wx:for-item="p" wx:key="*this" class="perm-tag {{S.isDanger(p) ? 'danger' : ''}}">{{S.permLabel(p)}}</text>
           </view>
-          <view class="detail-actions">
-            <button class="btn-ghost btn-sm" data-id="{{item.staff_id}}" data-mode="edit" catchtap="openForm">编辑</button>
-            <button class="btn-tomato btn-sm" data-id="{{item.staff_id}}" catchtap="deactivate">停用</button>
+          <view class="detail-actions" style="display: flex; gap: 16rpx; margin-top: 16rpx;">
+            <t-button theme="light" size="small" data-id="{{item.staff_id}}" data-mode="edit" catchtap="openForm">编辑</t-button>
+            <t-button theme="danger" variant="outline" size="small" data-id="{{item.staff_id}}" catchtap="deactivate">停用</t-button>
           </view>
         </view>
       </view>
@@ -203,20 +167,18 @@
       </view>
       <view class="form-field">
         <text class="form-label">角色</text>
-        <picker mode="selector" value="{{S.roleIndex(form.role, roleOptions)}}" range="{{roleOptions}}" range-key="label" data-field="role" bindchange="onFormField">
-          <view class="form-picker">{{S.roleLabel(form.role)}}</view>
-        </picker>
+        <view class="form-picker pick-cell" bindtap="onRolePick">{{S.roleLabel(form.role)}}</view>
       </view>
       <view class="form-field">
         <text class="form-label">PIN 码</text>
         <input class="form-input" type="number" placeholder="{{formMode === 'create' ? '4-6位数字（创建时必填）' : '不修改请留空'}}" value="{{form.pin_code}}" data-field="pin_code" bindinput="onFormField" maxlength="6" />
         <text class="form-clear-pin" wx:if="{{formMode === 'edit' && formPinCleared}}" >已标记清空</text>
-        <button class="btn-ghost btn-sm form-clear-btn" wx:if="{{formMode === 'edit' && !formPinCleared}}" catchtap="clearPin">清空已有 PIN</button>
+        <t-button theme="danger" variant="text" size="extra-small" wx:if="{{formMode === 'edit' && !formPinCleared}}" catchtap="clearPin">清空已有 PIN</t-button>
       </view>
 
-      <view class="dialog-actions">
-        <button class="btn-secondary" bindtap="closeForm" disabled="{{formSubmitting}}">取消</button>
-        <button class="btn-primary" bindtap="submitForm" disabled="{{formSubmitting}}" loading="{{formSubmitting}}">{{formMode === 'create' ? '添加' : '保存'}}</button>
+      <view class="dialog-actions" style="display: flex; gap: 16rpx; margin-top: 24rpx;">
+        <t-button theme="light" size="large" style="flex: 1;" bindtap="closeForm" disabled="{{formSubmitting}}">取消</t-button>
+        <t-button theme="primary" size="large" style="flex: 1;" bindtap="submitForm" disabled="{{formSubmitting}}" loading="{{formSubmitting}}">{{formMode === 'create' ? '添加' : '保存'}}</t-button>
       </view>
     </view>
   </view>
@@ -225,7 +187,7 @@
   <view class="mask" wx:if="{{showHandoverModal}}" catchtap="closeHandoverModal">
     <view class="staff-modal-dialog" catchtap="stopMaskTap">
       <view class="smd-head">
-        <text class="smd-icon">📋</text>
+        <icon name="clipboard" size="32" color="var(--brand-ink)" class="smd-icon" />
         <view class="smd-titles">
           <text class="smd-title">早晚班交接班对账交割单</text>
           <text class="smd-sub">责任明确 · 现钞/流水/报损双人核对</text>
@@ -234,9 +196,9 @@
       <view class="smd-body">
         <text class="smd-text">{{handoverSummaryText}}</text>
       </view>
-      <view class="smd-footer">
-        <button class="smd-btn-confirm" bindtap="confirmHandover">确认交接并复制交割单</button>
-        <button class="smd-btn-close" bindtap="closeHandoverModal">关闭</button>
+      <view class="smd-footer" style="display: flex; flex-direction: column; gap: 16rpx; margin-top: 24rpx;">
+        <t-button theme="primary" size="large" block="{{true}}" bindtap="confirmHandover">确认交接并复制交割单</t-button>
+        <t-button theme="light" size="large" block="{{true}}" bindtap="closeHandoverModal">关闭</t-button>
       </view>
     </view>
   </view>
@@ -244,3 +206,5 @@
   <!-- 修复（MOD-17）：控损激励细则弹窗已随虚构激励块移除 -->
 
 </view>
+
+<ui-host id="ui-host" />

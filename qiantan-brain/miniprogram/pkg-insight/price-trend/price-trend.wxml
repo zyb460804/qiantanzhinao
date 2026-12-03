@@ -1,0 +1,126 @@
+<!-- 历史进价行情 — 纯 CSS 图表 / 复用已有类（N9 G2） -->
+<view class="page-shell price-trend-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+
+  <view class="page-hero">
+    <text class="eyebrow">经营洞察</text>
+    <text class="hero-title">历史进价行情</text>
+    <text class="hero-desc">按 SKU × 供应商 × CST 业务日聚合 · 纯读，不参与成本核算</text>
+  </view>
+
+  <!-- 筛选条件 -->
+  <view class="card">
+    <view class="section-head">
+      <text class="section-title">筛选条件</text>
+      <text class="section-caption">留空 = 查询全部 / 近 30 天</text>
+    </view>
+    <view class="pt-filter-row">
+      <view class="pt-filter-col">
+        <text class="pt-filter-label">商品 SKU</text>
+        <view class="form-picker pick-cell" bindtap="onSkuChange">{{skuNames[skuIndex]}}</view>
+      </view>
+      <view class="pt-filter-col">
+        <text class="pt-filter-label">供应商</text>
+        <view class="form-picker pick-cell" bindtap="onSupplierChange">{{supplierNames[supplierIndex]}}</view>
+      </view>
+    </view>
+    <view class="pt-filter-row">
+      <view class="pt-filter-col">
+        <text class="pt-filter-label">起始日期</text>
+        <view class="form-picker pick-cell" bindtap="onFromChange">{{fromDate || '不限（近 30 天）'}}</view>
+      </view>
+      <view class="pt-filter-col">
+        <text class="pt-filter-label">结束日期</text>
+        <view class="form-picker pick-cell" bindtap="onToChange">{{toDate || '不限（今天）'}}</view>
+      </view>
+    </view>
+    <text wx:if="{{filterError}}" class="form-hint">{{filterError}}</text>
+    <view class="btn-row pt-actions">
+      <t-button theme="default" variant="outline" size="medium" bindtap="resetFilters">重置筛选</t-button>
+      <t-button theme="primary" size="medium" bindtap="retryLoad">查询行情</t-button>
+    </view>
+  </view>
+
+  <!-- ① 加载 -->
+  <view wx:if="{{loading}}" class="state-loading card">
+    <view class="ui-spinner"></view>
+    <text class="state-loading-text">正在加载进价行情…</text>
+    <text class="empty-desc">按 SKU × 供应商 × 业务日聚合中</text>
+  </view>
+
+  <!-- ② 错误 -->
+  <view wx:elif="{{loadError}}" class="card">
+    <t-empty>
+      <empty-illust slot="image" variant="offline" />
+      <view slot="description">
+        <text class="empty-title">进价行情加载失败</text>
+        <text class="empty-desc">{{errorText}}。可调整筛选条件或检查网络后重试。</text>
+      </view>
+      <button slot="action" class="btn-sm btn-secondary" bindtap="retryLoad">重新加载</button>
+    </t-empty>
+  </view>
+
+  <!-- ③ 空数据 -->
+  <view wx:elif="{{!items.length}}" class="card">
+    <t-empty>
+      <empty-illust slot="image" variant="receipt" />
+      <view slot="description">
+        <text class="empty-title">暂无历史进价记录</text>
+        <text class="empty-desc">所选范围内没有采购明细进价。可放宽日期、更换 SKU / 供应商后重试。</text>
+      </view>
+      <button slot="action" class="btn-sm btn-secondary" bindtap="resetFilters">重置筛选条件</button>
+    </t-empty>
+  </view>
+
+  <!-- ④ 全零 / ⑤ 正常 -->
+  <block wx:else>
+    <view wx:if="{{allZero}}" class="banner banner-warn">
+      <text>所选范围内进价全部为 0（采购明细可能尚未录入实际进价），下方明细仅供参考。</text>
+    </view>
+
+    <!-- 均价趋势（纯 CSS .mini-bars；柱高取后端聚合均价的相对比例） -->
+    <view class="section-head">
+      <text class="section-title">均价趋势</text>
+      <text class="section-caption">{{items.length}} 个聚合点 · 本页聚合</text>
+    </view>
+    <view class="card">
+      <view class="mini-bars pt-bars">
+        <view wx:for="{{bars}}" wx:key="_key" class="{{item.isHi ? 'is-hi' : ''}}" style="height:{{item.pct}}%;"></view>
+      </view>
+      <view class="pt-bar-labels">
+        <text wx:for="{{bars}}" wx:key="_key">{{item.label}}</text>
+      </view>
+      <text class="form-hint">柱高 = 该行均价相对本页最高均价的占比；金额一律取后端聚合值，本页不重算成本 / 毛利 / 日结。</text>
+    </view>
+
+    <!-- 明细表 -->
+    <view class="section-head">
+      <text class="section-title">进价明细</text>
+      <text class="section-caption">共 {{total}} 条 · 第 {{page}}/{{pageCount}} 页</text>
+    </view>
+    <view class="card pt-list-card">
+      <t-cell-group>
+        <t-cell
+          wx:for="{{items}}"
+          wx:key="_key"
+          title="{{item.sku_name}}"
+          description="{{item.periodShort}} · {{item.supplier_name}} · 采购 {{item.qtyText}}"
+          note="¥{{item.avgText}}"
+          bordered="{{index < items.length - 1}}"
+        >
+          <view slot="left-icon" class="pt-date-badge">{{item.periodShort}}</view>
+        </t-cell>
+      </t-cell-group>
+    </view>
+
+    <!-- 分页 -->
+    <view class="pt-pager">
+      <t-button theme="default" variant="outline" size="medium" bindtap="prevPage" disabled="{{!(page > 1)}}">上一页</t-button>
+      <text class="pt-pager-info">第 {{page}} / {{pageCount}} 页 · 共 {{total}} 条</text>
+      <t-button theme="default" variant="outline" size="medium" bindtap="nextPage" disabled="{{page >= pageCount}}">下一页</t-button>
+    </view>
+  </block>
+
+  <view class="safe-bottom"></view>
+</view>
+
+<ui-host id="ui-host" />

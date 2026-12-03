@@ -1,7 +1,8 @@
-<view class="page-shell ost-page {{skin}}">
+<view class="page-shell ost-page skin-{{skin}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
   <!-- 加载态 -->
-  <view class="ost-center" wx:if="{{loading}}">
-    <text>正在查询订单…</text>
+  <view class="state-loading" wx:if="{{loading}}">
+    <view class="ui-spinner"></view>
+    <text class="state-loading-text">正在查询订单…</text>
   </view>
 
   <!-- 错误态 -->
@@ -11,18 +12,38 @@
   </view>
 
   <block wx:else>
+    <!-- 步骤条：呈现制作与出单进度 -->
+    <view class="card ost-steps-card">
+      <t-steps current="{{stepCurrent}}" theme="dot">
+        <t-step-item title="已提交" content="等待接单" />
+        <t-step-item title="摊主确认" content="{{order.status === 'cancelled' ? '未接单' : '备货称重'}}" />
+        <t-step-item title="付款取货" content="{{order.status === 'paid' || order.status === 'credit' ? '交易完成' : (order.status === 'refunded' ? '已退款' : (order.status === 'partial_refund' ? '部分退款' : '现场结算'))}}" />
+      </t-steps>
+    </view>
+
     <!-- 状态卡（小票撕边卡签名元素） -->
     <view class="card card--ticket ost-card">
       <view class="ost-icon ost-icon-{{statusClass}}">{{statusIcon}}</view>
       <text class="ost-status">{{order.status_label}}</text>
-      <text class="ost-amount">¥{{order.total_amount}}</text>
-      <text class="ost-no">单号 {{order.order_no}}</text>
+      <text class="ost-amount">¥{{order.totalAmountText}}</text>
+
+      <!-- 商品明细：顾客核对「买了什么、几斤」；售罄被拒也能定位问题商品 -->
+      <view class="ost-items" wx:if="{{order.items && order.items.length}}">
+        <view class="ost-items-row" wx:for="{{order.items}}" wx:key="index">
+          <text class="ost-items-name">{{item.product_name}} ×{{item.quantity}}{{item.unit}}</text>
+          <text class="ost-items-amount" wx:if="{{item.amountText}}">¥{{item.amountText}}</text>
+        </view>
+      </view>
+      <view class="ost-no-row">
+        <text class="ost-no">单号 {{order.order_no}}</text>
+        <view class="ost-copy-btn hit-44" bindtap="copyOrderNo">复制</view>
+      </view>
       <text class="ost-note" wx:if="{{order.note}}">留言：{{order.note}}</text>
 
       <view class="ost-tip">
         <block wx:if="{{order.status === 'pending_confirm'}}">
           <text>已提交给摊主，正在等待确认{{polling ? '（自动刷新中）' : ''}}；确认后请到摊前付款取货。</text>
-          <view class="ost-refresh" bindtap="refreshNow">手动刷新</view>
+          <view class="ost-refresh hit-44" bindtap="refreshNow">手动刷新</view>
         </block>
         <block wx:elif="{{order.status === 'pending'}}">
           <text>摊主已接单，请到摊前付款取货。</text>
@@ -33,19 +54,24 @@
         <block wx:elif="{{order.status === 'paid' || order.status === 'credit'}}">
           <text>本单已完成，感谢惠顾！</text>
         </block>
+        <block wx:elif="{{order.status === 'refunded' || order.status === 'partial_refund'}}">
+          <text>本单{{order.status === 'refunded' ? '已全额退款' : '已部分退款'}}，如有疑问请现场询问摊主。</text>
+        </block>
         <block wx:else>
           <text>订单状态：{{order.status_label}}</text>
         </block>
         <!-- BUG-030：轮询到上限后不再静默停止，给出可操作的刷新入口 -->
         <block wx:if="{{pollExpired}}">
           <text>自动刷新已停止，请点下方按钮查看最新状态。</text>
-          <view class="ost-refresh" bindtap="refreshNow">刷新状态</view>
+          <view class="ost-refresh hit-44" bindtap="refreshNow">刷新状态</view>
         </block>
       </view>
     </view>
 
     <view class="ost-actions">
-      <button class="ost-btn ghost" bindtap="backToMenu">再逛逛菜单</button>
+      <t-button theme="primary" variant="outline" size="large" block="{{true}}" bindtap="backToMenu">再逛逛菜单</t-button>
     </view>
   </block>
 </view>
+
+<ui-host id="ui-host" />

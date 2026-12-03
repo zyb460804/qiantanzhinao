@@ -3,7 +3,11 @@
  *  标签映射逻辑在 WXML 的 WXS 模块中，此处仅处理数据与交互。
  */
 var app = getApp();
+var ui = require('../../utils/ui');
 var PermissionGate = require('../../utils/permission-gate');
+var fmt = require('../../utils/format');
+
+function pad(n) { return n < 10 ? '0' + n : String(n); }
 
 /** 角色中文标签映射（与后端 ROLE_PERMISSIONS key 对应）。
  * 后端 /staff/roles 返回角色清单后，roleOptions 会动态生成；
@@ -23,12 +27,26 @@ Page({
 
   stopMaskTap: function () {},
 
+  /** 写操作失败反馈（N5）：app.request 仅对业务错误/5xx/422/402/429 弹 toast，
+   *  网络错误、401 会话过期、403 无权限（无 msg）都不弹——此处补齐可操作引导，
+   *  避免摊主点了「恢复/停用/保存」后零反馈、不知下一步。 */
+  _writeFail: function (err, action) {
+    var t = err && err.type;
+    if (t === 'auth_expired' || t === 'staff_auth_expired' || t === 'need_login') return; // 已跳登录，不重复弹
+    var detail = err && err.body && (err.body.detail || err.body.message);
+    if (t === 'business_error' || t === 'server_error' || t === 'not_found' || detail) return; // 请求层已弹后端原因
+    var msg = t === 'network_error'
+      ? '网络异常，' + action + '未生效，请检查网络后重试'
+      : (err && err.statusCode === 403 ? '当前身份无此权限' : action + '失败，请重试');
+    wx.showToast({ title: String(msg), icon: 'none' });
+  },
+
   data: {
     skinClass: '', loading: true, loadError: false,
     staffList: [], roles: [],
     // 交接班对账快照（调研新增）
     shiftDate: '', shiftChannels: [], shiftReceived: 0, shiftRefund: 0,
-    shiftNet: 0, shiftOrders: {}, shiftEmpty: true,
+    shiftNet: 0, shiftReceivedText: '0.00', shiftRefundText: '0.00', shiftNetText: '0.00', shiftOrders: {}, shiftEmpty: true,
     // 停用员工列表（后端 ?include_inactive=true 返回 is_active=false 的员工）
     inactiveList: [], showInactive: false, loadingInactive: false, inactiveCount: 0,
     // 表单可选角色：动态从后端 /staff/roles 派生，剔除 market_admin
@@ -54,21 +72,23 @@ Page({
       wx.showToast({ title: '今日暂无收款记录，无法生成交割单', icon: 'none' });
       return;
     }
-    var timeStr = new Date().toLocaleString('zh-CN', { hour12: false });
+    var now = new Date();
+    var timeStr = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) +
+      ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
     var merchant = (app.globalData && app.globalData.merchantName) || '千摊智脑生鲜摊';
 
-    var text = '📋【' + merchant + ' · 交接班对账交割单】\n' +
+    var text = '【' + merchant + ' · 交接班对账交割单】\n' +
       '交接时间：' + timeStr + '\n' +
       '业务日期：' + d.shiftDate + '\n' +
       '--------------------------------\n';
     d.shiftChannels.forEach(function (c) {
-      text += '• ' + c.label + '：¥' + (Math.round(c.amount * 100) / 100) + '（' + c.count + ' 笔）' +
-        (c.refunded > 0 ? '，退款 ¥' + c.refunded : '') + '\n';
+      text += '• ' + c.label + '：¥' + fmt.money(c.amount) + '（' + c.count + ' 笔）' +
+        (c.refunded > 0 ? '，退款 ¥' + fmt.money(c.refunded) : '') + '\n';
     });
     text += '--------------------------------\n' +
-      '• 收款合计：¥' + d.shiftReceived + '\n' +
-      (d.shiftRefund > 0 ? '• 退款合计：¥' + d.shiftRefund + '\n' : '') +
-      '• 实收净额：¥' + d.shiftNet + '\n' +
+      '• 收款合计：¥' + fmt.money(d.shiftReceived) + '\n' +
+      (d.shiftRefund > 0 ? '• 退款合计：¥' + fmt.money(d.shiftRefund) + '\n' : '') +
+      '• 实收净额：¥' + fmt.money(d.shiftNet) + '\n' +
       '• 挂单 ' + (d.shiftOrders.held || 0) + ' 笔 · 赊账 ' + (d.shiftOrders.credit || 0) + ' 笔 · 退款单 ' + (d.shiftOrders.refunded || 0) + ' 笔\n' +
       '--------------------------------\n' +
       '现金实点请当面清点核对后填写，系统数字为收款流水口径。';
@@ -95,6 +115,16 @@ Page({
     });
   },
 
+  onUnload: function () {
+
+    // 统一清理本页可能存在的 timer 句柄与网络监听（utils/page-cleanup）
+
+    require('../../utils/page-cleanup').cleanup(this);
+    this._staffBusy = false; // N5：请求在途时卸载，释放写操作锁
+
+  },
+
+
   onLoad: function () {
     this.applySkinClass(app.resolveSkin());
   },
@@ -113,14 +143,21 @@ Page({
     var self = this;
     app.request({ url: '/ops/shift-summary' })
       .then(function (d) {
-        var chans = (d && d.channels) || [];
-        var total = (d && d.received_total) || 0;
+        var chans = ((d && d.channels) || []).map(function (c) {
+          return Object.assign({}, c, { amountText: fmt.money(Number(c.amount) || 0) });
+        });
+        var total = Number(d && d.received_total) || 0;
+        var refund = Number(d && d.refund_total) || 0;
+        var net = Number(d && d.net_total) || 0;
         self.setData({
           shiftDate: (d && d.date) || '',
           shiftChannels: chans,
           shiftReceived: total,
-          shiftRefund: (d && d.refund_total) || 0,
-          shiftNet: (d && d.net_total) || 0,
+          shiftRefund: refund,
+          shiftNet: net,
+          shiftReceivedText: fmt.money(total),
+          shiftRefundText: fmt.money(refund),
+          shiftNetText: fmt.money(net),
           shiftOrders: (d && d.orders) || {},
           shiftEmpty: chans.length === 0,
         });
@@ -134,13 +171,15 @@ Page({
     if (!d.shiftChannels || !d.shiftChannels.length) {
       wx.showToast({ title: '今日还没有收款', icon: 'none' }); return;
     }
+    // 金额统一 fmt.money（千分位 + 两位小数）：这是要粘给帮工对现金箱的
+    // 钱数凭据，12.3 → ¥12.30、1234.5 → ¥1,234.50，与全工程金额口径一致
     var lines = ['【千摊智脑 · 交接班对账】' + d.shiftDate];
     d.shiftChannels.forEach(function (c) {
-      lines.push(c.label + '：¥' + (Math.round(c.amount * 100) / 100) + '（' + c.count + ' 笔）'
-        + (c.refunded > 0 ? '，退款 ¥' + c.refunded : ''));
+      lines.push(c.label + '：¥' + fmt.money(c.amount) + '（' + c.count + ' 笔）'
+        + (c.refunded > 0 ? '，退款 ¥' + fmt.money(c.refunded) : ''));
     });
-    lines.push('收款合计 ¥' + d.shiftReceived + (d.shiftRefund > 0 ? '，退款 ¥' + d.shiftRefund : ''));
-    lines.push('实收净额 ¥' + d.shiftNet);
+    lines.push('收款合计 ¥' + fmt.money(d.shiftReceived) + (d.shiftRefund > 0 ? '，退款 ¥' + fmt.money(d.shiftRefund) : ''));
+    lines.push('实收净额 ¥' + fmt.money(d.shiftNet));
     var o = d.shiftOrders || {};
     lines.push('挂单 ' + (o.held || 0) + ' 笔 · 赊账 ' + (o.credit || 0) + ' 笔 · 退款 ' + (o.refunded || 0) + ' 笔');
     wx.setClipboardData({
@@ -151,6 +190,8 @@ Page({
 
   /** 加载员工列表 + 角色定义 */
   onPullDownRefresh: function () {
+    this.loadShiftSummary();
+    this.loadInactive();
     this.loadAll().then(function () { wx.stopPullDownRefresh(); }, function () { wx.stopPullDownRefresh(); });
   },
 
@@ -163,7 +204,7 @@ Page({
     ]).then(function (results) {
       var staffData = results[0];
       var rolesData = results[1];
-      if (!staffData && !rolesData) {
+      if (!Array.isArray(staffData)) {
         self.setData({ loading: false, loadError: true });
         return;
       }
@@ -180,8 +221,16 @@ Page({
       if (roleOptions.length === 0) {
         roleOptions = FORM_ROLES.map(function (r) { return { role: r, label: ROLE_LABELS[r] || r }; });
       }
+      // WXML 不再写 (name||'工').slice(0,1)：3.18.0 编译器对 {{}} 内方法调用
+      // 报 unexpected token `.`，姓氏首字在此预计算（initial）。
+      var withInitial = (Array.isArray(staffData) ? staffData : []).map(function (s) {
+        var copy = {};
+        for (var k in s) copy[k] = s[k];
+        copy.initial = (s.name || '工').slice(0, 1);
+        return copy;
+      });
       self.setData({
-        staffList: Array.isArray(staffData) ? staffData : [],
+        staffList: withInitial,
         roles: roles,
         roleOptions: roleOptions,
         roleOptionsReady: true,
@@ -197,7 +246,12 @@ Page({
     app.request({ url: '/staff?include_inactive=true' })
       .then(function (data) {
         var all = Array.isArray(data) ? data : [];
-        var inactive = all.filter(function (s) { return s.is_active === false; });
+        var inactive = all.filter(function (s) { return s.is_active === false; }).map(function (s) {
+          var copy = {};
+          for (var k in s) copy[k] = s[k];
+          copy.initial = (s.name || '工').slice(0, 1);
+          return copy;
+        });
         self.setData({
           inactiveList: inactive,
           inactiveCount: inactive.length,
@@ -220,19 +274,22 @@ Page({
     var sid = e.currentTarget.dataset.id;
     var staff = this.data.inactiveList.find(function (s) { return s.staff_id === sid; });
     var name = staff ? staff.name : '该员工';
-    wx.showModal({
+    // N5：恢复是写操作，确认回调连点会重复 PUT（同 trace._batchBusy 实例锁）
+    if (this._staffBusy) return;
+    ui.confirm({
       title: '确认恢复',
       content: '恢复后 ' + name + ' 可重新进行操作。确定吗？',
-      success: function (res) {
-        if (!res.confirm) return;
-        app.request({ url: '/staff/' + sid, method: 'PUT', data: { is_active: true } })
-          .then(function () {
-            wx.showToast({ title: '已恢复 ' + name, icon: 'success' });
-            self.loadInactive();
-            self.loadAll();
-          })
-          .catch(function () { /* app.request 已弹 toast，无需重复 */ });
-      }
+    }).then(function (ok) {
+      if (!ok || self._staffBusy) return;
+      self._staffBusy = true;
+      app.request({ url: '/staff/' + sid, method: 'PUT', data: { is_active: true } })
+        .then(function () {
+          self._staffBusy = false;
+          wx.showToast({ title: '已恢复 ' + name, icon: 'success' });
+          self.loadInactive();
+          self.loadAll();
+        })
+        .catch(function (err) { self._staffBusy = false; self._writeFail(err, '恢复'); });
     });
   },
 
@@ -267,14 +324,7 @@ Page({
 
   onFormField: function (e) {
     var field = e.currentTarget.dataset.field;
-    var val;
-    // picker 组件: value 是索引，需要映射到 roleOptions 里对应的角色值
-    if (field === 'role' && e.detail && e.detail.value !== undefined && typeof e.detail.value === 'number') {
-      var opts = this.data.roleOptions;
-      val = (opts[e.detail.value] && opts[e.detail.value].role) || 'cashier';
-    } else {
-      val = e.detail.value !== undefined ? e.detail.value : e.currentTarget.dataset.val;
-    }
+    var val = e.detail.value !== undefined ? e.detail.value : e.currentTarget.dataset.val;
     var up = {};
     up['form.' + field] = val;
     // 编辑模式下用户改了 PIN 输入框，重置 formPinCleared 标记
@@ -282,6 +332,26 @@ Page({
       up.formPinCleared = false;
     }
     this.setData(up);
+  },
+
+  /** 角色单选：picker 迁移到 ui.pickFrom（选项来自 /staff/roles 动态清单） */
+  onRolePick: function () {
+    var self = this;
+    var opts = this.data.roleOptions || [];
+    var options = opts.map(function (o) {
+      return { label: o.label || o.role, value: o.role };
+    });
+    if (!options.length) { ui.toast('角色清单加载中，请稍后'); return Promise.resolve(null); }
+    return ui.pickFrom({
+      title: '选择员工角色',
+      options: options,
+      value: this.data.form.role,
+      searchable: false,
+    }).then(function (r) {
+      if (!r) return null;
+      self.setData({ 'form.role': r.value });
+      return null;
+    });
   },
 
   /** 编辑模式下显式清空已有 PIN：标记 formPinCleared=true 并清空输入框 */
@@ -313,7 +383,8 @@ Page({
 
     var url = this.data.formMode === 'create' ? '/staff' : '/staff/' + this.data.formStaffId;
     var method = this.data.formMode === 'create' ? 'POST' : 'PUT';
-    var body = { name: form.name.trim(), phone: form.phone || undefined, role: form.role };
+    var phoneTrim = (form.phone || '').trim();
+    var body = { name: form.name.trim(), phone: phoneTrim || undefined, role: form.role };
     // 编辑模式下：
     //  - 用户输入了新 PIN：传新值；
     //  - 用户点了"清空 PIN"按钮：传 pin_code='' 显式清空（区别于"不改"）；
@@ -332,10 +403,10 @@ Page({
         self.setData({ formVisible: false, formSubmitting: false });
         self.loadAll();
       })
-      .catch(function () {
-        // app.request 在 business_error 时已弹后端 msg toast（app.js:273），
-        // 这里再读 err.message 也是 undefined，避免双 toast，仅恢复按钮状态。
+      .catch(function (err) {
+        // N5：失败保留表单与已填内容，仅恢复按钮状态；网络/401/403 由 _writeFail 补可操作引导
         self.setData({ formSubmitting: false });
+        self._writeFail(err, self.data.formMode === 'create' ? '添加' : '更新');
       });
   },
 
@@ -345,20 +416,25 @@ Page({
     var sid = e.currentTarget.dataset.id;
     var staff = this.data.staffList.find(function (s) { return s.staff_id === sid; });
     var name = staff ? staff.name : '该员工';
-    wx.showModal({
+    // N5：停用是破坏性写操作，确认回调连点会重复 DELETE
+    if (this._staffBusy) return;
+    ui.danger({
       title: '确认停用',
       content: '停用后 ' + name + ' 将无法进行任何操作。可在"已停用"列表恢复。确定吗？',
-      confirmColor: '#d93a2b',
-      success: function (res) {
-        if (!res.confirm) return;
-        app.request({ url: '/staff/' + sid, method: 'DELETE' })
-          .then(function () {
-            wx.showToast({ title: '已停用 ' + name, icon: 'success' });
-            self.loadAll();
-            if (self.data.showInactive) self.loadInactive();
-          })
-          .catch(function () { /* app.request 已弹 toast */ });
-      }
+      consequence: '停用后 ' + name + ' 将无法登录并进行任何操作，需到「已停用」列表手动恢复。',
+      confirmText: '确定',
+      cancelText: '取消',
+    }).then(function (ok) {
+      if (!ok || self._staffBusy) return;
+      self._staffBusy = true;
+      app.request({ url: '/staff/' + sid, method: 'DELETE' })
+        .then(function () {
+          self._staffBusy = false;
+          wx.showToast({ title: '已停用 ' + name, icon: 'success' });
+          self.loadAll();
+          if (self.data.showInactive) self.loadInactive();
+        })
+        .catch(function (err) { self._staffBusy = false; self._writeFail(err, '停用'); });
     });
   },
 

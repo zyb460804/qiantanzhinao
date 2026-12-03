@@ -2,7 +2,12 @@
   "usingComponents": {
     "icon": "/components/icon/icon",
     "mascot": "/components/mascot/mascot",
-    "daily-report": "/components/daily-report/daily-report"
+    "daily-report": "/components/daily-report/daily-report",
+    "t-notice-bar": "tdesign-miniprogram/notice-bar/notice-bar",
+    "t-progress": "tdesign-miniprogram/progress/progress",
+    "t-button": "tdesign-miniprogram/button/button",
+    "t-tag": "tdesign-miniprogram/tag/tag",
+    "t-badge": "tdesign-miniprogram/badge/badge"
   },
   "navigationBarTitleText": "千摊智脑",
   "enablePullDownRefresh": true

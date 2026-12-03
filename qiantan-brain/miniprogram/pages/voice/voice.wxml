@@ -13,7 +13,7 @@
         <text class="v5-count-label">笔今天</text>
       </view>
     </view>
-    <view class="elder-toggle-chip {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
+    <view class="elder-toggle-chip hit-44-sq {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
       <text>{{elderMode ? '✓ 大字' : 'Aa'}}</text>
     </view>
   </view>
@@ -21,8 +21,8 @@
   <!-- ①' 记账 / 问经营 双态切换（语音问经营 2026-11）：只切提示与话术，
        两种模式都由后端意图分流决定渲染军师卡还是记账确认卡 -->
   <view class="v5-intent-switch">
-    <view class="v5-intent-btn {{!askMode ? 'active' : ''}}" bindtap="switchToLedgerMode"><text>记一笔账</text></view>
-    <view class="v5-intent-btn {{askMode ? 'active ask' : ''}}" bindtap="switchToAskMode"><text>问经营</text></view>
+    <view class="v5-intent-btn hit-44 {{!askMode ? 'active' : ''}}" bindtap="switchToLedgerMode"><text>记一笔账</text></view>
+    <view class="v5-intent-btn hit-44 {{askMode ? 'active ask' : ''}}" bindtap="switchToAskMode"><text>问经营</text></view>
   </view>
 
   <!-- ② 录音舞台 · 首屏主角（语音模式） -->
@@ -56,10 +56,10 @@
       <text class="stage-tip active" wx:elif="{{askMode && advisorAnswer}}">军师答好了，答案在下面</text>
       <text class="stage-tip active" wx:else>正在把你的话整理成账目</text>
 
-      <view class="upload-progress" wx:if="{{state === 'uploading' && uploadProgress > 0 && uploadProgress < 100}}">
+      <view class="upload-progress" wx:if="{{state === 'uploading' && uploadProgress > 0 && 100 > uploadProgress}}">
         <view class="upload-progress-bar" style="width:{{uploadProgress}}%"></view>
       </view>
-      <view class="dialect-chip" bindtap="chooseDialect" wx:if="{{state === 'idle'}}">方言：{{dialectLabel}}</view>
+      <view class="dialect-chip hit-44" bindtap="chooseDialect" wx:if="{{state === 'idle'}}">方言：{{dialectLabel}}</view>
     </view>
   </block>
 
@@ -94,10 +94,10 @@
 
   <!-- ③ 模式分段（舞台之下的轻量切换） -->
   <view class="v5-mode-switch">
-    <view class="v5-mode-btn {{mode === 'voice' ? 'active' : ''}}" bindtap="switchToVoice">
+    <view class="v5-mode-btn hit-44 {{mode === 'voice' ? 'active' : ''}}" bindtap="switchToVoice">
       <icon name="mic" size="30" color="{{mode==='voice' ? '#fff' : 'var(--muted)'}}" /><text>说话记</text>
     </view>
-    <view class="v5-mode-btn {{mode === 'text' ? 'active' : ''}}" bindtap="switchToText">
+    <view class="v5-mode-btn hit-44 {{mode === 'text' ? 'active' : ''}}" bindtap="switchToText">
       <icon name="leaf" size="30" color="{{mode==='text' ? '#fff' : 'var(--muted)'}}" /><text>打字记</text>
     </view>
   </view>
@@ -142,6 +142,7 @@
         <view class="qa-actions-row" wx:if="{{advisorAnswer.route}}">
           <button class="qa-action-btn" bindtap="goAskRoute">{{advisorAnswer.routeLabel}}</button>
         </view>
+        <text class="qa-ai-disclaimer" wx:if="{{!advisorAnswer.fallback && !advisorAnswer.demo}}">本回答由 AI 生成，仅供参考</text>
         <view class="qa-ask-again" bindtap="sayAgain"><text>再问一句</text></view>
       </view>
     </view>
@@ -164,13 +165,17 @@
   <block wx:if="{{parsedEvents && parsedEvents.length > 1 && showRecords}}">
     <view class="multi-item {{item._confirmed ? 'done' : ''}}" wx:for="{{parsedEvents}}" wx:key="_key">
       <view class="multi-item-head">
-        <text class="multi-item-tag {{item._confirmed ? 'ok' : ''}}">{{item._confirmed ? '已入账' : '第' + (index + 1) + '笔'}}</text>
+        <t-tag theme="{{item._confirmed ? 'success' : 'primary'}}" variant="{{item._confirmed ? 'dark' : 'light'}}" size="medium">
+          {{item._confirmed ? '已入账' : '第' + (index + 1) + '笔'}}
+        </t-tag>
       </view>
       <view class="time-hint" wx:if="{{item.time_hint}}"><text>检测到『{{item.time_hint}}』：将记入今天，如需修改日期请到记录页处理</text></view>
       <record-card record="{{item}}" show-actions="{{!item._confirmed}}" bind:confirm="confirmRecord" bind:correct="correctAndConfirm" />
       <view class="word-suggest" wx:if="{{!item._confirmed && !item.product && item.product_word}}">
         <text class="word-suggest-label">没认出这个商品，是不是：</text>
-        <view class="word-suggest-chip" bindtap="pickSuggestedProduct" data-name="{{item.product_word}}" data-record="{{item}}">{{item.product_word}}</view>
+        <t-tag theme="primary" variant="light" size="medium" bindtap="pickSuggestedProduct" data-name="{{item.product_word}}" data-record="{{item}}" custom-class="hit-44">
+          {{item.product_word}}
+        </t-tag>
       </view>
     </view>
   </block>
@@ -181,55 +186,80 @@
     <record-card record="{{parsed}}" show-actions="{{showRecords}}" bind:confirm="confirmRecord" bind:correct="correctAndConfirm" />
     <view class="word-suggest" wx:if="{{showRecords && !parsed.product && parsed.product_word}}">
       <text class="word-suggest-label">没认出这个商品，是不是：</text>
-      <view class="word-suggest-chip" bindtap="pickSuggestedProduct" data-name="{{parsed.product_word}}" data-record="{{parsed}}">{{parsed.product_word}}</view>
+      <t-tag theme="primary" variant="light" size="medium" bindtap="pickSuggestedProduct" data-name="{{parsed.product_word}}" data-record="{{parsed}}" custom-class="hit-44">
+        {{parsed.product_word}}
+      </t-tag>
     </view>
   </block>
 
-  <!-- 页内纠错卡：商品 chips 点选 + 数字键盘 + 重说这一项 -->
-  <view class="cp" wx:if="{{correction}}">
-    <view class="cp-head">
-      <view><text class="cp-title">改一改这笔账</text></view>
-      <text class="cp-close" bindtap="closeCorrection">收起</text>
-    </view>
-    <view class="cp-field">
-      <text class="cp-label">这笔账的类型</text>
-      <view class="cp-types">
-        <view class="cp-type {{correction.event_type === item.value ? 'active' : ''}}" wx:for="{{typeOptions}}" wx:key="value" data-value="{{item.value}}" bindtap="pickTypeChip">{{item.label}}</view>
-      </view>
-    </view>
-    <view class="cp-field" wx:if="{{correction.event_type !== 'credit'}}">
-      <text class="cp-label">商品（点一下就选好）</text>
-      <view class="cp-chips" wx:if="{{correction.candidates.length > 0}}">
-        <view class="cp-chip {{correction.product === item ? 'active' : ''}}" wx:for="{{correction.candidates}}" wx:key="*this" data-name="{{item}}" bindtap="pickProductChip">{{item}}</view>
-      </view>
-      <input class="cp-input cp-input-text" type="text" value="{{correction.product}}" placeholder="列表没有？在这里改" bindinput="onCorrectProduct" />
-    </view>
-    <view class="cp-field" wx:if="{{correction.event_type === 'credit'}}">
-      <text class="cp-label">客户名（赊账/回款给谁）</text>
-      <input class="cp-input cp-input-text" type="text" value="{{correction.party}}" placeholder="如：老王" bindinput="onCorrectParty" />
-    </view>
-    <view class="cp-grid">
-      <view class="cp-field" wx:if="{{correction.event_type !== 'credit'}}">
-        <text class="cp-label">数量</text>
-        <view class="cp-input-wrap">
-          <input class="cp-input" type="digit" value="{{correction.quantity}}" placeholder="0" bindinput="onCorrectQuantity" />
-          <text class="cp-unit">{{correction.unit || '斤'}}</text>
+  <!-- 小票撕边底抽卡片（t-popup + ticket-card）：商品 chips 点选 + t-stepper + 重说这一项 -->
+  <t-popup visible="{{!!correction}}" placement="bottom" bind:visible-change="onPopupVisibleChange">
+    <view class="cp-sheet card card--ticket" wx:if="{{correction}}">
+      <view class="ticket-header cp-head">
+        <view class="row" style="align-items: center; gap: 8rpx;">
+          <view class="stamp" style="font-size:18rpx; padding:2rpx 10rpx;">FEFO 修正</view>
+          <text class="ticket-title cp-title">改一改这笔账</text>
         </view>
+        <view class="cp-close hit-44" bindtap="closeCorrection">✕</view>
       </view>
+      <view class="ticket-dashed-line"></view>
+
       <view class="cp-field">
-        <text class="cp-label">金额</text>
-        <view class="cp-input-wrap">
-          <input class="cp-input" type="digit" value="{{correction.amount}}" placeholder="0" bindinput="onCorrectAmount" />
-          <text class="cp-unit">元</text>
+        <text class="cp-label">这笔账的类型</text>
+        <view class="cp-types">
+          <t-tag wx:for="{{typeOptions}}" wx:key="value" data-value="{{item.value}}" bindtap="pickTypeChip"
+                 theme="{{correction.event_type === item.value ? 'primary' : 'default'}}"
+                 variant="{{correction.event_type === item.value ? 'dark' : 'light'}}"
+                 size="large" custom-class="hit-44 cp-type-t-tag">
+            {{item.label}}
+          </t-tag>
         </view>
       </view>
+
+      <view class="cp-field" wx:if="{{correction.event_type !== 'credit'}}">
+        <text class="cp-label">商品品类（智能推荐，点选即选）</text>
+        <view class="cp-chips" wx:if="{{correction.candidates.length > 0}}">
+          <t-tag wx:for="{{correction.candidates}}" wx:key="*this" data-name="{{item}}" bindtap="pickProductChip"
+                 theme="{{correction.product === item ? 'primary' : 'default'}}"
+                 variant="{{correction.product === item ? 'dark' : 'light'}}"
+                 size="large" custom-class="hit-44 cp-chip-t-tag">
+            {{item}}
+          </t-tag>
+        </view>
+        <input class="cp-input cp-input-text" type="text" value="{{correction.product}}" placeholder="列表没有？在这里改" bindinput="onCorrectProduct" />
+      </view>
+
+      <view class="cp-field" wx:if="{{correction.event_type === 'credit'}}">
+        <text class="cp-label">客户名（赊账/回款给谁）</text>
+        <input class="cp-input cp-input-text" type="text" value="{{correction.party}}" placeholder="如：老王" bindinput="onCorrectParty" />
+      </view>
+
+      <view class="cp-grid">
+        <view class="cp-field" wx:if="{{correction.event_type !== 'credit'}}">
+          <text class="cp-label">数量 ({{correction.unit || '斤'}})</text>
+          <view class="cp-stepper-wrap">
+            <t-stepper value="{{correction.quantity}}" min="0" step="{{0.5}}" integer="{{false}}" theme="filled" size="large" bind:change="onStepperQuantityChange" custom-class="hit-44 cp-t-stepper" />
+          </view>
+        </view>
+        <view class="cp-field">
+          <text class="cp-label">金额</text>
+          <view class="cp-input-wrap">
+            <input class="cp-input" type="digit" value="{{correction.amount}}" placeholder="0.00" bindinput="onCorrectAmount" />
+            <text class="cp-unit">元</text>
+          </view>
+        </view>
+      </view>
+
+      <view class="cp-respeak hit-44 {{state === 'respeaking' ? 'on' : ''}}" bindtap="toggleRespeak">
+        <icon name="mic" size="30" color="{{state === 'respeaking' ? 'var(--tomato)' : 'var(--green-700)'}}" />
+        <text>{{state === 'respeaking' ? '正在说…说完点这里' : '重说这一项'}}</text>
+      </view>
+
+      <t-button theme="primary" size="large" block="{{true}}" bindtap="submitCorrection" disabled="{{correction.submitting}}" custom-class="cp-submit-t-btn">
+        保存并确认
+      </t-button>
     </view>
-    <view class="cp-respeak {{state === 'respeaking' ? 'on' : ''}}" bindtap="toggleRespeak">
-      <icon name="mic" size="30" color="{{state === 'respeaking' ? 'var(--tomato)' : 'var(--green-700)'}}" />
-      <text>{{state === 'respeaking' ? '正在说…说完点这里' : '重说这一项'}}</text>
-    </view>
-    <button class="btn-primary cp-submit" bindtap="submitCorrection" disabled="{{correction.submitting}}">保存并确认</button>
-  </view>
+  </t-popup>
 
   <view class="error-panel" wx:if="{{state === 'error'}}">
     <icon name="bulb" size="40" color="var(--red)" />
@@ -257,9 +287,17 @@
         <text class="recent-amount" wx:if="{{item.status === 'confirmed' && item.total_amount}}">¥{{item.total_amount}}</text>
       </view>
       <view class="recent-status">
-        <text class="recent-tag {{item.status === 'confirmed' ? 'tag-green' : item.status === 'voided' ? 'tag-red' : 'tag-amber'}}">{{item.status === 'confirmed' ? '已记账' : item.status === 'voided' ? '已撤销' : '待确认'}}</text>
-        <text class="void-btn" wx:if="{{item.status === 'confirmed' && canVoid}}" bindtap="voidRecord" data-id="{{item.id}}">撤销</text>
+        <t-tag theme="{{item.status === 'confirmed' ? 'success' : item.status === 'voided' ? 'danger' : 'warning'}}" variant="light" size="small">
+          {{item.status === 'confirmed' ? '已记账' : item.status === 'voided' ? '已撤销' : '待确认'}}
+        </t-tag>
+        <text class="void-btn hit-44" wx:if="{{item.status === 'confirmed' && canVoid}}" bindtap="voidRecord" data-id="{{item.id}}">撤销</text>
       </view>
     </view>
   </view>
+  <t-empty wx:else description="还没有记账记录">
+    <mascot slot="image" size="md" mood="idle" />
+    <view slot="description" class="empty-desc">按住上方话筒说一句，比如「今天卖了白菜 30 斤」</view>
+  </t-empty>
 </view>
+
+<ui-host id="ui-host" />

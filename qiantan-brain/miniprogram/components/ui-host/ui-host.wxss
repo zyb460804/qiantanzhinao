@@ -1,0 +1,70 @@
+/* 交互宿主 v6.0 —— 视觉仍由「鲜 · 晨光菜市」L1 令牌驱动，不写裸色值 */
+.uih-field {
+  padding: 8rpx 8rpx 4rpx;
+}
+.uih-field__input {
+  width: 100%;
+  min-height: 88rpx;
+  padding: 18rpx 20rpx;
+  box-sizing: border-box;
+  background: var(--paper-2);
+  border: 2rpx solid var(--line);
+  border-radius: var(--r-md);
+  color: var(--ink);
+  font-size: var(--fs-base);
+}
+.uih-field__ph { color: var(--muted); }
+
+.uih-sheet {
+  background: var(--paper);
+  border-radius: var(--r-lg) var(--r-lg) 0 0;
+  padding: 0 0 40rpx;
+  color: var(--ink);
+}
+.uih-sheet__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 28rpx 32rpx 20rpx;
+  border-bottom: 2rpx solid var(--line-soft);
+}
+.uih-sheet__title {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+}
+.uih-sheet__close {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  padding: 8rpx 12rpx;
+}
+.uih-search { padding: 20rpx 32rpx 8rpx; }
+.uih-search__input {
+  width: 100%;
+  min-height: 76rpx;
+  padding: 14rpx 20rpx;
+  box-sizing: border-box;
+  background: var(--paper-2);
+  border: 2rpx solid var(--line);
+  border-radius: var(--r-md);
+  color: var(--ink);
+  font-size: var(--fs-base);
+}
+.uih-sheet__list { max-height: 720rpx; padding: 8rpx 0; }
+.uih-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 96rpx;
+  padding: 20rpx 32rpx;
+  border-bottom: 2rpx solid var(--line-soft);
+}
+.uih-opt__label { font-size: var(--fs-base); color: var(--ink); }
+.uih-opt.is-danger .uih-opt__label { color: var(--tomato); }
+.uih-opt__hint { font-size: var(--fs-sm); color: var(--muted); }
+.uih-sheet__none {
+  padding: 48rpx 0;
+  text-align: center;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}

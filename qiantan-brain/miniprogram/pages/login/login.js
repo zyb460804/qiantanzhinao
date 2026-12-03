@@ -10,9 +10,18 @@ Page({
     stallName: '',   // 上次登录的摊位名，提示「进入哪个摊位」
   },
 
+  onUnload: function () {
+
+    // 统一清理本页可能存在的 timer 句柄与网络监听（utils/page-cleanup）
+
+    require('../../utils/page-cleanup').cleanup(this);
+
+  },
+
+
   onLoad: function () {
     this.setData({ showDemoHint: this._isDevEnv() });
-    this.setData({ uiDark: app.globalData.theme === 'dark', elderMode: !!app.globalData.elderMode });
+    this.setData({ uiDark: app.globalData.theme === 'dark', elderMode: !!app.globalData.elderMode, reduce: !!(app.globalData && app.globalData.reduceMotion) });
     // 已有登录态（重编译后 storage 保留）→ 直接进首页，不困在登录页
     if (app.globalData.accessToken) {
       wx.switchTab({ url: '/pages/index/index' });
@@ -23,6 +32,10 @@ Page({
       stallName: wx.getStorageSync('lastMerchantName') || '',
       username: wx.getStorageSync('loginAccount') || '',
     });
+  },
+
+  onShow: function () {
+    this.setData({ uiDark: app.globalData.theme === 'dark', elderMode: !!app.globalData.elderMode, reduce: !!(app.globalData && app.globalData.reduceMotion) });
   },
 
   onField: function (e) {

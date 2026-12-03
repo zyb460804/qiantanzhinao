@@ -11,35 +11,32 @@
 
   <!-- Loading -->
   <view wx:if="{{loading}}" class="sd-skeleton">
-    <view wx:for="{{[1,2,3]}}" wx:key="*this" class="skel-card">
-      <view class="sk-line w60"></view>
-      <view class="sk-line w40"></view>
-      <view class="sk-line w80"></view>
+    <view class="skel-card" style="padding: 32rpx; background: var(--paper); border-radius: var(--r-lg); border: 1.5rpx solid var(--ring);">
+      <t-skeleton theme="paragraph" rowCol="{{[{ width: '60%' }, { width: '40%' }, { width: '80%' }, { width: '100%' }]}}" loading="{{true}}"></t-skeleton>
     </view>
   </view>
 
   <!-- 加载失败 -->
   <view wx:elif="{{loadError}}" class="empty-state surface">
-    <mascot size="md" mood="think"/>
-    <text class="empty-title">供应商详情加载失败</text>
-    <text class="empty-desc">请检查网络后重试</text>
-    <button class="btn-primary empty-action" bindtap="retryDetail">重新加载</button>
+    <t-empty icon="error-circle" description="供应商详情加载失败">
+      <t-button slot="action" theme="primary" size="medium" bindtap="retryDetail">重新加载</t-button>
+    </t-empty>
   </view>
 
   <block wx:elif="{{supplier}}">
 
     <!-- 供应商卡片（原列表展开卡整卡搬迁：头部摘要 + 各详情区块） -->
-    <view class="supplier-card {{supplier.is_blacklisted ? 'blacklisted' : ''}}">
+    <view class="supplier-card card card--ticket {{supplier.is_blacklisted ? 'blacklisted' : ''}}">
 
       <!-- 卡片头部 -->
       <view class="sup-card-head">
         <view class="sup-card-left">
-          <view class="sup-avatar {{supplier._scoreColor}}">{{supplier.name.slice(0, 1)}}</view>
+          <t-avatar size="large" shape="round" style="--td-avatar-bg-color: var(--green-600); color: #fff;">{{fmt.initial(supplier.name)}}</t-avatar>
           <view class="sup-card-info">
             <view class="sup-card-title-row">
               <text class="sup-name">{{supplier.name}}</text>
-              <text wx:if="{{supplier.is_blacklisted}}" class="tag tag-tomato">黑名单</text>
-              <text wx:if="{{supplier.composite_score != null}}" class="sup-score-chip {{supplier._scoreColor}}">{{fmt.fixed(supplier.composite_score, 1)}}分</text>
+              <t-tag wx:if="{{supplier.is_blacklisted}}" theme="danger" variant="light">黑名单</t-tag>
+              <t-tag wx:if="{{supplier.composite_score != null}}" theme="{{supplier.composite_score >= 80 ? 'primary' : supplier.composite_score >= 60 ? 'warning' : 'danger'}}" variant="light">{{fmt.fixed(supplier.composite_score, 1)}}分</t-tag>
             </view>
             <view class="sup-card-meta">
               <text wx:if="{{supplier.business_category}}">{{supplier.business_category}}</text>
@@ -48,7 +45,7 @@
           </view>
         </view>
         <view class="sup-card-right">
-          <text class="sup-balance {{supplier.current_balance > 0 ? 'warn' : ''}}">{{supplier.current_balance > 0 ? '欠¥' + fmt.fixed(supplier.current_balance, 0) : '已结清'}}</text>
+          <t-tag theme="{{supplier.current_balance > 0 ? 'warning' : 'primary'}}" variant="outline">{{supplier.current_balance > 0 ? '欠¥' + fmt.fixed(supplier.current_balance, 0) : '已结清'}}</t-tag>
         </view>
       </view>
 
@@ -93,10 +90,7 @@
         <view class="detail-section" wx:if="{{supplier.composite_score != null}}">
           <text class="detail-section-title">质量评分</text>
           <view class="score-bar-wrap">
-            <view class="score-bar">
-              <view class="score-fill {{supplier._scoreColor}}" style="width: {{supplier.composite_score}}%;"></view>
-            </view>
-            <text class="score-bar-label">{{supplier._scoreLabel}} · {{fmt.fixed(supplier.composite_score, 1)}}分</text>
+            <t-progress percentage="{{supplier.composite_score > 100 ? 100 : supplier.composite_score}}" color="{{supplier.composite_score >= 80 ? '#1B7A44' : supplier.composite_score >= 60 ? '#D99A26' : '#CB3122'}}" label="{{supplier._scoreLabel}} · {{fmt.fixed(supplier.composite_score, 1)}}分"></t-progress>
           </view>
           <view class="detail-grid">
             <view class="detail-item">
@@ -116,17 +110,17 @@
               <text class="detail-value">{{supplier.on_time_rate != null ? fmt.fixed(supplier.on_time_rate, 1) + '%' : '—'}}</text>
             </view>
           </view>
-          <button class="btn-sm btn-secondary" data-id="{{supplier.supplier_id}}" bindtap="recalculateScore" loading="{{scoringId === supplier.supplier_id}}">
+          <t-button theme="light" size="small" style="margin-top: 16rpx;" data-id="{{supplier.supplier_id}}" bindtap="recalculateScore" loading="{{scoringId === supplier.supplier_id}}">
             重新计算评分
-          </button>
+          </t-button>
         </view>
 
         <view class="detail-section" wx:elif="{{!supplier.is_blacklisted}}">
           <text class="detail-section-title">质量评分</text>
           <text class="muted" style="font-size:24rpx;">暂无采购记录，无法评分</text>
-          <button class="btn-sm btn-secondary" style="margin-top:12rpx;" data-id="{{supplier.supplier_id}}" bindtap="recalculateScore" loading="{{scoringId === supplier.supplier_id}}">
+          <t-button theme="light" size="small" style="margin-top:12rpx;" data-id="{{supplier.supplier_id}}" bindtap="recalculateScore" loading="{{scoringId === supplier.supplier_id}}">
             尝试计算评分
-          </button>
+          </t-button>
         </view>
 
         <!-- 关联商品 -->
@@ -145,7 +139,7 @@
                 <text class="prod-price" wx:if="{{item.last_price}}">¥{{fmt.fixed(item.last_price, 2)}}</text>
                 <text class="prod-moq" wx:if="{{item.min_order_qty}}">起订{{fmt.fixed(item.min_order_qty, 1)}}</text>
               </view>
-              <text class="prod-remove" data-id="{{item.id}}" bindtap="removeProd">解除</text>
+              <t-button theme="danger" variant="text" size="extra-small" data-id="{{item.id}}" bindtap="removeProd">解除</t-button>
             </view>
           </view>
         </view>
@@ -163,17 +157,17 @@
               <text class="detail-value">{{supplier.total_orders || 0}} 笔</text>
             </view>
           </view>
-          <button class="btn-sm btn-secondary sd-stmt-btn" data-id="{{supplier.supplier_id}}" bindtap="viewStatement">查看对账单</button>
+          <t-button theme="light" size="medium" block="{{true}}" style="margin-top: 16rpx;" data-id="{{supplier.supplier_id}}" bindtap="viewStatement">查看对账单</t-button>
         </view>
 
         <!-- 操作按钮（原展开区操作按钮，编辑留在供应商主页） -->
         <view class="detail-actions">
-          <button class="btn-sm btn-secondary" data-id="{{supplier.supplier_id}}" data-name="{{supplier.name}}" bindtap="openOrderSheetModal">微信订货函</button>
-          <button class="btn-sm btn-primary btn-sm" data-id="{{supplier.supplier_id}}" bindtap="goPurchase">去采购</button>
-          <button class="btn-sm {{supplier.is_blacklisted ? 'btn-secondary' : 'btn-ghost'}}" data-id="{{supplier.supplier_id}}" bindtap="toggleBlacklist">
+          <t-button theme="light" size="small" data-id="{{supplier.supplier_id}}" data-name="{{supplier.name}}" bindtap="openOrderSheetModal">订货意向函</t-button>
+          <t-button theme="primary" size="small" data-id="{{supplier.supplier_id}}" bindtap="goPurchase">去采购</t-button>
+          <t-button theme="{{supplier.is_blacklisted ? 'light' : 'danger'}}" variant="outline" size="small" data-id="{{supplier.supplier_id}}" bindtap="toggleBlacklist">
             {{supplier.is_blacklisted ? '移出黑名单' : '加入黑名单'}}
-          </button>
-          <button class="btn-sm btn-ghost" style="color:var(--tomato);" data-id="{{supplier.supplier_id}}" data-name="{{supplier.name}}" bindtap="deactivateSupplier">停用</button>
+          </t-button>
+          <t-button theme="danger" variant="text" size="small" data-id="{{supplier.supplier_id}}" data-name="{{supplier.name}}" bindtap="deactivateSupplier">停用</t-button>
         </view>
 
       </view>
@@ -190,7 +184,7 @@
 
       <view class="form-field">
         <text class="form-label">商品搜索</text>
-        <input class="form-input" value="{{skuSearchKeyword}}" bindinput="onSkuSearch" placeholder="搜索商品名称…" placeholder-class="form-placeholder" />
+        <t-search value="{{skuSearchKeyword}}" placeholder="搜索商品名称…" shape="round" bind:change="onSkuSearch" bind:clear="onSkuSearchClear" />
       </view>
 
       <!-- SKU列表 -->
@@ -216,8 +210,8 @@
       </view>
 
       <view class="picker-actions">
-        <button class="btn-secondary" bindtap="closeProdForm">取消</button>
-        <button class="btn-primary" bindtap="saveProd" loading="{{prodSubmitting}}" disabled="{{!prodForm.sku_id || prodSubmitting}}">关联</button>
+        <t-button theme="light" size="large" style="flex: 1;" bindtap="closeProdForm">取消</t-button>
+        <t-button theme="primary" size="large" style="flex: 1;" bindtap="saveProd" loading="{{prodSubmitting}}" disabled="{{!prodForm.sku_id || prodSubmitting}}">关联</t-button>
       </view>
     </view>
   </view>
@@ -232,8 +226,8 @@
         {{blacklistTarget.is_blacklisted ? '确认将「' + blacklistTarget.name + '」移出黑名单？移出后可正常采购。' : '确认将「' + blacklistTarget.name + '」加入黑名单？加入后该供应商将不会出现在采购选择列表中。'}}
       </text>
       <view class="picker-actions">
-        <button class="btn-secondary" bindtap="cancelBlacklist" disabled="{{blacklistSubmitting}}">取消</button>
-        <button class="btn-tomato" bindtap="confirmBlacklist" loading="{{blacklistSubmitting}}" disabled="{{blacklistSubmitting}}">确认</button>
+        <t-button theme="light" size="large" style="flex: 1;" bindtap="cancelBlacklist" disabled="{{blacklistSubmitting}}">取消</t-button>
+        <t-button theme="danger" size="large" style="flex: 1;" bindtap="confirmBlacklist" loading="{{blacklistSubmitting}}" disabled="{{blacklistSubmitting}}">确认</t-button>
       </view>
     </view>
   </view>
@@ -242,17 +236,18 @@
   <view wx:if="{{showOrderSheetModal && currentOrderSheet}}" class="picker-mask" bindtap="closeOrderSheetModal">
     <view class="picker-sheet order-sheet-modal" catchtap="stopMaskTap">
       <view class="order-sheet-head">
-        <text class="picker-title">供应商微信订货催发函</text>
-        <text class="order-sheet-sub">一键生成微信格式化采购文案，规范供货时效</text>
+        <text class="picker-title">供应商订货意向函</text>
+        <text class="order-sheet-sub">基于本页真实关联商品生成；数量、单价与到货时间请到采购清单确认</text>
       </view>
       <view class="order-sheet-preview">
         <text class="order-sheet-text">{{currentOrderSheet.content}}</text>
       </view>
       <view class="picker-actions">
-        <button class="btn-secondary" bindtap="closeOrderSheetModal">关闭</button>
-        <button class="btn-primary" bindtap="copyOrderSheet">复制订货函发微信</button>
+        <t-button theme="light" size="large" style="flex: 1;" bindtap="closeOrderSheetModal">关闭</t-button>
+        <t-button theme="primary" size="large" style="flex: 1;" bindtap="copyOrderSheet">复制订货意向发微信</t-button>
       </view>
     </view>
   </view>
 
 </view>
+<ui-host id="ui-host" />

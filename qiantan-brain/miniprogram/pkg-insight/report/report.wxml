@@ -12,18 +12,43 @@
     <text class="hero-title">经营报告</text>
     <text class="hero-desc">{{rangeLabel}} · 更新于 {{refreshTime}}</text>
 
-    <!-- 时间范围切换 -->
-    <view class="range-tabs">
-      <view class="range-tab {{activeTab === 'daily' ? 'active' : ''}}" data-tab="daily" bindtap="switchTab">今日</view>
-      <view class="range-tab {{activeTab === 'weekly' ? 'active' : ''}}" data-tab="weekly" bindtap="switchTab">近7日</view>
-      <view class="range-tab {{activeTab === 'monthly' ? 'active' : ''}}" data-tab="monthly" bindtap="switchTab">近30日</view>
+    <!-- 时间范围切换 (TDesign t-tabs) -->
+    <view class="cockpit-tabs-wrap">
+      <t-tabs value="{{activeTab}}" bind:change="onTabChange" theme="tag" space-evenly="{{true}}">
+        <t-tab-panel label="今日" value="daily" />
+        <t-tab-panel label="近7日" value="weekly" />
+        <t-tab-panel label="近30日" value="monthly" />
+      </t-tabs>
     </view>
     <view class="hero-share-action">
       <button class="hero-share-btn" bindtap="openShareCard">
-        <text class="hero-share-icon">⚡</text>
         <text>生成今日经营战报大字报</text>
       </button>
     </view>
+    <view class="hero-share-action">
+      <button class="hero-share-btn" bindtap="goStockFlow">
+        <text class="hero-share-icon">▤</text>
+        <text>查看商品进销存流水</text>
+      </button>
+    </view>
+    <!-- N9 G2：历史进价行情入口（仅此一个跳转单元，三 tab 不变） -->
+    <view class="hero-share-action">
+      <button class="hero-share-btn" bindtap="goPriceTrend">
+        <text class="hero-share-icon">↗</text>
+        <text>查看历史进价行情</text>
+      </button>
+    </view>
+  </view>
+
+  <!-- N7 F-02：历史日期回看（daily 用 date，weekly/monthly 用 end_date；不传即默认窗口）-->
+  <view class="card">
+    <view class="section-head">
+      <text class="section-title">历史回看</text>
+      <text class="section-caption">{{reportDate ? '当前：' + reportDate : '默认看今日 / 本周 / 本月'}}</text>
+    </view>
+    <view class="form-picker pick-cell" bindtap="onReportDateChange">{{reportDate || '选择历史日期回看'}}</view>
+    <view wx:if="{{reportDate}}" class="btn-secondary" bindtap="resetReportDate">恢复默认</view>
+    <text class="form-hint">日报按所选日期出快照；周报/月报以所选日期为窗口结束日（近 7 / 30 天）；不能晚于今天。</text>
   </view>
 
   <view class="report-signal-strip" wx:if="{{!loading && hasData}}">
@@ -38,25 +63,25 @@
   <block wx:if="{{loading}}">
     <view class="kpi-grid">
       <view class="card kpi-skel" wx:for="{{[1,2,3,4]}}" wx:key="*this">
-        <view class="skeleton-block line w40"></view>
-        <view class="skeleton-block line w70"></view>
-        <view class="skeleton-block line w50"></view>
+        <t-skeleton theme="paragraph" rowCol="{{[3]}}" loading="{{true}}" />
       </view>
     </view>
     <view class="card">
-      <view class="skeleton-block line w100"></view>
-      <view class="skeleton-block line w80"></view>
-      <view class="skeleton-block line w60"></view>
+      <t-skeleton theme="paragraph" rowCol="{{[1,1,{width:'60%'}]}}" loading="{{true}}" />
     </view>
     <view class="loading-state"><view class="loading-spinner"></view><text>正在生成经营报告</text></view>
   </block>
 
   <!-- 空数据状态 -->
-  <view wx:elif="{{!hasData}}" class="empty-state card">
-    <mascot size="md" mood="idle"></mascot>
-    <text>{{errorText || '暂无经营数据'}}</text>
-    <text class="empty-tip">{{errorText ? '检查网络或下拉刷新重试' : '开始记账后即可查看报告'}}</text>
-    <button wx:if="{{errorText}}" class="btn-secondary" style="margin-top:20rpx;" bindtap="retryLoad">重新加载</button>
+  <view wx:elif="{{!hasData}}" class="card">
+    <t-empty>
+      <mascot slot="image" size="md" mood="idle"></mascot>
+      <view slot="description">
+        <text>{{errorText || '暂无经营数据'}}</text>
+        <text class="empty-tip">{{errorText ? '检查网络或下拉刷新重试' : '开始记账后即可查看报告'}}</text>
+      </view>
+      <button wx:if="{{errorText}}" slot="action" class="btn-secondary" style="margin-top:20rpx;" bindtap="retryLoad">重新加载</button>
+    </t-empty>
   </view>
 
   <!-- 数据内容 -->
@@ -67,9 +92,10 @@
       <view class="kpi kpi-green">
         <view class="kpi-top"><icon name="scan" size="sm" color="var(--green-700)"></icon><text class="kpi-label">营业额</text></view>
         <text class="kpi-value">{{metrics.revenueDisplay}}</text>
-        <view class="kpi-change {{metrics.revenueChangePct > 0 ? 'up' : (metrics.revenueChangePct < 0 ? 'down' : '')}}" wx:if="{{metrics.revenueChangePct !== null}}">
-          <text class="change-arrow">{{metrics.revenueChangePct > 0 ? '↑' : (metrics.revenueChangePct < 0 ? '↓' : '—')}}</text>
-          <text>{{metrics.revenueChangeAbs}}</text>
+        <view class="kpi-change" wx:if="{{metrics.revenueChangePct !== null}}">
+          <t-tag theme="{{metrics.revenueChangePct > 0 ? 'success' : (0 > metrics.revenueChangePct ? 'danger' : 'default')}}" size="small" variant="light">
+            {{metrics.revenueChangePct > 0 ? '↑' : (0 > metrics.revenueChangePct ? '↓' : '—')}} {{metrics.revenueChangeAbs}}
+          </t-tag>
         </view>
       </view>
 
@@ -82,13 +108,17 @@
       <view class="kpi kpi-blue">
         <view class="kpi-top"><icon name="chart" size="sm" color="var(--blue)"></icon><text class="kpi-label">毛利润</text></view>
         <text class="kpi-value">{{metrics.profitDisplay}}</text>
-        <view class="kpi-sub" wx:if="{{metrics.profitMargin !== null}}">利润率 {{metrics.profitMargin}}</view>
+        <view class="kpi-sub" wx:if="{{metrics.profitMargin !== null}}">
+          <t-tag theme="primary" size="small" variant="light">利润率 {{metrics.profitMargin}}</t-tag>
+        </view>
       </view>
 
       <view class="kpi kpi-red">
         <view class="kpi-top"><icon name="bulb" size="sm" color="var(--red)"></icon><text class="kpi-label">损耗金额</text></view>
         <text class="kpi-value">{{metrics.wasteDisplay}}</text>
-        <view class="kpi-sub" wx:if="{{activeTab === 'daily' && dailyData}}">临期 {{dailyData.expiring_count}} 项</view>
+        <view class="kpi-sub" wx:if="{{activeTab === 'daily' && dailyData}}">
+          <t-tag theme="danger" size="small" variant="light">临期 {{dailyData.expiring_count}} 项</t-tag>
+        </view>
       </view>
     </view>
 
@@ -112,7 +142,7 @@
             <text class="trend-col-label">{{item.label}}</text>
           </view>
         </view>
-        <view wx:else class="empty-state"><text>暂无趋势数据</text></view>
+        <t-empty wx:else description="暂无趋势数据" class="empty-inline" />
       </view>
     </view>
 
@@ -126,31 +156,37 @@
       <!-- 排行榜杂音过滤条 -->
       <view class="rank-filter-bar">
         <view class="rfb-chips">
-          <text class="rf-chip {{rankFilterMode==='hideZero'?'active':''}}" data-mode="hideZero" bindtap="changeRankFilterMode">🛡️ 仅动销商品</text>
-          <text class="rf-chip {{rankFilterMode==='top10'?'active':''}}" data-mode="top10" bindtap="changeRankFilterMode">🏆 TOP 10 爆款</text>
+          <text class="rf-chip {{rankFilterMode==='hideZero'?'active':''}}" data-mode="hideZero" bindtap="changeRankFilterMode">仅动销商品</text>
+          <text class="rf-chip {{rankFilterMode==='top10'?'active':''}}" data-mode="top10" bindtap="changeRankFilterMode">TOP 10 爆款</text>
           <text class="rf-chip {{rankFilterMode==='all'?'active':''}}" data-mode="all" bindtap="changeRankFilterMode">全部商品</text>
         </view>
         <text class="rf-badge" wx:if="{{rankNoiseCount > 0}}">已过滤 {{rankNoiseCount}} 个零动销</text>
       </view>
 
       <view class="card rank-card" wx:if="{{filteredSalesRanking.length > 0 || salesRanking.length > 0}}">
-        <view class="rank-row" wx:for="{{(filteredSalesRanking.length > 0 ? filteredSalesRanking : salesRanking)}}" wx:key="product_id" wx:for-index="idx">
-          <view class="rank-num rank-{{idx < 3 ? idx + 1 : 'normal'}}">{{idx + 1}}</view>
-          <view class="rank-info">
-            <view class="rank-name">{{item.product_name}}</view>
-            <view class="rank-meta">
-              <text>销量 {{item.qty}} 件</text>
-              <text class="rank-revenue">¥{{item.revenueDisplay}}</text>
+        <t-cell-group>
+          <t-cell
+            wx:for="{{(filteredSalesRanking.length > 0 ? filteredSalesRanking : salesRanking)}}"
+            wx:key="product_id"
+            wx:for-index="idx"
+            title="{{item.product_name}}"
+            note="¥{{item.revenueDisplay}}"
+            bordered="{{idx < (filteredSalesRanking.length || salesRanking.length) - 1}}"
+          >
+            <view slot="left-icon" class="rank-num rank-{{3 > idx ? idx + 1 : 'normal'}}">{{idx + 1}}</view>
+            <view slot="description" class="rank-info-cell">
+              <text class="rank-meta-qty">销量 {{item.qty}} 件</text>
+              <view class="rank-bar-track">
+                <view class="rank-bar-fill rank-bar-{{3 > idx ? idx + 1 : 'normal'}}" style="width: {{item.qty / maxRankQty * 100}}%"></view>
+              </view>
             </view>
-            <view class="rank-bar-track">
-              <view class="rank-bar-fill rank-bar-{{idx < 3 ? idx + 1 : 'normal'}}" style="width: {{item.qty / maxRankQty * 100}}%"></view>
-            </view>
-          </view>
-        </view>
+          </t-cell>
+        </t-cell-group>
       </view>
-      <view wx:else class="empty-state card">
-        <mascot size="sm" mood="idle"></mascot>
-        <text class="empty-desc">暂无销量数据</text>
+      <view wx:else class="card">
+        <t-empty description="暂无销量数据">
+          <mascot slot="image" size="sm" mood="idle"></mascot>
+        </t-empty>
       </view>
     </view>
 
@@ -204,19 +240,26 @@
         <text class="section-caption">{{wasteList.length}} 项</text>
       </view>
       <view class="card waste-card" wx:if="{{wasteList.length > 0}}">
-        <view class="waste-row" wx:for="{{wasteList}}" wx:key="product_id">
-          <view class="waste-mark">{{activeTab === 'daily' ? '滞' : '损'}}</view>
-          <view class="waste-info">
-            <text class="t-card-title">{{item.product_name}}</text>
-            <text class="t-caption">{{activeTab === 'daily' ? '库存 ' + item.stock_qty + ' 件' : '损耗 ' + item.qty + ' 件 · ¥' + item.amountDisplay}}</text>
-          </view>
-          <text class="tag tag-amber" wx:if="{{activeTab === 'daily'}}">关注</text>
-          <text class="tag tag-red" wx:else>损耗</text>
-        </view>
+        <t-cell-group>
+          <t-cell
+            wx:for="{{wasteList}}"
+            wx:key="product_id"
+            wx:for-index="idx"
+            title="{{item.product_name}}"
+            description="{{activeTab === 'daily' ? '库存 ' + item.stock_qty + ' 件' : '损耗 ' + item.qty + ' 件 · ¥' + item.amountDisplay}}"
+            bordered="{{idx < wasteList.length - 1}}"
+          >
+            <view slot="left-icon" class="waste-mark">{{activeTab === 'daily' ? '滞' : '损'}}</view>
+            <t-tag slot="note" theme="{{activeTab === 'daily' ? 'warning' : 'danger'}}" size="small" variant="light">
+              {{activeTab === 'daily' ? '关注' : '损耗'}}
+            </t-tag>
+          </t-cell>
+        </t-cell-group>
       </view>
-      <view wx:else class="empty-state card">
-        <text class="empty-icon">✓</text>
-        <text class="empty-desc">{{activeTab === 'daily' ? '暂无滞销商品' : '暂无损耗记录'}}</text>
+      <view wx:else class="card">
+        <t-empty description="{{activeTab === 'daily' ? '暂无滞销商品' : '暂无损耗记录'}}">
+          <text slot="image" class="empty-icon">✓</text>
+        </t-empty>
       </view>
     </view>
 
@@ -314,12 +357,12 @@
           </view>
           <view class="poster-highlight-box">
             <view class="poster-hl-row">
-              <text class="poster-hl-icon">🏆</text>
+              <icon name="trophy" size="28" color="var(--corn)" class="poster-hl-icon" />
               <text class="poster-hl-text">今日销冠：{{salesRanking[0] ? salesRanking[0].product_name + ' (¥' + salesRanking[0].revenueDisplay + ')' : '今日暂无销量数据'}}</text>
             </view>
           </view>
           <view class="poster-ai-box" wx:if="{{aiSummary}}">
-            <text class="poster-ai-title">🤖 智能参谋点评</text>
+            <text class="poster-ai-title">智能参谋点评</text>
             <text class="poster-ai-desc">{{aiSummary}}</text>
           </view>
         </view>
@@ -334,3 +377,5 @@
   <!-- 修复（MOD-04）：征信证明弹窗已随假数据块一并移除 -->
 
 </view>
+
+<ui-host id="ui-host" />

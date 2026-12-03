@@ -1,31 +1,44 @@
-.rc { margin-top: 20rpx; padding: 28rpx; background: var(--paper); border: 1rpx solid rgba(16, 32, 24,.07); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
-.rc-compact { display: flex; align-items: center; gap: 12rpx; }
-.rc-mini-mark { display: flex; align-items: center; justify-content: center; width: 42rpx; height: 42rpx; color: var(--green-800); background: var(--green-50); border-radius: 12rpx; font-size: 22rpx; font-weight: 800; }
-.rc-product { flex: 1; color: var(--ink); font-weight: 700; }
-.rc-qty { color: var(--muted); font-size: 23rpx; }
-.rc-amount { color: var(--green-700); font-weight: 750; }
-.rc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18rpx; }
-.rc-title { display: block; color: var(--ink); font-size: 31rpx; font-weight: 760; }
-.rc-confidence { flex: 0 0 auto; padding: 8rpx 13rpx; color: var(--corn-ink); background: var(--corn-soft); border-radius: var(--r-pill); font-size: 22rpx; }
-.rc-confidence.good { color: var(--green-800); background: var(--green-100); }
-.rc-summary { display: flex; align-items: center; gap: 16rpx; margin-top: 23rpx; padding: 20rpx; background: var(--paper-2); border-radius: 18rpx; }
-.summary-mark { display: flex; align-items: center; justify-content: center; width: 58rpx; height: 58rpx; color: #fff; background: var(--green-700); border-radius: 17rpx; font-size: 22rpx; font-weight: 800; }
+/* N4：原硬编码深绿描边 rgba(16,32,24,.07) 在深色纸面上"暗上加深"不可见；
+   统一 --ring（浅色 rgba(23,32,26,.08) 视觉等价，深色 rgba(200,230,215,.10) 亮描边） */
+.rc { margin-top: var(--sp-20); padding: var(--sp-28); background: var(--paper); border: 1rpx solid var(--ring); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.rc-compact { display: flex; align-items: center; gap: var(--sp-12); }
+/* N4：深色下 --green-800 压 --green-50 仅 1.616:1，改用 --success-ink（浅色等价、深色亮绿 9.073:1） */
+.rc-mini-mark { display: flex; align-items: center; justify-content: center; width: 42rpx; height: 42rpx; color: var(--success-ink); background: var(--green-50); border-radius: var(--r-sm); font-size: var(--fs-xs); font-weight: var(--fw-semibold); }
+.rc-product { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-weight: var(--fw-semibold); }
+.rc-qty { color: var(--muted); font-size: var(--fs-sm); flex-shrink: 0; }
+.rc-amount { color: var(--brand-ink); font-weight: var(--fw-semibold); flex-shrink: 0; }
+.rc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-16); }
+.rc-title { display: block; color: var(--ink); font-size: var(--fs-lgp); font-weight: var(--fw-semibold); }
+.rc-confidence { flex: 0 0 auto; padding: var(--sp-8) var(--sp-12); color: var(--corn-ink); background: var(--corn-soft); border-radius: var(--r-pill); font-size: var(--fs-xs); }
+/* N4：原 --green-800 压深色 --green-100 仅 1.297:1；--success-ink 深色为 7.281:1 */
+.rc-confidence.good { color: var(--success-ink); background: var(--green-100); }
+.rc-summary { display: flex; align-items: center; gap: var(--sp-16); margin-top: var(--sp-24); padding: var(--sp-20); background: var(--paper-2); border-radius: var(--r-lg); }
+.summary-mark { display: flex; flex: 0 0 auto; align-items: center; justify-content: center; width: 58rpx; height: 58rpx; color: var(--white); background: var(--green-700); border-radius: var(--r-md); font-size: var(--fs-xs); font-weight: var(--fw-semibold); }
+.summary-main { flex: 1; min-width: 0; }
 .summary-title, .summary-type { display: block; }
-.summary-title { color: var(--ink); font-size: 28rpx; font-weight: 740; }
-.summary-type { margin-top: 2rpx; color: var(--muted); font-size: 22rpx; }
-.summary-amount { margin-left: auto; color: var(--green-700); font-size: 31rpx; font-weight: 800; }
-.rc-fields { margin-top: 15rpx; }
-.rc-row { display: flex; justify-content: space-between; padding: 14rpx 4rpx; border-bottom: 1rpx solid var(--line); color: var(--muted); font-size: 23rpx; }
-.rc-row .rc-val { color: var(--ink); font-weight: 650; }
-.rc-row.missing .rc-val { color: var(--red); }
+.summary-title { color: var(--ink); font-size: var(--fs-base); font-weight: var(--fw-semibold); word-break: break-word; }
+.summary-type { margin-top: var(--sp-4); color: var(--muted); font-size: var(--fs-xs); }
+.summary-amount { margin-left: auto; flex-shrink: 0; color: var(--brand-ink); font-size: var(--fs-lgp); font-weight: var(--fw-semibold); }
+.rc-fields { margin-top: var(--sp-16); }
+.rc-row { display: flex; justify-content: space-between; padding: var(--sp-12) var(--sp-4); border-bottom: 1rpx solid var(--line); color: var(--muted); font-size: var(--fs-sm); }
+.rc-row .rc-val { color: var(--ink); font-weight: var(--fw-semibold); }
+/* N4：danger 正文统一用 -ink（--tomato 深色纸面仅 3.645:1，--tomato-ink 深色 9.802:1） */
+.rc-row.missing .rc-val { color: var(--tomato-ink); }
 /* 组件（现 apply-shared）+ 本文件双保险 reset：原生 button 的 UA margin:auto 与
    grid 交互会把按钮撑出卡片（gap 失效、右缘顶到屏幕），改用 flex 比例列并清掉残留 */
-.rc-actions { display: flex; gap: 14rpx; margin-top: 24rpx; }
-.rc-btn { display: flex; flex: 1; align-items: center; justify-content: center; box-sizing: border-box; margin: 0; padding: 0; line-height: normal; min-height: 88rpx; border-radius: 19rpx; font-size: 27rpx; font-weight: 720; }
+.rc-actions { display: flex; gap: var(--sp-12); margin-top: var(--sp-24); }
+.rc-btn { display: flex; flex: 1; align-items: center; justify-content: center; box-sizing: border-box; margin: 0; padding: 0; line-height: normal; min-height: 88rpx; border-radius: var(--r-lg); font-size: var(--fs-md); font-weight: var(--fw-semibold); }
 .rc-btn::after { border: none; }
 .rc-btn.secondary { color: var(--ink-2); background: var(--paper-2); }
-.rc-btn.primary { flex: 1.3; color: #fff; background: var(--green-800); }
-.rc-btn.rc-btn-void { color: var(--red); background: var(--red-soft); }
+.rc-btn.primary { flex: 1.3; color: var(--white); background: var(--green-800); }
+/* N4：撤销按钮 = danger 动作，文字统一 --tomato-ink（原 --tomato 压 --tomato-soft 仅 3.943:1） */
+.rc-btn.rc-btn-void { color: var(--tomato-ink); background: var(--red-soft); }
+/* N4 组件体检补齐：禁用态（新增选择器，不删任何已有类名） */
+.rc-btn[disabled] { opacity: 0.5; pointer-events: none; }
 /* 支出(expense)事件：中性色徽章，区别于进货/销售/损耗的绿色（v3.3） */
 .rc-mini-mark.neutral { color: var(--ink-2); background: var(--paper-2); border: 1rpx solid var(--line); }
-.summary-mark.neutral { color: #fff; background: var(--ink-2); }
+.summary-mark.neutral { color: var(--white); background: var(--ink-2); }
+
+/* V6 规格收银：确认卡标题规格后缀 + 规格行加价标注 */
+.summary-spec { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--brand-ink); }
+.rc-spec-delta { font-size: var(--fs-2xs); color: var(--brand-ink); }

@@ -18,7 +18,7 @@
   </view>
 
   <view wx:else class="dr-list">
-    <view wx:for="{{items}}" wx:key="product_name" class="dr-item" data-id="{{item.recommendation_id}}" data-name="{{item.product_name}}" bindtap="onItemTap">
+    <view wx:for="{{items}}" wx:key="recommendation_id" class="dr-item" data-id="{{item.recommendation_id}}" data-name="{{item.product_name}}" bindtap="onItemTap">
       <view class="dr-item-head">
         <text class="dr-item-name">{{item.product_name}}</text>
         <text class="dr-item-confidence">{{fmt.percent(item.confidence)}}% 把握</text>

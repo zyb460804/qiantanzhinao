@@ -1,7 +1,11 @@
 /** 库存页 v3.0 — 下拉刷新 / 搜索 / 预警视觉 / 空状态引导 */
 var app = getApp();
+var haptic = require('../../utils/haptic');
 var invStatus = require('../../utils/inventory-status');
 var skinBehavior = require('../../utils/skin-behavior');
+
+// R2 G4：分区配置本机缓存键（由摊位设置页写入，本页零新增请求）。
+var ZONE_CONFIG_KEY = 'qt_zone_config';
 
 Page({
   behaviors: [skinBehavior],
@@ -17,20 +21,36 @@ Page({
     sortMode: 'low', filterMode: 'all', searchKeyword: '', filteredCount: 0,
     updatedAt: '--:--', loading: true, isEmpty: false, loadError: false,
     showRestockModal: false, restockItems: [], totalEstRestockCost: '0.00',
+    // R2 G4：分区筛选（全部 / 各分区），纯本地过滤已加载列表
+    zones: [], zoneAssignments: {}, zoneChips: [], zoneFilter: '',
 
     // ── 经营看板视图（自 pages/dashboard/dashboard 合并，2026-10-24 拆页并仓）──
     view: 'shelf',              // shelf 货架列表 | board 经营看板
     boardLoaded: false,         // 看板数据懒加载（首次切入才拉）
     mirrorTab: 'inventory',     // 看板内镜像 tab: inventory | risk
     mirrorTabs: [
-      { key: 'inventory', label: '库存', icon: '📦' },
+      { key: 'inventory', label: '库存', icon: '存' },
       { key: 'risk', label: '风险', icon: '险' },
     ],
     dashboard: null, inventoryMirror: null, inventoryChartItems: [],
     heatmapRows: [], heatmapBuckets: ['今日', '1天内', '2天内', '3天以上'],
+    heatmapVisibleRows: [], heatmapMode: 'urgent', heatmapUrgentCount: 0, heatmapSafeCount: 0,
     riskMirror: null,
     riskRingColor: '#1b7a44', riskRingLabel: '',
     boardLoading: true, boardError: false, maxCategoryQty: 1,
+    // P2-2：t-dropdown-menu 收敛库存状态 / 排序 / 分区（分区选项由 loadZoneConfig 动态刷新）
+    statusOptions: [
+      { label: '全部', value: 'all' },
+      { label: '需关注', value: 'attention' },
+      { label: '偏低', value: 'low' },
+      { label: '售罄', value: 'empty' }
+    ],
+    sortOptions: [
+      { label: '数量从少到多', value: 'low' },
+      { label: '库存量', value: 'qty' },
+      { label: '按名称', value: 'name' }
+    ],
+    zoneOptions: [{ label: '全部', value: '' }],
   },
 
   onShow: function () {
@@ -41,10 +61,14 @@ Page({
       pendingView = wx.getStorageSync('qt_inventory_view') || 'shelf';
       if (pendingView) wx.removeStorageSync('qt_inventory_view');
     } catch (e) {}
+    var dataVer = typeof app.getReportDataVersion === 'function' ? app.getReportDataVersion() : 0;
     if (pendingView === 'board') {
       this.setData({ view: 'board' });
-      if (!this.data.boardLoaded) this.loadBoard();
+      if (!this.data.boardLoaded || this._boardDataVer !== dataVer) this.loadBoard();
+    } else if (this.data.view === 'board' && this._boardDataVer !== dataVer) {
+      this.loadBoard();
     }
+    this.loadZoneConfig();
     this.loadInventory();
   },
 
@@ -53,16 +77,19 @@ Page({
     var v = e.currentTarget.dataset.view;
     if (v === this.data.view) return;
     this.setData({ view: v });
-    if (v === 'board' && !this.data.boardLoaded) this.loadBoard();
+    var dataVer = typeof app.getReportDataVersion === 'function' ? app.getReportDataVersion() : 0;
+    if (v === 'board' && (!this.data.boardLoaded || this._boardDataVer !== dataVer)) this.loadBoard();
   },
 
   mirrorTabChange: function (e) {
+    haptic.selection();
     this.setData({ mirrorTab: e.currentTarget.dataset.key });
   },
 
   /** 看板数据（原 dashboard.loadAllData 原样搬迁，loading→boardLoading 防与本页货架态互踩） */
   loadBoard: function (onDone) {
     var self = this;
+    var dataVer = typeof app.getReportDataVersion === 'function' ? app.getReportDataVersion() : 0;
     this.setData({ boardLoading: true, boardError: false });
     var req = function (options) { return app.request(options); };
     Promise.all([
@@ -89,22 +116,32 @@ Page({
           return { name: c.category || '', qty: Math.round(c.total_qty || 0), unit: c.unit || '' };
         });
       }
-      var db = results[0];
-      var healthScore = db ? Math.max(0, Math.min(100, 100 - (db.risk_score || 0))) : 0;
-      var riskScore = db ? (db.risk_score || 0) : 0;
+      var rawDb = results[0];
+      var db = rawDb ? Object.assign({}, rawDb, {
+        today_revenue: (Number(rawDb.today_revenue) || 0).toFixed(2),
+        today_profit: (Number(rawDb.today_profit) || 0).toFixed(2),
+        risk_score: rawDb.risk_score != null ? Math.round(Number(rawDb.risk_score) || 0) : 0,
+      }) : null;
+      var healthScore = db ? Math.max(0, Math.min(100, 100 - (Number(db.risk_score) || 0))) : 0;
+      var riskScore = db ? (Number(db.risk_score) || 0) : 0;
+      var heatRows = self._buildHeatmap(invData);
+      self._boardDataVer = dataVer;
       self.setData({
         dashboard: db,
         inventoryMirror: invData,
         inventoryChartItems: chartItems,
         maxCategoryQty: maxQty,
-        heatmapRows: self._buildHeatmap(invData),
+        heatmapRows: heatRows,
         riskMirror: riskData,
         healthScore: healthScore,
         healthLevel: self._healthLevel(healthScore),
         riskRingColor: riskScore <= 30 ? '#1b7a44' : (riskScore <= 60 ? '#d99a26' : '#d93a2b'),
         riskRingLabel: riskScore <= 30 ? '经营平稳，放心卖' : (riskScore <= 60 ? '有要紧事的苗头，看看下面哪项分高' : '风险偏高，建议今天就处理'),
         boardLoading: false, boardError: false, boardLoaded: true,
-      }, function () { if (onDone) onDone(); });
+      }, function () {
+        self._applyHeatmapMode(heatRows, self.data.heatmapMode);
+        if (onDone) onDone();
+      });
     }).catch(function () {
       self.setData({ boardLoading: false, boardError: true, boardLoaded: true });
       if (onDone) onDone();
@@ -144,6 +181,32 @@ Page({
     });
   },
 
+  /** v6.1 存货剩余天数分层：默认只显示临期(红/黄)行，安全行折叠为汇总条可展开；
+   *  展开全部时限高内部滚动，商品再多也不把页面拉长。 */
+  _applyHeatmapMode: function (rows, mode) {
+    var urgent = [];
+    var safe = 0;
+    (rows || []).forEach(function (r) {
+      var worst = 'green';
+      r.cells.forEach(function (c) {
+        if (c.color === 'red') worst = 'red';
+        else if (c.color === 'yellow' && worst !== 'red') worst = 'yellow';
+      });
+      if (worst === 'red' || worst === 'yellow') urgent.push(r);
+      else safe += 1;
+    });
+    this.setData({
+      heatmapVisibleRows: mode === 'all' ? rows : urgent,
+      heatmapUrgentCount: urgent.length,
+      heatmapSafeCount: safe,
+      heatmapMode: mode
+    });
+  },
+
+  toggleHeatmapMode: function () {
+    this._applyHeatmapMode(this.data.heatmapRows, this.data.heatmapMode === 'urgent' ? 'all' : 'urgent');
+  },
+
   _healthLevel: function (score) {
     var s = Number(score) || 0;
     if (s >= 85) return '经营状况优秀,继续保持';
@@ -158,8 +221,17 @@ Page({
     // 修复（MOD-67）：加载在途时 loadInventory 会 _loading 早退、不执行回调，
     // 把 stopPullDownRefresh 放回调里会让刷新动画永远不收起
     if (this._loading) { wx.stopPullDownRefresh(); return; }
-    this.loadInventory(function () { wx.stopPullDownRefresh(); },
-                      function () { wx.stopPullDownRefresh(); });
+    var tasks = [
+      new Promise(function (resolve) {
+        self.loadInventory(resolve, resolve);
+      }),
+    ];
+    if (this.data.view === 'board' || this.data.boardLoaded) {
+      tasks.push(new Promise(function (resolve) {
+        self.loadBoard(resolve);
+      }));
+    }
+    Promise.all(tasks).then(function () { wx.stopPullDownRefresh(); });
   },
 
   _decorateItems: function (items) {
@@ -188,13 +260,69 @@ Page({
     return list.sort(function (a, b) { return b.qty_value - a.qty_value; });
   },
 
+  /** R2 G4：从本机缓存读分区配置（零请求）；缺省 / 脏数据一律降级为空值。 */
+  loadZoneConfig: function () {
+    var self = this;
+    var cfg = {};
+    try { cfg = wx.getStorageSync(ZONE_CONFIG_KEY) || {}; } catch (e) { cfg = {}; }
+    var zones = [];
+    if (cfg && Array.isArray(cfg.zones)) {
+      zones = cfg.zones.filter(function (z) {
+        return z && typeof z.id === 'string' && z.id && typeof z.name === 'string' && z.name;
+      }).map(function (z) { return { id: z.id, name: z.name }; });
+    }
+    var assignments = {};
+    if (cfg && cfg.zone_assignments && typeof cfg.zone_assignments === 'object'
+        && !Array.isArray(cfg.zone_assignments)) {
+      assignments = cfg.zone_assignments;
+    }
+    // G4 补充：分区只由摊位设置页写缓存（权威源在后端 preferences），换设备 /
+    // 员工设备缓存为空时分区筛选会静默消失。缓存无分区时惰性拉一次 preferences
+    // 回填缓存后重刷（每次进页至多尝试一次，失败静默沿用空分区态）。
+    if (!zones.length && !this._zoneSyncTried) {
+      this._zoneSyncTried = true;
+      app.request({ url: '/auth/me/preferences', silentError: true }).then(function (prefs) {
+        if (!prefs) return;
+        var z = Array.isArray(prefs.zones) ? prefs.zones : [];
+        var a = (prefs.zone_assignments && typeof prefs.zone_assignments === 'object'
+          && !Array.isArray(prefs.zone_assignments)) ? prefs.zone_assignments : {};
+        try { wx.setStorageSync(ZONE_CONFIG_KEY, { zones: z, zone_assignments: a }); } catch (e) {}
+        self.loadZoneConfig();
+      }).catch(function () { /* 回填失败静默：沿用空分区态，可去摊位设置页配置 */ });
+    }
+    var chips = [{ id: '', name: '全部', _key: 'all' }].concat(zones.map(function (z) {
+      return { id: z.id, name: z.name, _key: z.id };
+    }));
+    // 选中的分区若已被删除，回退到「全部」，避免筛选后永远空列表。
+    var filter = this.data.zoneFilter || '';
+    var ids = zones.map(function (z) { return z.id; });
+    if (filter && ids.indexOf(filter) < 0) filter = '';
+    self.setData({
+      zones: zones, zoneAssignments: assignments,
+      zoneChips: chips, zoneFilter: filter,
+      zoneOptions: [{ label: '全部', value: '' }].concat(zones.map(function (z) {
+        return { label: z.name, value: z.id };
+      })),
+    }, function () { self._applyView(); });
+  },
+
+  changeZoneFilter: function (e) {
+    haptic.selection();
+    var self = this;
+    self.setData({ zoneFilter: e.currentTarget.dataset.zone || '' }, function () { self._applyView(); });
+  },
+
   _applyView: function () {
     var keyword = (this.data.searchKeyword || '').trim().toLowerCase();
     var mode = this.data.filterMode;
+    var zoneFilter = this.data.zoneFilter;
+    var zoneAssignments = this.data.zoneAssignments || {};
     var filtered = (this.data.inventoryItems || []).filter(function (item) {
       var matchesKeyword = !keyword || item.display_name.toLowerCase().indexOf(keyword) >= 0;
       var matchesStatus = mode === 'all' || (mode === 'attention' && item.status !== 'healthy') || item.status === mode;
-      return matchesKeyword && matchesStatus;
+      // R2 G4：按分区纯本地过滤，key 用商品 product_id 字符串（与盘点页同源）。
+      var matchesZone = !zoneFilter || zoneAssignments[String(item.product_id)] === zoneFilter;
+      return matchesKeyword && matchesStatus && matchesZone;
     });
     this.setData({ displayItems: this._sortItems(filtered, this.data.sortMode), filteredCount: filtered.length });
   },
@@ -274,16 +402,39 @@ Page({
       self.setData({ loading: false, loadError: true, inventoryItems: [], displayItems: [] });
       app.logError('inventory/load', err, { silent: true });
       if (onError) onError();
-      else wx.showToast({ title: '库存加载失败', icon: 'none' });
+      else wx.showToast({ title: '库存加载失败，请检查网络后下拉刷新重试', icon: 'none' });
     });
   },
 
   manualRefresh: function () { if (!this._loading) this.loadInventory(); },
   changeSort: function (e) { this.setData({ sortMode: e.currentTarget.dataset.mode }, this._applyView); },
-  changeFilter: function (e) { this.setData({ filterMode: e.currentTarget.dataset.mode }, this._applyView); },
+  changeFilter: function (e) {
+    haptic.selection(); this.setData({ filterMode: e.currentTarget.dataset.mode }, this._applyView); },
   onSearchInput: function (e) { this.setData({ searchKeyword: e.detail.value }, this._applyView); },
   clearSearch: function () { this.setData({ searchKeyword: '' }, this._applyView); },
-  resetFilters: function () { this.setData({ searchKeyword: '', filterMode: 'all', sortMode: 'low' }, this._applyView); },
+  resetFilters: function () {
+    var self = this;
+    self.setData({ searchKeyword: '', filterMode: 'all', sortMode: 'low', zoneFilter: '' }, function () { self._applyView(); });
+  },
+
+  // P2-2：t-swipe-cell 左滑就地操作——复用既有导航/补货方法，不新增任何 API 写操作。
+  // 改价/清货走经营管理页，售罄商品走补货引导（与卡片内「补货」同一方法）。
+  onSwipeEditPrice: function () {
+    this.navigateToClearance();
+  },
+  onSwipeSoldOut: function (e) {
+    this.onRestockTap(e);
+  },
+  // P2-2：t-dropdown-menu 三项筛选——仅做事件适配，复用既有状态机与 _applyView，口径不变。
+  onStatusDropdownChange: function (e) {
+    this.changeFilter({ currentTarget: { dataset: { mode: e.detail.value } } });
+  },
+  onSortDropdownChange: function (e) {
+    this.changeSort({ currentTarget: { dataset: { mode: e.detail.value } } });
+  },
+  onZoneDropdownChange: function (e) {
+    this.changeZoneFilter({ currentTarget: { dataset: { zone: e.detail.value } } });
+  },
   navigateToVoice: function () { wx.switchTab({ url: '/pages/voice/voice' }); },
   navigateToAdvisor: function () { wx.switchTab({ url: '/pages/advisor/advisor' }); },
   // 临期商品统一到经营管理页处理（改价/清货），避免两处重复展示与操作
@@ -296,8 +447,62 @@ Page({
     wx.navigateTo({ url: '/pages/purchase/purchase' + (name ? '?focus=' + encodeURIComponent(name) : '') });
   },
 
+  // 商品卡 / 临期卡一键转特价牌（联动 pkg-settings/promo-board）
+  sendToPromoBoard: function (e) {
+    haptic.selection();
+    var ds = (e && e.currentTarget && e.currentTarget.dataset) || {};
+    var target = ds.item || null;
+    var nameHint = ds.name || (target && (target.display_name || target.product_name || target.name)) || '';
+    var list = this.data.inventoryItems || [];
+    if (!target && nameHint) {
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].display_name === nameHint || list[i].product_name === nameHint) {
+          target = list[i];
+          break;
+        }
+      }
+    }
+    if (!target) {
+      var alerts = this.data.expiryAlerts || [];
+      target = alerts[0] || list[0] || { display_name: nameHint || '今日鲜菜', avg_cost: 3.0, unit: '斤' };
+    }
+    var name = String(target.display_name || target.product_name || target.name || '今日鲜菜').trim().slice(0, 12);
+    var cost = Math.max(0, Number(target.avg_cost != null ? target.avg_cost : target.cost_price) || 0);
+    var rawOrig = Number(target.selling_price || target.retail_price || target.price) || 0;
+    if (rawOrig <= 0) {
+      rawOrig = cost > 0 ? Math.round(cost * 1.4 * 10) / 10 : 5.0;
+    }
+    var discountRatio = target.discount ? Math.max(0.3, Math.min(0.95, (100 - Number(target.discount)) / 100)) : 0.8;
+    var floorPrice = cost > 0 ? cost : 0.1;
+    var promoVal = Math.max(Math.round(rawOrig * discountRatio * 10) / 10, floorPrice, 0.1);
+    if (promoVal >= rawOrig) {
+      promoVal = Math.max(Math.round((rawOrig - 0.5) * 10) / 10, 0.1);
+    }
+    var storage = require('../../utils/storage');
+    var syncKey = (storage.KEYS && storage.KEYS.SANDBOX_PROMO_SYNC) || 'qiantan_sandbox_promo_sync';
+    var payload = {
+      name: name,
+      orig: rawOrig.toFixed(1),
+      origNum: rawOrig,
+      promo: promoVal.toFixed(1),
+      promoNum: promoVal,
+      unit: target.unit || target.display_unit || '斤',
+      costPrice: cost,
+      breakevenPrice: cost,
+      clearanceBreakeven: Math.round(cost * 0.85 * 10) / 10,
+      source: 'inventory',
+      updatedAt: Date.now()
+    };
+    try {
+      wx.setStorageSync(syncKey, payload);
+    } catch (err) {}
+    wx.navigateTo({ url: '/pkg-settings/promo-board/promo-board' });
+    return payload;
+  },
+
   /** 打开智能补货清单弹窗 */
   openRestockModal: function () {
+    haptic.light();
     var list = this.data.inventoryItems || [];
     var needed = list.filter(function (it) { return it.status === 'empty' || it.status === 'low'; });
     // 修复（MOD-65）：无 low/empty 商品时不再回退拿前 3 个 healthy 商品冒充
@@ -333,6 +538,7 @@ Page({
   copyRestockList: function () {
     var items = this.data.restockItems || [];
     if (!items.length) return;
+    haptic.success();
     var lines = ['【千摊智脑 · 今日生鲜智能补货清单】'];
     items.forEach(function (it, idx) {
       lines.push((idx + 1) + '. ' + it.display_name + ' +' + it.suggestedRestockQty + (it.unit || '斤') + ' (估¥' + it.estRestockCost + ')');

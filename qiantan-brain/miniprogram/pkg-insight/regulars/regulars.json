@@ -1,7 +1,8 @@
 {
   "navigationBarTitleText": "熟客雷达",
   "usingComponents": {
-    "icon": "/components/icon/icon"
+    "icon": "/components/icon/icon",
+    "empty-illust": "/components/empty-illust/empty-illust"
   },
   "navigationBarBackgroundColor": "#FFFFFF",
   "navigationBarTextStyle": "black",

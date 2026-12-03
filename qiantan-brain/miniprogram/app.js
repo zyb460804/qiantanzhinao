@@ -82,9 +82,8 @@ App({
     reduceMotion: false,
     elderMode: false,
     reportDataVersion: 0,
-    purchaseDraft: null,   // 采购草稿缓存（advisor/calendar 写入，purchase 页消费）
     // 预订留货→收银台的深链交接（POS 是 tab 页，switchTab 不支持 query，
-    // 与 purchaseDraft 同款 globalData 一次性交接；pos.js 商品加载成功后消费并置空）。
+    // globalData 一次性交接；pos.js 商品加载成功后消费并置空）。
     // 结构：{ sku_id, quantity, price, item_name, unit, customer_name, preorder_id }
     posPreset: null,
   },
@@ -127,6 +126,22 @@ App({
     var savedTheme = wx.getStorageSync(KEYS.THEME);
     if (savedTheme === 'light' || savedTheme === 'dark') {
       this.globalData.theme = savedTheme;
+    } else {
+      // 深色跟随（缺口①修复）：无手动持久值时冷启动读一次系统主题——
+      // 系统深色用户不再每次打开恒浅色。theme 字段仅在 app.json 声明
+      // darkmode:true 后才反映系统值（配套 theme.json 见根目录），
+      // getAppBaseInfo 是新 API，旧基础库回退 getSystemInfoSync。
+      var sysTheme = '';
+      try {
+        if (typeof wx.getAppBaseInfo === 'function') {
+          sysTheme = (wx.getAppBaseInfo() || {}).theme || '';
+        } else if (typeof wx.getSystemInfoSync === 'function') {
+          sysTheme = (wx.getSystemInfoSync() || {}).theme || '';
+        }
+      } catch (e) {}
+      if (sysTheme === 'light' || sysTheme === 'dark') {
+        this.globalData.theme = sysTheme;
+      }
     }
     this.globalData.reduceMotion = wx.getStorageSync(KEYS.REDUCE_MOTION) === true;
     try {
@@ -151,10 +166,19 @@ App({
         // 无本地登录态 → 登录页。不再静默微信登录：dev mock openid 带随机盐，
         // 每次静默重登都新建空商户，正是「一刷新数据就没了」的根因。
         // 账号密码登录（/auth/password-login）确定性回到同一摊位。
-        wx.reLaunch({ url: '/pages/login/login' });
+        // 例外：催款提醒轻页（pages/debt-remind）面向欠款顾客免登录展示，
+        // 冷启动落此页时不顶去登录页（顾客微信里没有也不该有摊主登录态）。
+        // 冷启动路径用 wx.getLaunchOptionsSync() 取（onLaunch 形参未声明 options，
+        // 直接引用会 ReferenceError 炸掉整个 onLaunch）。
+        var launchPath = '';
+        try { launchPath = String((wx.getLaunchOptionsSync() || {}).path || ''); } catch (e) {}
+        if (launchPath.indexOf('pages/debt-remind/debt-remind') < 0) {
+          wx.reLaunch({ url: '/pages/login/login' });
+        }
       }
     }
 
+    // 复核：App 级网络监听需常驻以恢复离线同步，随应用生命周期存在，无需注销。
     wx.onNetworkStatusChange(function (res) {
       this.globalData.networkOnline = res.isConnected;
       if (res.isConnected && this.globalData.apiConfigured && this.globalData.accessToken) {
@@ -171,7 +195,8 @@ App({
       wx.onThemeChange(function (res) {
         var savedTheme = wx.getStorageSync(KEYS.THEME);
         if (!savedTheme && res && (res.theme === 'light' || res.theme === 'dark')) {
-          self.setTheme(res.theme);
+          // 系统自动跟随不得持久化覆盖 KEYS.THEME，否则后续系统切换深浅将永久失效
+          self.setTheme(res.theme, { persist: false });
         }
       });
     }
@@ -250,6 +275,7 @@ App({
     if (this._toastLock) return;
     this._toastLock = true;
     wx.showToast({ title: msg, icon: icon || 'none', duration: 2500 });
+    // 复核：一次性延时 / 已有句柄由 onHide、onUnload 清理，无需额外注销。
     setTimeout(function () { this._toastLock = false; }.bind(this), 2500);
   },
 
@@ -336,6 +362,13 @@ App({
   // 当前是否处于员工身份
   isStaffMode: function () {
     return !!this.globalData.staffToken;
+  },
+
+  // 是否开发版（微信开发者工具 / develop 环境）。
+  // 大赛答辩演示数据、虚拟计价秤、样本点播等演示专用入口只在开发版可见；
+  // 体验版/正式版一律隐藏，避免真实摊主看到虚构的营收、识别结果与合格率。
+  isDevBuild: function () {
+    return this.globalData.envVersion === 'develop';
   },
 
   // 摊位级设置（名称/偏好/提醒开关）仅老板与店长可改
@@ -507,6 +540,7 @@ App({
               && allowRetry && attempt <= maxRetries;
             if (isRetryable) {
               var delay = Math.min(1000 * Math.pow(2, attempt - 1), 8000);
+              // 复核：请求层退避重试的一次性延时，随请求 Promise 生命周期结束，无需页面级清理。
               setTimeout(function () {
                 self._requestOnce(options, retried, attempt + 1).then(resolve).catch(reject);
               }, delay);
@@ -708,14 +742,55 @@ App({
   },
 
   /**
-   * 设置全局主题（light/dark），同时持久化，并同步原生导航栏/底部 tab 栏。
+   * 设置全局主题（light/dark），同时持久化（opts.persist===false 时仅运行时跟随系统），
+   * 并同步原生导航栏/底部 tab 栏与在显页面/交互宿主。
    * @param {string} theme - 'light' | 'dark'
+   * @param {Object} [opts] - { persist?: boolean }
    */
-  setTheme: function (theme) {
+  setTheme: function (theme, opts) {
     if (theme !== 'light' && theme !== 'dark') return;
     this.globalData.theme = theme;
-    wx.setStorageSync(this._storageKeys.THEME, theme);
+    if (!opts || opts.persist !== false) {
+      wx.setStorageSync(this._storageKeys.THEME, theme);
+    }
     this.applyChromeTheme(theme);
+    this._broadcastUiDarkToActivePages();
+  },
+
+  /**
+   * 清除手动主题锁定，立即按系统当前主题恢复跟随。
+   */
+  clearThemeManual: function () {
+    wx.removeStorageSync(this._storageKeys.THEME);
+    var sysTheme = 'light';
+    try {
+      if (typeof wx.getAppBaseInfo === 'function') {
+        sysTheme = (wx.getAppBaseInfo() || {}).theme || 'light';
+      } else if (typeof wx.getSystemInfoSync === 'function') {
+        sysTheme = (wx.getSystemInfoSync() || {}).theme || 'light';
+      }
+    } catch (e) {}
+    if (sysTheme !== 'light' && sysTheme !== 'dark') sysTheme = 'light';
+    this.setTheme(sysTheme, { persist: false });
+  },
+
+  /**
+   * 把最新 uiDark 广播到所有「已应用皮肤/主题」的在显页面及其 #ui-host 弹层宿主。
+   */
+  _broadcastUiDarkToActivePages: function () {
+    var dark = this.globalData.theme === 'dark';
+    try {
+      var pages = getCurrentPages() || [];
+      pages.forEach(function (page) {
+        if (page && page.data && ('uiDark' in page.data) && page.data.uiDark !== dark) {
+          page.setData({ uiDark: dark });
+        }
+        if (page && typeof page.selectComponent === 'function') {
+          var host = page.selectComponent('#ui-host');
+          if (host && typeof host._syncTheme === 'function') host._syncTheme();
+        }
+      });
+    } catch (e) {}
   },
 
   /**
@@ -747,12 +822,25 @@ App({
   },
 
   /**
-   * 切换长辈大字关怀模式（适老化无障碍设计）
+   * 切换长辈大字关怀模式（适老化无障碍设计），并广播到在显页面与宿主。
    */
   toggleElderMode: function () {
     this.globalData.elderMode = !this.globalData.elderMode;
     try {
       wx.setStorageSync(this._storageKeys.ELDER_MODE, this.globalData.elderMode);
+    } catch (e) {}
+    var elder = !!this.globalData.elderMode;
+    try {
+      var pages = getCurrentPages() || [];
+      pages.forEach(function (page) {
+        if (page && page.data && ('elderMode' in page.data) && page.data.elderMode !== elder) {
+          page.setData({ elderMode: elder });
+        }
+        if (page && typeof page.selectComponent === 'function') {
+          var host = page.selectComponent('#ui-host');
+          if (host && typeof host._syncTheme === 'function') host._syncTheme();
+        }
+      });
     } catch (e) {}
     return this.globalData.elderMode;
   },

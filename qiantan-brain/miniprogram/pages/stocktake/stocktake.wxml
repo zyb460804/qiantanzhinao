@@ -15,11 +15,16 @@
   <!-- ════════════════ 开始盘点 Tab ════════════════ -->
   <block wx:if="{{activeTab === 'stocktake'}}">
 
+    <view class="state-loading" wx:if="{{restoring || loading}}">
+      <view class="ui-spinner"></view>
+      <text class="state-loading-text">正在同步盘点账本…</text>
+    </view>
+
     <!-- ── 未开始盘点 ── -->
-    <block wx:if="{{!sessionId && !completed}}">
+    <block wx:elif="{{!sessionId && !completed}}">
       <view class="start-card">
         <view class="start-icon-wrap">
-          <text class="start-icon">⚖</text>
+          <icon name="scale" size="40" color="var(--brand-ink)" class="start-icon" />
         </view>
         <text class="start-title">开始一次盘点</text>
         <text class="start-desc">逐项核对货架实际数量，系统将自动计算差异并生成库存调整记录。</text>
@@ -44,10 +49,20 @@
         <view class="progress-foot-row">
           <text class="progress-hint">已盘点 {{progressCount}} 件，共 {{stocktakeItems.length}} 件商品</text>
           <view class="blind-toggle-btn {{blindMode ? 'active' : ''}}" bindtap="toggleBlindMode">
-            <text class="blind-icon">{{blindMode ? '🙈' : '👁️'}}</text>
+            <icon name="{{blindMode ? 'eye-off' : 'eye'}}" size="30" color="var(--brand-ink)" class="blind-icon" />
             <text>{{blindMode ? '盲盘模式已开' : '开启盲盘模式'}}</text>
           </view>
         </view>
+      </view>
+
+      <!-- R2 G4：按区盘点（纯前端过滤，只显示选中分区的商品） -->
+      <scroll-view scroll-x class="zone-scroll" wx:if="{{zones.length > 0}}" show-scrollbar="{{false}}">
+        <view class="zone-filter-list">
+          <view wx:for="{{zoneChips}}" wx:key="_key" class="chip {{zoneFilter === item.id ? 'active' : ''}}" data-zone="{{item.id}}" bindtap="changeZoneFilter">{{item.name}}</view>
+        </view>
+      </scroll-view>
+      <view wx:if="{{zoneFilter}}" class="zone-take-hint">
+        <text>按区盘点：当前只显示该分区 {{zoneVisibleCount}} 件商品；完成盘点仍需全部 {{stocktakeItems.length}} 件都盘完</text>
       </view>
 
       <!-- 商品盘点列表 -->
@@ -71,10 +86,11 @@
 
       <view class="stocktake-list">
         <!-- 空盘点单提示：恢复的会话可能没有商品，避免用户对空单盘点 -->
-        <view class="empty-state surface" wx:if="{{stocktakeItems.length === 0}}">
-          <text>当前盘点单没有商品，点上方「开始盘点」按最新库存重新生成一张</text>
-        </view>
-        <view wx:for="{{stocktakeItems}}" wx:key="product_id" class="stocktake-card {{item.submitted ? 'submitted' : ''}}">
+        <t-empty wx:if="{{stocktakeItems.length === 0}}">
+          <mascot slot="image" size="md" mood="idle" class="mascot-empty"/>
+          <view slot="description" class="empty-desc">当前盘点单没有商品，点上方「开始盘点」按最新库存重新生成一张</view>
+        </t-empty>
+        <view wx:for="{{stocktakeItems}}" wx:key="product_id" class="stocktake-card {{item.submitted ? 'submitted' : ''}} {{item._zoneHidden ? 'zone-hidden' : ''}}">
 
           <!-- 商品头部 -->
           <view class="item-head">
@@ -82,16 +98,16 @@
               <text class="item-name">{{item.product_name}}</text>
               <view class="item-tag-row">
                 <text class="mini-tag tag-ghost">{{blindMode ? '账面 ***' : '账面 ' + item.book_qty + item.unit}}</text>
-                <text class="tag {{item.submitted ? 'tag-green' : 'tag-amber'}}">{{item.submitted ? '已盘点' : '待盘点'}}</text>
+                <t-tag theme="{{item.submitted ? 'success' : 'warning'}}" variant="light" size="small">{{item.submitted ? '已盘点' : '待盘点'}}</t-tag>
               </view>
             </view>
           </view>
 
-          <!-- 实际数量输入区 -->
+          <!-- 实际数量输入区 (t-stepper 步进调节与大触控防湿手) -->
           <view class="qty-input-area">
             <text class="qty-input-label">实际数量</text>
-            <view class="qty-input-row">
-              <input class="qty-input" type="digit" value="{{item.actual_qty}}" placeholder="输入数量" placeholder-class="qty-placeholder" data-index="{{index}}" bindinput="inputActualQty" />
+            <view class="qty-stepper-row">
+              <t-stepper value="{{item.actual_qty !== '' ? item.actual_qty : 0}}" min="{{0}}" max="{{99999}}" step="{{0.5}}" integer="{{false}}" theme="filled" size="large" data-index="{{index}}" bind:change="onStepperChange" custom-class="stock-t-stepper" />
               <text class="qty-input-unit">{{item.unit}}</text>
             </view>
           </view>
@@ -105,18 +121,19 @@
             <view class="quick-btn gain" data-index="{{index}}" data-offset="5" bindtap="quickAdjust">+5</view>
           </view>
 
-          <!-- 差异显示区域 -->
+          <!-- 差异显示区域 (采用 t-tag 显示盈亏状态) -->
           <view class="variance-area" wx:if="{{item.variance !== null}}">
             <view class="variance-row">
-              <text class="variance-label">差异</text>
-              <text class="variance-value {{item.variance > 0 ? 'gain' : (item.variance < 0 ? 'loss' : 'zero')}}">{{item.variance > 0 ? '+' : ''}}{{item.variance}} {{item.unit}}</text>
-              <text class="variance-text {{item.variance > 0 ? 'gain' : (item.variance < 0 ? 'loss' : 'zero')}}">{{item.variance > 0 ? '盘盈' : (item.variance < 0 ? '盘亏' : '一致')}}</text>
+              <text class="variance-label">差异状态</text>
+              <t-tag theme="{{item.variance > 0 ? 'success' : (0 > item.variance ? 'danger' : 'default')}}" variant="light" size="medium" shape="round">
+                {{item.variance > 0 ? '盘盈 +' + item.variance : (0 > item.variance ? '盘亏 ' + item.variance : '账实一致 (0)')}} {{item.unit}}
+              </t-tag>
             </view>
           </view>
           <view class="variance-area" wx:else>
             <view class="variance-row">
-              <text class="variance-label">差异</text>
-              <text class="variance-pending">待盘点</text>
+              <text class="variance-label">差异状态</text>
+              <t-tag theme="warning" variant="light" size="medium" shape="round">待盘点录入</t-tag>
             </view>
           </view>
 
@@ -141,7 +158,7 @@
           </view>
           <view class="bottom-divider"></view>
           <view class="bottom-stat">
-            <text class="bottom-stat-num {{totalVariance < 0 ? 'loss' : (totalVariance > 0 ? 'gain' : '')}}">{{totalVariance > 0 ? '+' : ''}}{{totalVariance}}</text>
+            <text class="bottom-stat-num {{0 > totalVariance ? 'loss' : (totalVariance > 0 ? 'gain' : '')}}">{{totalVariance > 0 ? '+' : ''}}{{totalVariance}}</text>
             <text class="bottom-stat-label">总差异</text>
           </view>
           <view class="bottom-divider"></view>
@@ -150,7 +167,7 @@
             <text class="bottom-stat-label">预估损耗</text>
           </view>
         </view>
-        <button class="btn-primary bottom-complete {{progressCount < stocktakeItems.length ? 'disabled' : ''}}" bindtap="completeStocktake" loading="{{completing}}">
+        <button class="btn-primary bottom-complete {{stocktakeItems.length > progressCount ? 'disabled' : ''}}" bindtap="completeStocktake" loading="{{completing}}">
           {{completing ? '提交中...' : '完成盘点'}}
         </button>
       </view>
@@ -180,7 +197,7 @@
             <text class="result-label">总实际（混合单位合计）</text>
           </view>
           <view class="result-item">
-            <text class="result-num {{result.total_variance < 0 ? 'loss' : (result.total_variance > 0 ? 'gain' : '')}}">{{result.total_variance > 0 ? '+' : ''}}{{result.total_variance}}</text>
+            <text class="result-num {{0 > result.total_variance ? 'loss' : (result.total_variance > 0 ? 'gain' : '')}}">{{result.total_variance > 0 ? '+' : ''}}{{result.total_variance}}</text>
             <text class="result-label">总差异（混合单位）</text>
           </view>
           <view class="result-item">
@@ -191,7 +208,7 @@
         <!-- 修复（MOD-66）：不同单位不可直接相加——按单位分组的小计才有解读依据 -->
         <view class="result-grid" wx:if="{{result.total_by_unit && result.total_by_unit.length > 1}}">
           <view wx:for="{{result.total_by_unit}}" wx:key="unit" class="result-item">
-            <text class="result-num {{item.variance < 0 ? 'loss' : (item.variance > 0 ? 'gain' : '')}}">{{item.variance > 0 ? '+' : ''}}{{item.variance}}</text>
+            <text class="result-num {{0 > item.variance ? 'loss' : (item.variance > 0 ? 'gain' : '')}}">{{item.variance > 0 ? '+' : ''}}{{item.variance}}</text>
             <text class="result-label">差异({{item.unit}})</text>
           </view>
         </view>
@@ -207,7 +224,9 @@
         <view wx:for="{{result.adjustments}}" wx:key="product_id" class="adjust-card">
           <view class="adjust-head">
             <text class="adjust-name">{{item.product_name}}</text>
-            <text class="adjust-variance {{item.variance < 0 ? 'loss' : 'gain'}}">{{item.variance > 0 ? '+' : ''}}{{item.variance}} {{item.unit}}</text>
+            <t-tag theme="{{item.variance > 0 ? 'success' : (0 > item.variance ? 'danger' : 'default')}}" variant="light" size="small">
+              {{item.variance > 0 ? '盘盈 +' : ''}}{{item.variance}} {{item.unit}}
+            </t-tag>
           </view>
           <view class="adjust-detail">
             <text class="adjust-meta">账面 {{item.book_qty}}{{item.unit}} → 实际 {{item.actual_qty}}{{item.unit}}</text>
@@ -215,10 +234,9 @@
         </view>
       </view>
 
-      <view class="empty-state surface" wx:else>
-        <mascot size="md" mood="cheer" class="mascot-empty"/>
-        <text>本次盘点无差异，库存准确</text>
-      </view>
+      <t-empty wx:else description="本次盘点无差异，库存准确">
+        <mascot slot="image" size="md" mood="cheer" class="mascot-empty"/>
+      </t-empty>
 
       <!-- 操作按钮 -->
       <view class="result-actions">
@@ -246,7 +264,7 @@
           <view class="history-head-right">
             <text wx:if="{{expandedHistoryId !== item.id}}" class="history-toggle-hint">点击查看明细 ›</text>
             <text wx:else class="history-toggle-hint">收起 ⌃</text>
-            <text class="tag {{item.status === 'completed' ? 'tag-green' : 'tag-amber'}}">{{item.status_text}}</text>
+            <t-tag theme="{{item.status === 'completed' ? 'success' : 'warning'}}" variant="light" size="small">{{item.status_text}}</t-tag>
           </view>
         </view>
         <view class="history-stats">
@@ -284,7 +302,7 @@
               <view wx:for="{{historyDetailCache[item.id]}}" wx:for-item="detail" wx:key="item_id" class="history-detail-row">
                 <text class="detail-name">{{detail.product_name}}</text>
                 <text class="detail-meta">账面 {{detail.book_qty}}{{detail.unit}} → 实际 {{detail.actual_qty === null ? '—' : detail.actual_qty}}{{detail.unit}}</text>
-                <text class="detail-variance {{detail.variance < 0 ? 'loss' : (detail.variance > 0 ? 'gain' : '')}}">{{detail.variance_text}} {{detail.unit}}</text>
+                <text class="detail-variance {{0 > detail.variance ? 'loss' : (detail.variance > 0 ? 'gain' : '')}}">{{detail.variance_text}} {{detail.unit}}</text>
               </view>
             </view>
           </block>
@@ -306,10 +324,10 @@
       </view>
     </view>
 
-    <view class="empty-state surface" wx:else>
-      <mascot size="md" mood="idle" class="mascot-empty"/>
-      <text class="empty-desc">暂无盘点记录</text>
-    </view>
+    <t-empty wx:else>
+      <mascot slot="image" size="md" mood="idle" class="mascot-empty"/>
+      <view slot="description" class="empty-desc">暂无盘点记录</view>
+    </t-empty>
   </block>
 
   <!-- ═══ 库存损益审计调平凭证弹窗 ═══ -->
@@ -331,7 +349,7 @@
             <text class="adjust-metric-lbl">实盘总数量</text>
           </view>
           <view class="adjust-metric-cell">
-            <text class="adjust-metric-val {{result.total_variance < 0 ? 'loss' : 'gain'}}">{{result.total_variance > 0 ? '+' : ''}}{{result.total_variance || 0}}</text>
+            <text class="adjust-metric-val {{0 > result.total_variance ? 'loss' : 'gain'}}">{{result.total_variance > 0 ? '+' : ''}}{{result.total_variance || 0}}</text>
             <text class="adjust-metric-lbl">净盘差数量</text>
           </view>
           <view class="adjust-metric-cell">
@@ -372,3 +390,4 @@
   </view>
 
 </view>
+<ui-host id="ui-host" />

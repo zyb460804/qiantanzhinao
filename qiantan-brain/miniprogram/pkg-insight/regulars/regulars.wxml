@@ -30,12 +30,14 @@
     </view>
   </view>
 
-  <!-- 过滤 chips -->
-  <view class="reg-filters">
-    <view class="reg-chip {{filter === 'all' ? 'active' : ''}}" data-filter="all" bindtap="switchFilter">全部</view>
-    <view class="reg-chip {{filter === 'vip' ? 'active' : ''}}" data-filter="vip" bindtap="switchFilter">贵宾</view>
-    <view class="reg-chip {{filter === 'risk' ? 'active' : ''}}" data-filter="risk" bindtap="switchFilter">待走动</view>
-    <view class="reg-chip {{filter === 'debt' ? 'active' : ''}}" data-filter="debt" bindtap="switchFilter">有欠款</view>
+  <!-- 维度过滤切换 (TDesign t-tabs) -->
+  <view class="reg-tabs-wrap">
+    <t-tabs value="{{filter}}" bind:change="onFilterChange" theme="tag" space-evenly="{{true}}">
+      <t-tab-panel label="全部" value="all" />
+      <t-tab-panel label="贵宾" value="vip" />
+      <t-tab-panel label="待走动" value="risk" />
+      <t-tab-panel label="有欠款" value="debt" />
+    </t-tabs>
   </view>
 
   <!-- ====== 熟客集点（轻营销闭环）：集点排行 + 集满待发放 ====== -->
@@ -68,27 +70,42 @@
   <!-- 骨架屏 -->
   <block wx:if="{{loading}}">
     <view class="card reg-skel" wx:for="{{[1,2,3]}}" wx:key="*this">
-      <view class="skel-avatar"></view>
-      <view class="skel-lines">
-        <view class="skel-line w60"></view>
-        <view class="skel-line w40"></view>
-      </view>
+      <t-skeleton theme="paragraph" rowCol="{{[1,{width:'40%'}]}}" loading="{{true}}" />
     </view>
   </block>
 
+  <!-- 无权限兜底（避免跳转回退窗口期闪现空态） -->
+  <view class="card reg-empty" wx:elif="{{permissionDenied}}">
+    <t-empty>
+      <empty-illust slot="image" variant="offline" />
+      <view slot="description">
+        <text class="reg-empty-title">当前身份无权限查看熟客雷达</text>
+        <text class="reg-empty-desc">需要「赊账管理」权限，正在返回…</text>
+      </view>
+    </t-empty>
+  </view>
+
   <!-- 加载失败 -->
   <view class="card reg-empty" wx:elif="{{loadError}}">
-    <text class="reg-empty-glyph">📡</text>
-    <text class="reg-empty-title">雷达没转起来</text>
-    <text class="reg-empty-desc">网络不给力，下拉重试一次</text>
+    <t-empty>
+      <empty-illust slot="image" variant="offline" />
+      <view slot="description">
+        <text class="reg-empty-title">雷达没转起来</text>
+        <text class="reg-empty-desc">网络不给力，下拉重试一次</text>
+      </view>
+    </t-empty>
   </view>
 
   <!-- 空态：还没有记过客户名 -->
   <view class="card reg-empty" wx:elif="{{regulars.length === 0}}">
-    <text class="reg-empty-glyph">🧺</text>
-    <text class="reg-empty-title">{{filter === 'all' ? '还没有熟客记录' : '这一类暂时没有人'}}</text>
-    <text class="reg-empty-desc" wx:if="{{filter === 'all'}}">收银或赊账时带上客户名（如「老陈」「川菜馆」），熟客就会自动攒起来</text>
-    <button class="btn btn-sm reg-empty-btn" wx:if="{{filter === 'all'}}" bindtap="goPos">去收银试试</button>
+    <t-empty>
+      <empty-illust slot="image" variant="basket" />
+      <view slot="description">
+        <text class="reg-empty-title">{{filter === 'all' ? '还没有熟客记录' : '这一类暂时没有人'}}</text>
+        <text class="reg-empty-desc" wx:if="{{filter === 'all'}}">收银或赊账时带上客户名（如「老陈」「川菜馆」），熟客就会自动攒起来</text>
+      </view>
+      <button slot="action" class="btn btn-sm reg-empty-btn" wx:if="{{filter === 'all'}}" bindtap="goPos">去收银试试</button>
+    </t-empty>
   </view>
 
   <!-- 熟客列表 -->
@@ -101,11 +118,11 @@
       bindtap="toggleDetail"
     >
       <view class="reg-row">
-        <view class="reg-avatar">{{item.name[0]}}</view>
+        <t-avatar shape="round" size="medium" t-class="reg-t-avatar">{{item.name[0]}}</t-avatar>
         <view class="reg-main">
           <view class="reg-name-line">
             <text class="reg-name">{{item.name}}</text>
-            <text class="reg-level {{item.levelCls}}">{{item.levelLabel}}</text>
+            <t-tag theme="{{item.level === 'vip' ? 'warning' : item.level === 'regular' ? 'success' : 'default'}}" size="small" variant="light">{{item.levelLabel}}</t-tag>
           </view>
           <view class="reg-meta">
             <text class="reg-meta-item">消费 {{item.orderCount}} 单</text>
@@ -146,3 +163,5 @@
     <view class="reg-footnote">按累计消费排序 · 统计近 90 天</view>
   </block>
 </view>
+
+<ui-host id="ui-host" />

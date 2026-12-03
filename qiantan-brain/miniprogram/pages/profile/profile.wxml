@@ -27,7 +27,7 @@
         <view class="hero-stat" wx:if="{{!txnIsQty}}"><text class="hero-stat-num">¥{{todayAov}}</text><text class="hero-stat-label">客单价</text></view>
         <view class="hero-stat"><text class="hero-stat-num {{dayChangeDir}}">{{trendLabel}}</text><text class="hero-stat-label">经营趋势</text></view>
       </view>
-      <view class="snapshot-week" wx:if="{{weekTotal > 0}}" bindtap="goDashboard">本周累计 ¥{{weekTotal}} →</view>
+      <view class="snapshot-week" wx:if="{{weekTotal > 0}}" bindtap="goDashboard">本周累计 ¥{{fmt.fixed(weekTotal, 2)}} →</view>
     </block>
   </view>
 
@@ -57,14 +57,14 @@
     <view class="feature-row" wx:if="{{canPurchase}}" data-page="purchase" bindtap="goQuick">
       <icon name="box" size="md" color="var(--corn)" />
       <view class="feature-copy grow"><text class="t-card-title">采购清单</text></view>
-      <view class="badge badge-tomato" wx:if="{{purchasePending > 0}}">待补 {{purchasePending}} 件</view>
+      <t-tag theme="danger" variant="light" wx:if="{{purchasePending > 0}}">待补 {{purchasePending}} 件</t-tag>
       <text class="t-caption" wx:else>暂无待购</text>
       <text class="list-arrow">›</text>
     </view>
   </view>
 
   <!-- ③ 设备与同步 -->
-  <view class="section-head"><text class="section-title">设备与同步</text><text class="section-link" bindtap="goDevices">查看全部 ›</text></view>
+  <view class="section-head"><text class="section-title">设备与同步</text><text class="section-link hit-44" bindtap="goDevices">查看全部 ›</text></view>
   <view class="list">
     <block wx:if="{{deviceError}}">
       <view class="list-item"><text class="t-caption">设备数据暂不可用</text></view>
@@ -82,13 +82,13 @@
     <view class="list-item list-item--tap" bindtap="triggerSync">
       <view class="dev-status {{offlineQueueCount === 0 ? 'online' : (offlineQueueCount > 5 ? 'offline' : 'unstable')}}"></view>
       <text class="t-card-title grow">离线数据</text>
-      <text class="t-caption">{{offlineQueueCount === 0 ? '已同步' : (offlineQueueCount + ' 条待上传')}}</text>
+      <text class="t-caption">{{offlineBadgeText}}</text>
       <text class="identity-action">同步 ›</text>
     </view>
   </view>
 
   <!-- ④ 经营工具：常用直达（默认全展示）+ 进阶工具折叠（调研重组 v3.4） -->
-  <view class="section-head"><text class="section-title">经营工具</text><text class="section-link" wx:if="{{advTools.length}}" bindtap="toggleMoreTools">{{moreOpen ? '收起进阶 ‹' : '进阶 ' + advTools.length + ' 项 ›'}}</text></view>
+  <view class="section-head"><text class="section-title">经营工具</text><text class="section-link hit-44" wx:if="{{advTools.length}}" bindtap="toggleMoreTools">{{moreOpen ? '收起进阶 ‹' : '进阶 ' + advTools.length + ' 项 ›'}}</text></view>
   <view class="ui-quick-grid" wx:if="{{quickTools.length || moreTools.length}}">
     <view wx:for="{{quickTools}}" wx:key="name" wx:for-item="tool" class="ui-quick-cell" data-page="{{tool.page}}" data-url="{{tool.url}}" bindtap="goDeep">
       <view class="tool-glyph {{tool.tone}}">{{tool.glyph}}</view>
@@ -117,9 +117,9 @@
     <view class="list-item" wx:if="{{canManageSettings}}">
       <view class="grow">
         <text class="t-card-title">经营提醒</text>
-        <text class="t-caption" style="display:block;margin-top:4rpx;font-size:22rpx;line-height:1.5;">微信限制：我们只能在您授权后，就重要事项提醒您一次</text>
+        <text class="t-caption" style="display:block;margin-top:4rpx;font-size:var(--fs-base);line-height:1.5;">微信限制：我们只能在您授权后，就重要事项提醒您一次</text>
       </view>
-      <switch checked="{{pushEnabled}}" color="#1b7a44" bindchange="onPushToggle" />
+      <t-switch value="{{pushEnabled}}" bind:change="onPushToggle" />
     </view>
     <view class="list-item" wx:if="{{!canManageSettings}}">
       <text class="t-caption">摊位设置与经营提醒由老板/店长管理</text>
@@ -144,7 +144,7 @@
         <text class="t-card-title">订阅方案：{{planName}}</text>
         <text class="t-caption" style="margin-top:4rpx;">{{planIsAi ? 'AI 问数 · 深度分析已开通' : '基础工具永久免费 · 军师问数升级 AI 版享更多'}}</text>
       </view>
-      <text class="tag {{planIsAi ? 'tag-green' : 'tag-amber'}}">{{planIsAi ? '已开通' : '免费版'}}</text>
+      <t-tag theme="{{planIsAi ? 'primary' : 'warning'}}" variant="light">{{planIsAi ? '已开通' : '免费版'}}</t-tag>
     </view>
     <view class="help-wrap">
       <view class="help-grid">
@@ -160,12 +160,14 @@
   <view class="section-head"><text class="section-title">关于</text></view>
   <view class="list">
     <view class="list-item"><text class="grow">千摊智脑</text><text class="t-caption">v{{appVersion}}</text></view>
-    <view class="list-item list-item--tap" wx:if="{{!staffMode}}" bindtap="openCompetitionDemo"><text class="grow" style="color:var(--corn-ink);font-weight:700;">★ 大赛答辩与路演演示模式</text><text class="list-arrow">›</text></view>
+    <view class="list-item list-item--tap" wx:if="{{!staffMode && demoBuild}}" bindtap="openCompetitionDemo"><text class="grow" style="color:var(--corn-ink);font-weight:var(--fw-semibold);">★ 大赛答辩与路演演示模式</text><text class="list-arrow">›</text></view>
     <view class="list-item list-item--tap" bindtap="showPrivacy"><text class="grow">隐私政策</text><text class="list-arrow">›</text></view>
     <view class="list-item list-item--tap" bindtap="showTerms"><text class="grow">用户协议</text><text class="list-arrow">›</text></view>
     <view class="list-item"><text class="grow">开源许可</text><text class="t-caption">MIT</text></view>
-    <view class="list-item list-item--tap" bindtap="logout"><text class="grow" style="color:var(--tomato);font-weight:700;">退出登录</text><text class="list-arrow">›</text></view>
+    <view class="list-item list-item--tap" bindtap="logout"><text class="grow" style="color:var(--danger-ink);font-weight:var(--fw-semibold);">退出登录</text><text class="list-arrow">›</text></view>
   </view>
 
   <view class="safe-bottom"></view>
 </view>
+
+<ui-host id="ui-host" />

@@ -1,0 +1,79 @@
+<!-- N9-F3 商品进销存流水报表 -->
+<view class="page-shell sf-page {{skinClass}} {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+  <view class="page-hero rise">
+    <text class="hero-kick">进销存</text>
+    <text class="hero-title">商品进销存流水</text>
+    <text class="hero-desc">期初 + 进货 − 销售 − 损耗 + 调整 = 期末</text>
+  </view>
+
+  <view class="card sf-filter">
+    <view class="sf-filter-row">
+      <view class="sf-date" bindtap="onStartDate">起 {{startDate}}</view>
+      <text class="sf-date-sep">至</text>
+      <view class="sf-date" bindtap="onEndDate">止 {{endDate}}</view>
+    </view>
+    <view class="sf-quick-row">
+      <view class="sf-quick-chip {{quickRange === 'today' ? 'active' : ''}}" data-range="today" bindtap="setQuickRange">今日</view>
+      <view class="sf-quick-chip {{quickRange === '7d' ? 'active' : ''}}" data-range="7d" bindtap="setQuickRange">近 7 天</view>
+      <view class="sf-quick-chip {{quickRange === '30d' ? 'active' : ''}}" data-range="30d" bindtap="setQuickRange">近 30 天</view>
+    </view>
+    <text class="sf-note">按 CST 业务日统计，已撤销流水不计入</text>
+  </view>
+
+  <view wx:if="{{loading && items.length === 0}}" class="card sf-skeleton">
+    <t-skeleton theme="paragraph" rowCol="{{[1,1,1,1]}}" loading="{{true}}" />
+  </view>
+
+  <block wx:elif="{{loadError}}">
+    <t-empty description="{{errorMsg}}">
+      <mascot slot="image" size="md" mood="think" />
+      <t-button slot="action" theme="primary" variant="outline" size="medium" bindtap="retry">重新加载</t-button>
+    </t-empty>
+  </block>
+
+  <block wx:else>
+    <t-empty wx:if="{{items.length === 0}}">
+      <mascot slot="image" size="md" mood="idle" />
+      <view slot="description">
+        <text>这段区间还没有库存流水</text>
+        <text>换个日期，或先去记一笔进货 / 销售</text>
+      </view>
+    </t-empty>
+    <view wx:else class="card sf-table">
+      <view class="sf-row sf-head">
+        <text class="sf-c-name">商品</text><text class="sf-c">期初</text><text class="sf-c">进货</text>
+        <text class="sf-c">销售</text><text class="sf-c">损耗</text><text class="sf-c">期末</text>
+      </view>
+      <view class="sf-row" wx:for="{{items}}" wx:key="product_id">
+        <text class="sf-c-name">{{item.product_name}}</text>
+        <text class="sf-c">{{item.opening_qty}}</text>
+        <text class="sf-c sf-in">+{{item.purchase_qty}}</text>
+        <text class="sf-c sf-out">-{{item.sale_out_qty}}</text>
+        <text class="sf-c sf-out">-{{item.waste_out_qty}}</text>
+        <text class="sf-c sf-num">{{item.closing_qty}}</text>
+      </view>
+      <view class="sf-row sf-total" wx:if="{{summary}}">
+        <text class="sf-c-name">{{hasMore ? '已加载 ' + items.length + '/' + total + ' 项' : '合计 ' + total + ' 项'}}</text>
+        <text class="sf-c">{{summary.opening}}</text>
+        <text class="sf-c sf-in">+{{summary.purchase}}</text>
+        <text class="sf-c sf-out">-{{summary.sale}}</text>
+        <text class="sf-c sf-out">-{{summary.waste}}</text>
+        <text class="sf-c sf-num">{{summary.closing}}</text>
+      </view>
+      <!-- A3-05：其它调整合计 + 带符号四流恒等式校验（明细行 / 表头 / 汇总 6 列均不变，仅追加说明） -->
+      <view class="sf-balance" wx:if="{{summary}}">
+        <view class="sf-balance-line">
+          <text class="sf-balance-other">其它调整合计 {{summary.otherLabel}}</text>
+          <t-tag theme="{{summary.balanceClass === 'ok' ? 'success' : 'danger'}}" size="small" variant="light">{{summary.balanceLabel}}</t-tag>
+        </view>
+        <text class="sf-balance-eq">{{summary.equation}}</text>
+      </view>
+      <view class="sf-more-wrap" wx:if="{{hasMore}}">
+        <t-button theme="default" variant="outline" size="large" block="{{true}}" bindtap="loadMore">加载更多（已显示 {{items.length}} / {{total}}）</t-button>
+      </view>
+      <view class="sf-tip" wx:else>已显示全部 · 数量单位沿用各商品单位</view>
+    </view>
+  </block>
+</view>
+
+<ui-host id="ui-host" />

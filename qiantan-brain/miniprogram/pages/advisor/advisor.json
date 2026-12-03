@@ -2,7 +2,16 @@
   "navigationBarTitleText": "AI参谋",
   "usingComponents": {
     "icon": "/components/icon/icon",
-    "mascot": "/components/mascot/mascot"
+    "mascot": "/components/mascot/mascot",
+    "t-button": "tdesign-miniprogram/button/button",
+    "t-tag": "tdesign-miniprogram/tag/tag",
+    "t-badge": "tdesign-miniprogram/badge/badge",
+    "t-chat-list": "tdesign-miniprogram/chat-list/chat-list",
+    "t-chat-message": "tdesign-miniprogram/chat-message/chat-message",
+    "t-chat-content": "tdesign-miniprogram/chat-content/chat-content",
+    "t-chat-sender": "tdesign-miniprogram/chat-sender/chat-sender",
+    "t-chat-thinking": "tdesign-miniprogram/chat-thinking/chat-thinking",
+    "t-chat-loading": "tdesign-miniprogram/chat-loading/chat-loading"
   },
   "navigationBarBackgroundColor": "#FFFFFF",
   "navigationBarTextStyle": "black",

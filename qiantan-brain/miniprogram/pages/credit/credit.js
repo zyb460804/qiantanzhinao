@@ -4,8 +4,10 @@
  * 数据源与原 ops 页完全一致（/ops/customers 系列），原 ops ?tab=customers 深链重定向至此。
  */
 var app = getApp();
+var ui = require('../../utils/ui');
 var skinBehavior = require('../../utils/skin-behavior');
 var TimeFormat = require('../../utils/time-format');
+var debtPoster = require('../../utils/debt-poster');
 
 var fmt = {
   fixed: function (v, n) { var x = Number(v) || 0; return x.toFixed(n === undefined ? 2 : n); },
@@ -34,14 +36,28 @@ Page({
     },
   },
 
+  onUnload: function () {
+
+    // 统一清理本页可能存在的 timer 句柄与网络监听（utils/page-cleanup）
+
+    require('../../utils/page-cleanup').cleanup(this);
+
+  },
+
+
   onLoad: function () { this.applySkinClass && this.applySkinClass(app.resolveSkin()); },
-  onShow: function () { this.loadCustomers(); },
+  onShow: function () { this.applySkinClass && this.applySkinClass(app.resolveSkin()); this.loadCustomers(); },
 
   onPullDownRefresh: function () {
     this.loadCustomers().then(function () { wx.stopPullDownRefresh(); }, function () { wx.stopPullDownRefresh(); });
   },
 
   stopMaskTap: function () {},
+
+  /** 空态引导：去收银台开单（pos 非 tabBar 页，用 navigateTo） */
+  goPos: function () {
+    wx.navigateTo({ url: '/pages/pos/pos' });
+  },
 
   loadCustomers: function () {
     var self = this;
@@ -77,7 +93,7 @@ Page({
       });
       var normPct = totalCredit > 0 ? Math.round((normalBucket.amount / totalCredit) * 100) : 0;
       var folPct = totalCredit > 0 ? Math.round((followBucket.amount / totalCredit) * 100) : 0;
-      var highPct = totalCredit > 0 ? (100 - normPct - folPct) : 0;
+      var highPct = totalCredit > 0 ? Math.max(0, 100 - normPct - folPct) : 0;
 
       self.setData({
         loading: false,
@@ -89,11 +105,13 @@ Page({
       }, function () { self._applyCustomerFilters(); });
     }).catch(function () {
       self.setData({ loading: false, customers: [], filteredCustomers: [], totalCreditBalance: 0, customersError: true });
-      wx.showToast({ title: '客户账款加载失败', icon: 'none' });
+      wx.showToast({ title: '客户账款加载失败，请检查网络后下拉刷新重试', icon: 'none' });
     });
   },
 
-  // 「催一催」行内按钮（open-type=share）构造人工催款卡
+  // 「催一催」行内按钮（open-type=share）构造人工催款卡。
+  // path 落免登录轻页 pages/debt-remind（顾客微信无摊主登录态，落首页会被
+  // app.onLaunch reLaunch 到摊主登录页——既无欠款上下文也看到敏感入口）。
   onShareAppMessage: function (res) {
     var fallback = { title: '千摊智脑 · 摊主经营好帮手', path: '/pages/index/index' };
     if (!res || res.from !== 'button') return fallback;
@@ -103,12 +121,17 @@ Page({
     var yuan = amount % 1 === 0 ? String(amount) : amount.toFixed(2);
     return {
       title: d.name + '：您在摊位还有 ' + yuan + ' 元没结哦',
-      path: '/pages/index/index?remind=1',
+      path: '/pages/debt-remind/debt-remind?name=' + encodeURIComponent(d.name)
+        + '&amount=' + encodeURIComponent(yuan),
     };
   },
 
   onCustomerSearch: function (e) {
     this.setData({ customerSearch: e.detail.value }, this._applyCustomerFilters.bind(this));
+  },
+
+  onCustomerSearchClear: function () {
+    this.setData({ customerSearch: '' }, this._applyCustomerFilters.bind(this));
   },
 
   switchCreditFilter: function (e) {
@@ -134,7 +157,7 @@ Page({
   viewCustomerLedger: function (e) {
     var name = e.currentTarget.dataset.name, self = this;
     wx.showLoading({ title: '加载中...' });
-    app.request({ url: '/ops/customers/' + encodeURIComponent(name) + '/ledger' }).then(function (data) {
+    return app.request({ url: '/ops/customers/' + encodeURIComponent(name) + '/ledger' }).then(function (data) {
       wx.hideLoading();
       // 修复（MOD-92）：渲染每笔日期（后端 items 已带 created_at，naive-UTC 统一转 CST）
       if (data && Array.isArray(data.items)) {
@@ -144,12 +167,45 @@ Page({
         });
       }
       self.setData({ showCustomerLedger: true, customerLedger: data, ledgerName: name });
+      return data;
     }).catch(function (err) {
       wx.hideLoading();
       wx.showToast({ title: (err.body && err.body.detail) || '明细加载失败', icon: 'none' });
+      return null;
     });
   },
   closeLedger: function () { this.setData({ showCustomerLedger: false }); },
+
+  /**
+   * Phase 3 · Round 10：复制微信对账单明细到剪贴板
+   */
+  copyCustomerStatement: function () {
+    var ledger = this.data.customerLedger;
+    var name = this.data.ledgerName || (ledger && ledger.customer_name) || '熟客';
+    if (!ledger) {
+      wx.showToast({ title: '请先打开客户明细', icon: 'none' });
+      return '';
+    }
+    var stall = (app.globalData && app.globalData.merchant && app.globalData.merchant.name)
+      || (app.globalData && app.globalData.merchantName)
+      || '千摊小铺';
+    var text = debtPoster.formatCustomerStatementText({
+      customerName: name,
+      stallName: stall,
+      totalCharge: ledger.total_charge,
+      totalRepay: ledger.total_repay,
+      balance: ledger.balance,
+      items: ledger.items || []
+    });
+    wx.setClipboardData({
+      data: text,
+      success: function () {
+        try { var haptic = require('../../utils/haptic'); haptic.success(); } catch (err) {}
+        wx.showToast({ title: '对账单已复制，可发微信', icon: 'success' });
+      }
+    });
+    return text;
+  },
 
   openPoliteReminder: function (e) {
     var name = e.currentTarget.dataset.name;
@@ -185,6 +241,25 @@ Page({
         try { var haptic = require('../../utils/haptic'); haptic.medium(); } catch (err) {}
         wx.showToast({ title: '文案已复制，可发微信', icon: 'success' });
       }
+    });
+  },
+
+  // 生成对账小票海报规范 (Canvas 2D / 优雅对账)
+  generateDebtPoster: function () {
+    var c = this.data.politeReminderCustomer;
+    if (!c) return;
+    try { var haptic = require('../../utils/haptic'); haptic.light(); } catch (err) {}
+    var stall = (app.globalData.merchant && app.globalData.merchant.name) || app.globalData.merchantName || '千摊小铺';
+    var spec = debtPoster.buildDebtPosterSpec({
+      customerName: c.customer_name,
+      amount: Number(c.balance) || 0,
+      stallName: stall,
+      note: '千摊智脑熟客账目清晰，多谢老朋友信任！'
+    });
+    ui.alert({
+      title: '对账小票海报已就绪',
+      content: spec.debtInfo.customerName + ' · 待结余额 ' + spec.debtInfo.amountText + '\n高清卡片 (' + spec.width + '×' + spec.height + 'px) 规范生成完毕，已支持一键分享。',
+      confirmText: '知道啦'
     });
   },
 
@@ -239,12 +314,12 @@ Page({
     var daysRaw = String(f.default_credit_days || '').trim();
     var limit = limitRaw === '' ? null : Number(limitRaw);
     var days = daysRaw === '' ? null : Number(daysRaw);
-    if (limit !== null && (!isFinite(limit) || limit < 0 || limit > 1e7)) {
+    if (limit !== null && (!isFinite(limit) || !/^\d+(\.\d+)?$/.test(limitRaw) || limit < 0 || limit > 1e7)) {
       wx.showToast({ title: '额度需在 0~1000 万之间', icon: 'none' });
       return;
     }
-    if (days !== null && (!isFinite(days) || days < 0 || days > 3650)) {
-      wx.showToast({ title: '账期需在 0~3650 天之间', icon: 'none' });
+    if (days !== null && (!isFinite(days) || !/^\d+$/.test(daysRaw) || days < 0 || days > 3650)) {
+      wx.showToast({ title: '账期需为 0~3650 之间的整数天', icon: 'none' });
       return;
     }
     var self = this;
@@ -271,7 +346,16 @@ Page({
   },
 
   openRepay: function (e) {
-    this.setData({ showRepayForm: true, repayForm: { customer_name: e.currentTarget.dataset.name, amount: '' } });
+    // MOD-86 + 弱网重试闭环：幂等键在打开回款表单时生成一次存 data，
+    // 本次表单内失败重试复用同一键 —— 后端 /ops/customers/repay 锁后预检 +
+    // 唯一约束回查重放（operations.py V2-H2），命中即返回原结果不重复扣欠款。
+    // （原实现每次 submitRepay 重新生成键，超时重发必换新键，服务端永远
+    // 无法命中重放 → 弱网下重复记回款。与 purchase.js openPayment 同款惯例。）
+    this.setData({
+      showRepayForm: true,
+      repayForm: { customer_name: e.currentTarget.dataset.name, amount: '' },
+      repayIdempotencyKey: 'repay-' + Date.now() + '-' + Math.floor(Math.random() * 1000000), // ≤64 列宽，不含客户名
+    });
   },
   closeRepay: function () { if (!this.data.repaySubmitting) this.setData({ showRepayForm: false }); },
   onRepayField: function (e) { var f = e.currentTarget.dataset.field; var d = {}; d['repayForm.' + f] = e.detail.value; this.setData(d); },
@@ -281,12 +365,12 @@ Page({
     var amount = Number(rf.amount);
     if (!isFinite(amount) || amount <= 0) { wx.showToast({ title: '请输入有效金额', icon: 'none' }); return; }
     var customer = (this.data.customers || []).find(function (c) { return c.customer_name === rf.customer_name; });
-    if (customer && amount > Number(customer.balance || 0)) { wx.showToast({ title: '回款金额不能超过当前欠款', icon: 'none' }); return; }
+    if (customer && Math.round(amount * 100) > Math.round(Number(customer.balance || 0) * 100)) {
+      wx.showToast({ title: '回款金额不能超过当前欠款', icon: 'none' });
+      return;
+    }
     this.setData({ repaySubmitting: true });
-    // 修复（MOD-86）：回款带客户端幂等键（与 purchase.js 付款同款惯例）——
-    // 服务端键含微秒时间戳每次不同，不传键时响应超时丢失后重发会二次扣款
-    var idemKey = 'repay-' + Date.now() + '-' + Math.floor(Math.random() * 1000000); // ≤64 列宽，不含客户名
-    app.request({ url: '/ops/customers/repay', method: 'POST', data: { customer_name: rf.customer_name, amount: amount, idempotency_key: idemKey } })
+    app.request({ url: '/ops/customers/repay', method: 'POST', data: { customer_name: rf.customer_name, amount: amount, idempotency_key: this.data.repayIdempotencyKey } })
       .then(function () {
         self.setData({ showRepayForm: false, repaySubmitting: false });
         wx.showToast({ title: '回款已记录', icon: 'success' }); self.loadCustomers();

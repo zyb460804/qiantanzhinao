@@ -1,0 +1,57 @@
+/* 催款提醒落地页 — 零请求轻页，样式只用全局设计令牌（W-3/W-4 门禁口径） */
+page {
+  background: var(--canvas);
+  min-height: 100%;
+}
+
+.dr-page {
+  padding: var(--sp-24);
+}
+
+.dr-card {
+  margin-top: var(--sp-32);
+  padding: var(--sp-24);
+  background: var(--paper);
+  border: 1rpx solid var(--green-200);
+  border-radius: var(--r-lg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-12);
+}
+
+.dr-title {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-semibold);
+  color: var(--muted);
+}
+
+.dr-name {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  color: var(--ink);
+}
+
+.dr-amount {
+  font-size: var(--fs-num-2);
+  font-weight: var(--fw-semibold);
+  color: var(--danger-ink);
+}
+
+.dr-desc {
+  margin-top: var(--sp-12);
+  font-size: var(--fs-sm);
+  color: var(--ink-2);
+  line-height: 1.7;
+  text-align: center;
+}
+
+.dr-copy {
+  margin-top: var(--sp-12);
+  padding: var(--sp-12) var(--sp-24);
+  border-radius: var(--r-md);
+  background: var(--green-50);
+  border: 1rpx solid var(--green-200);
+  font-size: var(--fs-sm);
+  color: var(--brand-ink);
+}

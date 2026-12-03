@@ -1,0 +1,32 @@
+/* 历史进价行情 — 纯 CSS 图表，复用 app.wxss 的 .card / .mini-bars / .ui-table。
+ * 本文件只补少量布局类，颜色/字号/间距一律引用已定义的设计令牌。 */
+
+.price-trend-page { padding-bottom: var(--sp-80); }
+
+/* 筛选 */
+.pt-filter-row { display: flex; gap: var(--s-2); flex-wrap: wrap; }
+.pt-filter-col { flex: 1; min-width: 240rpx; display: flex; flex-direction: column; gap: var(--sp-8); }
+.pt-filter-label { font-size: var(--fs-xs); color: var(--muted); font-weight: var(--fw-semibold); }
+/* picker 迁移后的可点击筛选框：整块热区 + 按下反馈 */
+/* 热区：84rpx 的 form-picker 撑到 88rpx（44pt），整块可点 */
+.pick-cell { align-self: stretch; min-height: 88rpx; transition: opacity var(--dur-fast) var(--ease-out); }
+.pick-cell:active { opacity: .55; }
+.pt-actions { margin-top: var(--s-2); display: flex; align-items: center; gap: var(--sp-12); flex-wrap: wrap; }
+
+/* 均价趋势柱（.mini-bars 提供柱体配色，这里只拉高容器） */
+.pt-bars { height: 180rpx; margin-top: var(--s-2); }
+.pt-bar-labels { display: flex; gap: var(--sp-8); margin-top: var(--sp-8); }
+.pt-bar-labels > text { flex: 1; min-width: 0; text-align: center; font-size: var(--fs-xs); color: var(--muted); font-family: var(--font-num); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+
+/* 明细表单元格 */
+.pt-cell { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
+.pt-cell-main { font-size: var(--fs-sm); color: var(--ink); font-weight: var(--fw-semibold); font-family: var(--font-num); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+.pt-cell-sub { font-size: var(--fs-xs); color: var(--muted); line-height: 1.5; font-family: var(--font-num); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+
+/* 分页 */
+.pt-pager { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); margin-top: var(--s-2); flex-wrap: wrap; }
+.pt-pager-info { font-size: var(--fs-xs); color: var(--muted); font-family: var(--font-num); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+.pt-list-card { padding: 0; overflow: hidden; }
+.pt-date-badge { font-size: var(--fs-2xs); background: var(--paper-2); color: var(--muted); padding: var(--sp-4) var(--sp-8); border-radius: var(--r-xs); margin-right: var(--sp-8); font-family: var(--font-num); font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; }
+.ui-dark .pt-date-badge { background: var(--paper-2); color: var(--muted); }
+

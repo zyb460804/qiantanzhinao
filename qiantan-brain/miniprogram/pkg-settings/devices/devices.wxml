@@ -11,42 +11,45 @@
     <view class="overview-line"></view>
     <view class="overview-cell"><text class="overview-num {{loadError ? 'warn' : 'good'}}">{{loadError ? '!' : '✓'}}</text><text class="overview-label">连接状态</text></view>
   </view>
-  <view class="tab-row dev-tabs">
-    <view wx:for="{{[{k:'devices',l:'设备'},{k:'display',l:'价目屏'}]}}" wx:key="k" class="tab-chip {{tab===item.k?'active':''}}" data-tab="{{item.k}}" bindtap="switchTab">{{item.l}}</view>
+  <view class="dev-tabs-wrap">
+    <t-tabs value="{{tab}}" bind:change="onTabChange" theme="tag" space-evenly="{{true}}">
+      <t-tab-panel label="设备" value="devices" />
+      <t-tab-panel label="价目屏" value="display" />
+    </t-tabs>
   </view>
 
   <view wx:if="{{loadError}}" class="load-warning" bindtap="retryLoad">部分数据加载失败，点击重试</view>
 
   <block wx:if="{{tab==='devices'}}">
-    <!-- 树莓派 5 边缘感知网关健康遥测面板 -->
+    <!-- 边缘感知网关状态面板（由 /devices 真实聚合，无虚构遥测值） -->
     <view class="edge-telemetry-card">
       <view class="edge-card-head">
         <view class="edge-host-info">
           <view class="edge-pulse-dot {{edgeGateway.online ? 'live' : 'off'}}"></view>
-          <text class="edge-title">树莓派 5 边缘感知大脑</text>
+          <text class="edge-title">边缘感知网关与设备状态</text>
         </view>
-        <view class="edge-ip-badge">192.168.31.88</view>
+        <view class="edge-ip-badge">{{edgeGateway.statusBadge}}</view>
       </view>
       <view class="edge-metrics-grid">
         <view class="edge-metric-box">
-          <text class="metric-val">28ms</text>
-          <text class="metric-label">YOLOv8 视觉推理</text>
+          <text class="metric-val">{{edgeGateway.onlineCount}} / {{devices.length}}</text>
+          <text class="metric-label">在线 / 已注册</text>
         </view>
         <view class="edge-metric-box">
-          <text class="metric-val">9600 bps</text>
-          <text class="metric-label">HX711 串口波特率</text>
+          <text class="metric-val">{{edgeGateway.latestHeartbeatText}}</text>
+          <text class="metric-label">最近心跳上报</text>
         </view>
         <view class="edge-metric-box">
-          <text class="metric-val">0.00kg</text>
-          <text class="metric-label">秤台零位自校准</text>
+          <text class="metric-val">{{edgeGateway.firmwareVersion}}</text>
+          <text class="metric-label">最新固件版本</text>
         </view>
         <view class="edge-metric-box">
-          <text class="metric-val ok">0 待传</text>
-          <text class="metric-label">SQLite 容灾缓冲</text>
+          <text class="metric-val {{edgeGateway.errorCount > 0 ? '' : 'ok'}}">{{edgeGateway.errorCount > 0 ? edgeGateway.errorCount + ' 项异常' : (devices.length ? '无异常' : '未接入')}}</text>
+          <text class="metric-label">设备异常数</text>
         </view>
       </view>
       <view class="edge-actions-row">
-        <text class="edge-status-text">边缘系统：Linux 6.6 / Python 3.11 / ONNX</text>
+        <text class="edge-status-text">{{edgeGateway.statusNote}}</text>
         <button class="edge-btn-diag" bindtap="runEdgeDiagnostics">网关自检</button>
       </view>
     </view>
@@ -55,7 +58,7 @@
     <view class="anti-cheat-card">
       <view class="ac-head">
         <view class="ac-title-wrap">
-          <text class="ac-shield-icon">🛡️</text>
+          <icon name="shield" size="30" color="var(--brand-ink)" class="ac-shield-icon" />
           <text class="ac-title">计量合规提示</text>
         </view>
       </view>
@@ -81,24 +84,41 @@
     </view>
 
     <view class="section-head"><text class="section-title">已注册设备</text><view><text class="link" bindtap="scanDevice">扫码绑定</text><text class="link" style="margin-left:12rpx" bindtap="openDevForm">+ 注册</text></view></view>
-    <view wx:if="{{loading}}" class="empty-state"><text>设备加载中…</text></view>
-    <view wx:elif="{{!devices.length}}" class="empty-state"><text>暂无设备，点击“+ 注册”添加智能秤或摄像头</text></view>
-    <view wx:else class="cat-list">
-      <view wx:for="{{devices}}" wx:key="device_id" class="cat-item {{item.is_active?'':'inactive'}}">
-        <view class="cat-main">
-          <view class="name-row"><text class="cat-name">{{item.device_name}}</text><text class="status-badge {{item.is_active?'active':'off'}}">{{item.is_active?'使用中':'已停用'}}</text></view>
-          <text class="cat-meta">{{item.device_type}} · {{item.serial_number||'无序列号'}}</text>
-          <text wx:if="{{item.is_active}}" class="cat-meta {{item.last_heartbeat ? '' : 'warn'}}">{{item.heartbeatText ? '心跳: ' + item.heartbeatText : '设备已离线，请检查电源和网络连接'}}</text>
-          <text wx:else class="cat-meta">该设备已停止使用</text>
-        </view>
-        <view wx:if="{{item.is_active}}" class="cat-actions">
-          <text class="act-btn" data-id="{{item.device_id}}" bindtap="sendHeartbeat">测试连接</text>
-          <text class="act-btn del" data-id="{{item.device_id}}" bindtap="deactivateDevice">停用</text>
-        </view>
-        <view wx:else class="cat-actions">
-          <text class="act-btn" data-id="{{item.device_id}}" bindtap="activateDevice">启用</text>
-        </view>
+    <!-- 首次加载：骨架屏（全局 .skeleton-wrap/.sk-* 现成类） -->
+    <view wx:if="{{loading}}" class="skeleton-wrap">
+      <t-skeleton theme="paragraph" rowCol="{{[{width:'60%'},{width:'40%'},{width:'100%',height:'190rpx'}]}}" loading="{{true}}" />
+    </view>
+    <!-- 空态：中文提示 + 引导动作（openDevForm 已在本页 js 定义） -->
+    <t-empty wx:elif="{{!devices.length}}">
+      <icon slot="image" name="settings" size="72" color="var(--muted)" class="empty-icon" />
+      <view slot="description">
+        <text class="empty-title">还没有绑定设备</text>
+        <text class="empty-desc">添加智能秤或摄像头，称重与监控数据即可自动同步</text>
       </view>
+      <button slot="action" class="btn-primary btn-sm" bindtap="openDevForm">+ 注册设备</button>
+    </t-empty>
+    <view wx:else class="card dev-list-card">
+      <t-cell-group>
+        <t-cell
+          wx:for="{{devices}}"
+          wx:key="device_id"
+          title="{{item.device_name}}"
+          description="{{item.device_type}} · {{item.serial_number || '无序列号'}} · {{item.is_active ? (item.heartbeatText ? '心跳: ' + item.heartbeatText : '设备离线') : '已停用'}}"
+          bordered="{{index < devices.length - 1}}"
+        >
+          <view slot="left-icon" class="dev-icon-badge {{item.is_active ? 'active' : ''}}">
+            <icon name="{{item.device_type === 'printer' ? 'receipt' : item.device_type === 'camera' ? 'scan' : item.device_type === 'esl' ? 'spark' : 'scale'}}" size="sm" color="{{item.is_active ? 'var(--brand-ink)' : 'var(--muted)'}}" />
+          </view>
+          <view slot="note" class="dev-note-box">
+            <t-badge content="{{item.is_active ? '使用中' : '已停用'}}" color="{{item.is_active ? '#1B7A44' : '#87918A'}}" />
+            <view class="dev-actions-inline">
+              <t-button wx:if="{{item.is_active}}" size="extra-small" theme="default" variant="outline" data-id="{{item.device_id}}" bindtap="sendHeartbeat">测试连接</t-button>
+              <t-button wx:if="{{item.is_active}}" size="extra-small" theme="danger" variant="outline" data-id="{{item.device_id}}" bindtap="deactivateDevice">停用</t-button>
+              <t-button wx:else size="extra-small" theme="primary" variant="outline" data-id="{{item.device_id}}" bindtap="activateDevice">启用</t-button>
+            </view>
+          </view>
+        </t-cell>
+      </t-cell-group>
     </view>
   </block>
 
@@ -110,7 +130,7 @@
           <text class="esl-title">电子墨水价签 (ESL) 无线基站</text>
           <text class="esl-desc">Sub-1GHz / 2.4GHz 全双工通道 · 毫秒级全场改价</text>
         </view>
-        <text class="esl-status-badge">基站就绪</text>
+        <text class="esl-status-badge">{{eslStatusBadge}}</text>
       </view>
       <view class="esl-stats-row">
         <view class="esl-stat-cell">
@@ -127,14 +147,25 @@
         </view>
       </view>
       <view class="esl-actions-box">
-        <button class="btn-primary esl-broadcast-btn" loading="{{eslBroadcasting}}" disabled="{{eslBroadcasting}}" bindtap="broadcastEslRefresh">📡 全场电子价签一键静默同步</button>
-        <button class="btn-secondary esl-fefo-link-btn" loading="{{fefoSyncing}}" disabled="{{fefoSyncing}}" bindtap="linkFefoToEsl">⚡ 联动 FEFO 晚市出清改价并下发价签</button>
+        <button class="btn-primary esl-broadcast-btn" loading="{{eslBroadcasting}}" disabled="{{eslBroadcasting}}" bindtap="broadcastEslRefresh">全场电子价签一键静默同步</button>
+        <button class="btn-secondary esl-fefo-link-btn" loading="{{fefoSyncing}}" disabled="{{fefoSyncing}}" bindtap="linkFefoToEsl">联动 FEFO 晚市出清改价并下发价签</button>
       </view>
     </view>
 
     <view class="section-head"><text class="section-title">顾客价目屏与价签列表</text><button class="link-btn" loading="{{syncSubmitting}}" disabled="{{syncSubmitting||loading}}" bindtap="syncPrices">同步全部</button></view>
-    <view wx:if="{{loading}}" class="empty-state"><text>价目数据加载中…</text></view>
-    <view wx:elif="{{!priceDisplays.length}}" class="empty-state"><text>暂无价目数据，点击“同步全部”从SKU售价生成</text></view>
+    <!-- 首次加载：骨架屏 -->
+    <view wx:if="{{loading}}" class="skeleton-wrap">
+      <t-skeleton theme="paragraph" rowCol="{{[{width:'60%'},{width:'40%'},{width:'100%',height:'190rpx'}]}}" loading="{{true}}" />
+    </view>
+    <!-- 空态：中文提示 + 引导动作（syncPrices 已在本页 js 定义） -->
+    <t-empty wx:elif="{{!priceDisplays.length}}">
+      <icon slot="image" name="tag" size="72" color="var(--muted)" class="empty-icon" />
+      <view slot="description">
+        <text class="empty-title">还没有价目数据</text>
+        <text class="empty-desc">点「同步全部」，从商品目录售价一键生成电子价签</text>
+      </view>
+      <button slot="action" class="btn-primary btn-sm" bindtap="syncPrices">同步全部</button>
+    </t-empty>
     <view wx:else class="cat-list">
       <view wx:for="{{priceDisplays}}" wx:key="display_id" class="cat-item esl-item-row" data-item="{{item}}" bindtap="openEslPreview">
         <view class="cat-main">
@@ -153,11 +184,16 @@
 
   <view wx:if="{{showDevForm}}" class="picker-mask" bindtap="closeDevForm">
     <view class="picker-sheet" catchtap="stopMaskTap">
-      <text class="picker-title">注册设备</text>
+      <text class="picker-title">注册新设备</text>
       <view class="type-row"><view wx:for="{{[{k:'scale',l:'智能秤'},{k:'camera',l:'摄像头'},{k:'esl',l:'价签'},{k:'printer',l:'打印机'}]}}" wx:key="k" class="type-chip {{devForm.device_type===item.k?'active':''}}" data-field="device_type" data-val="{{item.k}}" bindtap="onDevField">{{item.l}}</view></view>
-      <input class="form-input" placeholder="设备名称" value="{{devForm.device_name}}" data-field="device_name" bindinput="onDevField"/>
-      <input class="form-input" placeholder="序列号（选填）" value="{{devForm.serial_number}}" data-field="serial_number" bindinput="onDevField"/>
-      <view class="picker-actions"><button class="btn-secondary" disabled="{{deviceSubmitting}}" bindtap="closeDevForm">取消</button><button class="btn-primary" loading="{{deviceSubmitting}}" disabled="{{deviceSubmitting}}" bindtap="saveDevice">注册</button></view>
+      <view class="dev-form-inputs">
+        <t-input label="设备名称" placeholder="请输入设备名称" value="{{devForm.device_name}}" data-field="device_name" bind:change="onDevField"/>
+        <t-input label="序列号" placeholder="序列号（选填）" value="{{devForm.serial_number}}" data-field="serial_number" bind:change="onDevField"/>
+      </view>
+      <view class="picker-actions">
+        <t-button theme="default" variant="outline" size="large" disabled="{{deviceSubmitting}}" bindtap="closeDevForm">取消</t-button>
+        <t-button theme="primary" size="large" loading="{{deviceSubmitting}}" disabled="{{deviceSubmitting}}" bindtap="saveDevice">注册</t-button>
+      </view>
     </view>
   </view>
 
@@ -172,7 +208,7 @@
           <icon name="spark" size="sm" color="var(--green-700)" />
           <text class="esl-sheet-title">2.9" 电子墨水价签实时打样视窗</text>
         </view>
-        <text class="esl-sheet-close" bindtap="closeEslPreview">✕</text>
+        <text class="esl-sheet-close hit-44-sq" bindtap="closeEslPreview">✕</text>
       </view>
 
       <!-- 打样预览（修复 MOD-18：仅展示真实价目，不伪造原价/促销/溯源信息） -->
@@ -202,13 +238,15 @@
       </view>
 
       <view class="esl-preview-tip">
-        <text>💡 电子纸特性：断电不丢画面，微秒级电泳粒子翻转，强光下无反光。</text>
+        <text>电子纸特性：断电不丢画面，微秒级电泳粒子翻转，强光下无反光。</text>
       </view>
 
       <view class="esl-preview-actions">
-        <button class="esl-btn-invert" loading="{{eslRefreshing}}" bindtap="refreshEslPreview">🔄 重绘预览</button>
-        <button class="btn-primary" bindtap="pushSingleEsl">📡 同步价目到价签</button>
+        <button class="esl-btn-invert" loading="{{eslRefreshing}}" bindtap="refreshEslPreview">重绘预览</button>
+        <button class="btn-primary" loading="{{syncSubmitting}}" disabled="{{syncSubmitting}}" bindtap="pushSingleEsl">同步价目到价签</button>
       </view>
     </view>
   </view>
 </view>
+
+<ui-host id="ui-host" />

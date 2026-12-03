@@ -57,59 +57,46 @@
   </view>
 
   <!-- 搜索栏 -->
-  <view class="search-bar">
-    <view class="search-input-wrap">
-      <text class="search-icon">🔍</text>
-      <input class="search-input" value="{{searchKeyword}}" bindinput="onSearchInput" placeholder="搜索供应商名称、联系人、品类…" placeholder-class="search-placeholder" />
-      <text wx:if="{{searchKeyword}}" class="search-clear" bindtap="onSearchClear">✕</text>
+  <view class="cat-toolbar" style="margin: 20rpx 0 16rpx 0;">
+    <view class="cat-search-box">
+      <t-search placeholder="搜索供应商名称、联系人、品类…" value="{{searchKeyword}}" shape="round" bind:change="onSearchInput" bind:clear="onSearchClear" />
     </view>
-    <view class="search-compare-btn" bindtap="openCompare">
-      <text>比价</text>
-    </view>
-    <view class="search-add-btn" bindtap="openForm">
-      <text>+ 新增</text>
+    <view class="cat-tool-actions">
+      <t-button theme="default" variant="outline" size="medium" bindtap="openCompare">比价</t-button>
+      <t-button theme="primary" size="medium" bindtap="openForm">＋新增</t-button>
     </view>
   </view>
 
   <!-- Loading -->
-  <view wx:if="{{loading}}" class="supplier-skeleton">
-    <view wx:for="{{[1,2,3]}}" wx:key="*this" class="skel-card">
-      <view class="sk-line w60"></view>
-      <view class="sk-line w40"></view>
-      <view class="sk-line w80"></view>
-    </view>
-  </view>
+  <t-skeleton wx:if="{{loading}}" theme="paragraph" loading="{{true}}" />
 
   <!-- 加载失败 -->
-  <view wx:elif="{{loadError}}" class="empty-state surface">
-    <mascot size="md" mood="think"/>
-    <text class="empty-title">供应商列表加载失败</text>
-    <text class="empty-desc">请检查网络后重试</text>
-    <button class="btn-primary empty-action" bindtap="retrySuppliers">重新加载</button>
-  </view>
+  <t-empty wx:elif="{{loadError}}" description="供应商列表加载失败">
+    <empty-illust slot="image" variant="offline" />
+    <text slot="description" class="empty-desc">请检查网络后重试</text>
+    <t-button slot="action" theme="primary" size="medium" bindtap="retrySuppliers">重新加载</t-button>
+  </t-empty>
 
   <!-- Empty -->
-  <view wx:elif="{{suppliers.length === 0}}" class="empty-state surface">
-    <mascot size="md" mood="idle"/>
-    <text class="empty-title" wx:if="{{!searchKeyword}}">暂无供应商档案</text>
-    <text class="empty-title" wx:else>未找到匹配的供应商</text>
-    <text class="empty-desc" wx:if="{{!searchKeyword}}">添加供应商档案，记录联系方式、供货品类与质量评分</text>
-    <button wx:if="{{!searchKeyword}}" class="btn-primary empty-action" bindtap="openForm">添加供应商</button>
-  </view>
+  <t-empty wx:elif="{{suppliers.length === 0}}" description="{{!searchKeyword ? '暂无供应商档案' : '未找到匹配的供应商'}}">
+    <empty-illust slot="image" variant="basket" />
+    <text slot="description" class="empty-desc" wx:if="{{!searchKeyword}}">添加供应商档案，记录联系方式、供货品类与质量评分</text>
+    <t-button slot="action" wx:if="{{!searchKeyword}}" theme="primary" size="medium" bindtap="openForm">添加供应商</t-button>
+  </t-empty>
 
   <!-- 供应商列表（点击进入详情页） -->
   <view wx:else class="supplier-list">
-    <view wx:for="{{suppliers}}" wx:key="supplier_id" class="supplier-card {{item.is_blacklisted ? 'blacklisted' : ''}}">
+    <view wx:for="{{suppliers}}" wx:key="supplier_id" class="supplier-card card--ticket {{item.is_blacklisted ? 'blacklisted' : ''}}">
 
       <!-- 卡片：名称/品类/电话/结算摘要，点击进详情 -->
       <view class="sup-card-head" data-id="{{item.supplier_id}}" bindtap="goDetail">
         <view class="sup-card-left">
-          <view class="sup-avatar {{item._scoreColor}}">{{item.name.slice(0, 1)}}</view>
+          <t-avatar shape="round" size="medium" t-class="sup-avatar {{item._scoreColor}}">{{fmt.initial(item.name)}}</t-avatar>
           <view class="sup-card-info">
             <view class="sup-card-title-row">
               <text class="sup-name">{{item.name}}</text>
-              <text wx:if="{{item.is_blacklisted}}" class="tag tag-tomato">黑名单</text>
-              <text wx:if="{{item.composite_score != null}}" class="sup-score-chip {{item._scoreColor}}">{{fmt.fixed(item.composite_score, 1)}}分</text>
+              <t-tag wx:if="{{item.is_blacklisted}}" theme="danger" variant="light" size="small">黑名单</t-tag>
+              <t-tag wx:if="{{item.composite_score != null}}" theme="warning" variant="light" size="small">{{fmt.fixed(item.composite_score, 1)}}分</t-tag>
             </view>
             <view class="sup-card-meta">
               <text wx:if="{{item.business_category}}">{{item.business_category}}</text>
@@ -119,15 +106,21 @@
           </view>
         </view>
         <view class="sup-card-right">
-          <text class="sup-balance {{item.current_balance > 0 ? 'warn' : ''}}">{{item.current_balance > 0 ? '欠¥' + fmt.fixed(item.current_balance, 0) : '已结清'}}</text>
-          <text class="sup-edit-btn" data-id="{{item.supplier_id}}" catchtap="openForm">编辑</text>
+          <t-tag theme="{{item.current_balance > 0 ? 'warning' : 'success'}}" variant="light" size="small">
+            {{item.current_balance > 0 ? '欠¥' + fmt.fixed(item.current_balance, 0) : '已结清'}}
+          </t-tag>
+          <view class="sup-cert-btn hit-44" data-id="{{item.supplier_id}}" data-name="{{item.name}}" catchtap="openCertSheet">证照</view>
+          <text class="sup-edit-btn hit-44" data-id="{{item.supplier_id}}" catchtap="openForm">编辑</text>
           <text class="expand-arrow">›</text>
         </view>
       </view>
     </view>
 
-    <!-- 加载更多 -->
-    <view wx:if="{{suppliers.length < supplierTotal}}" class="load-more" bindtap="loadMore">
+    <!-- 加载更多（N7 F-05：失败保留已加载数据，行内可重试）-->
+    <view wx:if="{{loadMoreError}}" class="load-more" bindtap="loadMore">
+      <text>加载失败，点击重试</text>
+    </view>
+    <view wx:elif="{{supplierTotal > suppliers.length}}" class="load-more" bindtap="loadMore">
       <text wx:if="{{!loadingMore}}">加载更多（{{suppliers.length}}/{{supplierTotal}}）</text>
       <text wx:else>加载中…</text>
     </view>
@@ -187,8 +180,8 @@
       </scroll-view>
 
       <view class="picker-actions">
-        <button class="btn-secondary" bindtap="closeForm">取消</button>
-        <button class="btn-primary" bindtap="saveSupplier" loading="{{submitting}}" disabled="{{submitting}}">{{editId ? '保存' : '创建'}}</button>
+        <t-button theme="default" variant="outline" size="medium" bindtap="closeForm">取消</t-button>
+        <t-button theme="primary" size="medium" bindtap="saveSupplier" loading="{{submitting}}" disabled="{{submitting}}">{{editId ? '保存' : '创建'}}</t-button>
       </view>
     </view>
   </view>
@@ -216,7 +209,7 @@
           </view>
         </scroll-view>
         <view class="picker-actions">
-          <button class="btn-secondary" bindtap="closeCompare">取消</button>
+          <t-button theme="default" variant="outline" size="medium" bindtap="closeCompare">取消</t-button>
         </view>
       </block>
 
@@ -291,10 +284,99 @@
         <text wx:elif="{{compareResult}}" class="detail-empty">暂无比价数据</text>
 
         <view class="picker-actions">
-          <button class="btn-secondary" bindtap="closeCompare">关闭</button>
+          <t-button theme="light" block="{{true}}" size="large" bindtap="closeCompare">关闭</t-button>
         </view>
       </block>
     </view>
   </view>
 
+  <!-- ═══════════════════════════════════════════════ -->
+  <!-- N9 G1 · 供应商证照台账（card--ticket 小票卡 + banner 分档 + 增删改） -->
+  <!-- ═══════════════════════════════════════════════ -->
+  <view wx:if="{{showCertSheet}}" class="picker-mask" bindtap="closeCertSheet">
+    <view class="picker-sheet form-sheet" catchtap="stopMaskTap">
+      <text class="picker-title">证照台账 · {{certSupplierName}}</text>
+      <scroll-view class="form-scroll" scroll-y="true">
+        <!-- 30/7/0 天分档汇总红条 -->
+        <view wx:if="{{certSummary.total > 0}}" class="banner {{certSummary.hasDanger ? 'banner-danger' : 'banner-warn'}}">
+          <view class="badge badge--dot"></view>
+          <text>{{certSummary.total}} 张证照 30 天内到期{{certSummary.expired > 0 ? '，其中 ' + certSummary.expired + ' 张已过期' : ''}}，请及时更新</text>
+        </view>
+        <view wx:if="{{certError}}" class="banner banner-danger"><text>{{certError}}</text></view>
+
+        <view wx:if="{{certLoading}}" class="empty-state"><text>正在读取证照…</text></view>
+        <view wx:elif="{{certError && !certList.length}}" class="empty-state">
+          <text class="empty-title">证照加载失败</text>
+          <text class="empty-desc">{{certError}}</text>
+          <t-button theme="light" size="small" bindtap="retryCertificates">重新加载</t-button>
+        </view>
+        <block wx:else>
+          <view wx:if="{{!certList.length}}" class="empty-state">
+            <text class="empty-title">暂无证照记录</text>
+            <text class="empty-desc">登记营业执照、农残报告等到期日，首页会提前 30 天提醒</text>
+          </view>
+
+          <view wx:for="{{certList}}" wx:key="_key" class="card card--ticket">
+            <view class="row-between">
+              <text class="t-card-title">{{item._typeLabel}}</text>
+              <view wx:if="{{item._level === 'expired'}}" class="stamp">已过期</view>
+            </view>
+            <view class="ui-kv"><text class="ui-kv-key">证照号</text><text class="ui-kv-val">{{item.no || '—'}}</text></view>
+            <view class="ui-kv"><text class="ui-kv-key">签发日</text><text class="ui-kv-val">{{item.issued_at || '—'}}</text></view>
+            <view class="ui-kv"><text class="ui-kv-key">到期日</text><text class="ui-kv-val">{{item.expires_at || '—'}}</text></view>
+            <view class="ui-kv" wx:if="{{item.note}}"><text class="ui-kv-key">备注</text><text class="ui-kv-val">{{item.note}}</text></view>
+            <view wx:if="{{item._banner}}" class="banner {{item._banner}}"><text>{{item._levelText}}</text></view>
+            <view class="divider--dashed"></view>
+            <view class="btn-row">
+              <t-button theme="light" size="small" data-index="{{index}}" bindtap="openEditCert">编辑</t-button>
+              <t-button theme="danger" variant="outline" size="small" data-index="{{index}}" bindtap="removeCert">删除</t-button>
+            </view>
+          </view>
+
+          <view wx:if="{{certDirty}}" class="banner banner-warn"><text>有未保存的修改，请点下方「保存证照台账」</text></view>
+          <t-button theme="primary" variant="outline" size="medium" block="{{true}}" bindtap="openAddCert">+ 新增证照</t-button>
+        </block>
+      </scroll-view>
+      <view class="picker-actions">
+        <t-button theme="light" size="large" style="flex: 1;" bindtap="closeCertSheet">关闭</t-button>
+        <t-button theme="primary" size="large" style="flex: 1;" bindtap="saveCertificates" loading="{{certSaving}}" disabled="{{certSaving}}">保存证照台账</t-button>
+      </view>
+    </view>
+  </view>
+
+  <!-- 证照新增 / 编辑表单 -->
+  <view wx:if="{{showCertForm}}" class="picker-mask" bindtap="closeCertForm">
+    <view class="picker-sheet form-sheet" catchtap="stopMaskTap">
+      <text class="picker-title">{{certEditIndex >= 0 ? '编辑证照' : '新增证照'}}</text>
+      <scroll-view class="form-scroll" scroll-y="true">
+        <view class="form-field">
+          <text class="form-label">证照类型</text>
+          <view class="form-picker" bindtap="pickCertType">{{certTypeLabels[certTypeIndex]}}</view>
+        </view>
+        <view class="form-field">
+          <text class="form-label">证照号 <text class="required">*</text></text>
+          <input class="form-input" value="{{certForm.no}}" data-field="no" bindinput="onCertFormField" placeholder="证照编号" placeholder-class="form-placeholder" />
+        </view>
+        <view class="form-field">
+          <text class="form-label">签发日</text>
+          <view class="form-picker" bindtap="pickCertIssued">{{certForm.issued_at || '选择签发日（可留空）'}}</view>
+        </view>
+        <view class="form-field">
+          <text class="form-label">到期日</text>
+          <view class="form-picker" bindtap="pickCertExpires">{{certForm.expires_at || '选择到期日（用于 30/7/0 天提醒）'}}</view>
+        </view>
+        <view class="form-field">
+          <text class="form-label">备注</text>
+          <input class="form-input" value="{{certForm.note}}" data-field="note" bindinput="onCertFormField" placeholder="选填" placeholder-class="form-placeholder" />
+        </view>
+        <text wx:if="{{certFormError}}" class="form-error">{{certFormError}}</text>
+      </scroll-view>
+      <view class="picker-actions">
+        <t-button theme="light" size="large" style="flex: 1;" bindtap="closeCertForm">取消</t-button>
+        <t-button theme="primary" size="large" style="flex: 1;" bindtap="saveCertForm">确定</t-button>
+      </view>
+    </view>
+  </view>
+
 </view>
+<ui-host id="ui-host" />

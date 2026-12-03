@@ -14,6 +14,21 @@ var app = getApp();
 var PermissionGate = require('../../utils/permission-gate');
 var skinBehavior = require('../../utils/skin-behavior');
 var fmt = require('../../utils/format');
+var ui = require('../../utils/ui');
+
+// N7 F-02：本地业务日 YYYY-MM-DD，作为日期 picker 的 end 上限（不回看未来）。
+// 后端 weekly/monthly 对 end_date 晚于今天返回 422；daily 未来日期只会得到空账期。
+function todayStr() {
+  var d = new Date();
+  var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+}
+
+function formatChineseDate(dateStr) {
+  var m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return '';
+  return m[1] + '年' + Number(m[2]) + '月' + Number(m[3]) + '日';
+}
 
 // ── 三 tab 文案（收敛前散落在 loadReport 的 6 个分支里，逐字保持不变）──
 var TAB_RANGE_LABEL = { daily: '今日经营报告', weekly: '近7日经营报告', monthly: '近30日经营报告' };
@@ -29,8 +44,20 @@ Page({
   behaviors: [skinBehavior],
   stopMaskTap: function () {},
 
+  // N9-F3 入口：商品进销存流水报表
+  goStockFlow: function () {
+    wx.navigateTo({ url: '/pkg-insight/stock-flow/stock-flow' });
+  },
+
+  // N9 G2 入口：历史进价行情（只加一个跳转单元，不改动现有三 tab）
+  goPriceTrend: function () {
+    wx.navigateTo({ url: '/pkg-insight/price-trend/price-trend' });
+  },
+
   data: {
     activeTab: 'daily',      // daily | weekly | monthly
+    reportDate: '',          // N7 F-02：历史回看日期，空 = 默认今日 / 本周 / 本月
+    maxReportDate: '',       // 日期 picker end（今天）
     loading: true,
     dailyData: null,
     weeklyData: null,
@@ -72,6 +99,15 @@ Page({
     todayDateText: '',
   },
 
+  onUnload: function () {
+
+    // 统一清理本页可能存在的 timer 句柄与网络监听（utils/page-cleanup）
+
+    require('../../utils/page-cleanup').cleanup(this);
+
+  },
+
+
   onLoad: function () {
     // 修复（MOD-96）：深链/分享路径可绕过入口层的 view_profit 过滤直达本页，
     // 与财务页防线对齐（后端 /reports/* 挂 view_profit，无权限时整屏「加载失败」
@@ -79,7 +115,7 @@ Page({
     if (!PermissionGate.guard('view_profit')) return;
     this._seenReportDataVersion = app.getReportDataVersion();
     this.applySkinClass(app.resolveSkin());
-    this.setData({ refreshTime: this._formatTime(new Date()) });
+    this.setData({ refreshTime: this._formatTime(new Date()), maxReportDate: todayStr() });
     this.loadReport('daily');
   },
 
@@ -89,7 +125,35 @@ Page({
     this.loadReport(this.data.activeTab);
   },
 
+  /** N7 F-02：选择历史日期回看。清空 tab 缓存（缓存不含日期维度）后按当前 tab
+   *  重新拉取，_loadTab 的 _reportRequestSeq 会丢弃旧日期的迟到响应。 */
+  onReportDateChange: function () {
+    var self = this;
+    return ui.pickDate({
+      title: '选择历史回看日期',
+      value: this.data.reportDate || this.data.maxReportDate,
+      quick: false,
+    }).then(function (d) {
+      if (!d) return null;
+      var max = self.data.maxReportDate;
+      if (max && d > max) d = max; // 原 picker end 约束：不回看未来
+      self.setData({ reportDate: d });
+      self._tabCache = {};
+      self.loadReport(self.data.activeTab);
+      return null;
+    });
+  },
+
+  /** N7 F-02：恢复默认窗口（今日 / 近7日 / 近30日）*/
+  resetReportDate: function () {
+    this.setData({ reportDate: '' });
+    this._tabCache = {};
+    this.loadReport(this.data.activeTab);
+  },
+
   onShow: function () {
+    if (!PermissionGate.guard('view_profit')) return;
+    this.applySkinClass(app.resolveSkin());
     var currentVersion = app.getReportDataVersion();
     if (this._seenReportDataVersion !== currentVersion) {
       this._seenReportDataVersion = currentVersion;
@@ -118,8 +182,14 @@ Page({
 
   // ── Tab 切换 ─────────────────────────────────────────
 
+  onTabChange: function (e) {
+    var tab = (e && e.detail && e.detail.value) || (e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.tab);
+    if (!tab || tab === this.data.activeTab) return;
+    this.switchTab({ currentTarget: { dataset: { tab: tab } } });
+  },
+
   switchTab: function (e) {
-    var tab = e.currentTarget.dataset.tab;
+    var tab = (e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.tab) || (e && e.detail && e.detail.value);
     if (!tab || tab === this.data.activeTab) return;
 
     // 缓存当前 Tab 数据
@@ -131,12 +201,18 @@ Page({
       trendData: this.data.trendData,
       metrics: this.data.metrics,
       salesRanking: this.data.salesRanking,
+      filteredSalesRanking: this.data.filteredSalesRanking,
+      rankNoiseCount: this.data.rankNoiseCount,
       maxRankQty: this.data.maxRankQty,
+      abcClassA: this.data.abcClassA,
+      abcClassB: this.data.abcClassB,
+      abcClassC: this.data.abcClassC,
       wasteList: this.data.wasteList,
       aiSummary: this.data.aiSummary,
       actionItems: this.data.actionItems,
       healthLevel: this.data.healthLevel,
       rangeLabel: this.data.rangeLabel,
+      refreshTime: this.data.refreshTime,
       hasData: this.data.hasData,
       errorText: this.data.errorText,
       showAdoption: this.data.showAdoption,
@@ -148,6 +224,7 @@ Page({
     var cached = this._tabCache[tab];
     if (cached) {
       // 有缓存：直接恢复（合并为一次 setData 避免批处理丢弃 activeTab）
+      this._rawSalesRanking = cached.salesRanking || [];
       this.setData({
         activeTab: tab,
         hasData: cached.hasData,
@@ -157,12 +234,18 @@ Page({
         trendData: cached.trendData,
         metrics: cached.metrics,
         salesRanking: cached.salesRanking,
+        filteredSalesRanking: cached.filteredSalesRanking || [],
+        rankNoiseCount: cached.rankNoiseCount || 0,
         maxRankQty: cached.maxRankQty,
+        abcClassA: cached.abcClassA || [],
+        abcClassB: cached.abcClassB || [],
+        abcClassC: cached.abcClassC || [],
         wasteList: cached.wasteList,
         aiSummary: cached.aiSummary,
         actionItems: cached.actionItems,
         healthLevel: cached.healthLevel,
         rangeLabel: cached.rangeLabel,
+        refreshTime: cached.refreshTime || this.data.refreshTime,
         errorText: cached.errorText || '',
         showAdoption: cached.showAdoption,
         adoptionAdopted: cached.adoptionAdopted,
@@ -171,8 +254,33 @@ Page({
       });
       this._renderDerived();
     } else {
-      // 无缓存：发起请求（合并 activeTab + loading 为一次 setData）
-      this.setData({ activeTab: tab, loading: true, hasData: false });
+      // 无缓存：清空旧 Tab 派生状态后发起请求（合并 activeTab + loading 为一次 setData）
+      this._rawSalesRanking = [];
+      this.setData({
+        activeTab: tab,
+        loading: true,
+        hasData: false,
+        dailyData: null,
+        weeklyData: null,
+        trendData: [],
+        trendBars: [],
+        salesRanking: [],
+        filteredSalesRanking: [],
+        rankNoiseCount: 0,
+        maxRankQty: 1,
+        abcClassA: [],
+        abcClassB: [],
+        abcClassC: [],
+        wasteList: [],
+        aiSummary: '',
+        actionItems: [],
+        healthLevel: '',
+        errorText: '',
+        showAdoption: false,
+        adoptionAdopted: 0,
+        adoptionTotal: 0,
+        adoptionRate: 0,
+      });
       this.loadReport(tab);
     }
   },
@@ -192,24 +300,32 @@ Page({
     // app.request 依赖 app 作为 this，不能脱离对象直接调用。
     var req = function (options) { return app.request(options); };
     var label = TAB_RANGE_LABEL[tabName] || TAB_RANGE_LABEL.daily;
+    // N7 F-02：历史回看日期参数。后端 /reports/daily 用 date，
+    // /reports/weekly、/reports/monthly 用 end_date（窗口最后一天）；均为可选，
+    // 不传即后端默认「今天」，保持「默认看当日 / 本周 / 本月」不变。
+    var pickedDate = self.data.reportDate || '';
+    var rangePrefix = pickedDate ? '历史回看 · ' : '';
+    var failText = pickedDate
+      ? '所选历史日期报告加载失败，请重新选择日期或下拉重试'
+      : (TAB_ERROR_TEXT[tabName] || TAB_ERROR_TEXT.daily);
     // 失败结果统一在此组装（三 tab 仅文案与趋势兜底不同）
     var fail = function (trendData) {
-      return { ok: false, payload: { trendData: trendData, rangeLabel: label, errorText: TAB_ERROR_TEXT[tabName] } };
+      return { ok: false, payload: { trendData: trendData, rangeLabel: rangePrefix + label, errorText: failText } };
     };
     var loader;
 
     if (tabName === 'daily') {
-      // 今日报告 + 近7日趋势
+      // 日报 + 近7日趋势
       loader = function () {
         return Promise.all([
-          req({ url: '/reports/daily' }).catch(function () { return null; }),
+          req({ url: '/reports/daily', data: pickedDate ? { date: pickedDate } : {} }).catch(function () { return null; }),
           req({ url: '/reports/trends?days=7' }).catch(function () { return null; }),
         ]).then(function (results) {
           var daily = results[0], trends = results[1] || [];
           if (!daily) return fail(trends);
           return { ok: true, render: 'daily', notice: results[1] ? '' : TREND_FALLBACK_NOTICE,
             payload: { dailyData: daily, trendData: trends,
-              rangeLabel: label + ' · ' + (daily.date || ''),
+              rangeLabel: rangePrefix + label + ' · ' + (daily.date || ''),
               refreshTime: self._formatTime(new Date()) } };
         });
       };
@@ -217,7 +333,7 @@ Page({
       // 周报 + 近7日趋势（周报自带 daily_trends 时优先）
       loader = function () {
         return Promise.all([
-          req({ url: '/reports/weekly' }).catch(function () { return null; }),
+          req({ url: '/reports/weekly', data: pickedDate ? { end_date: pickedDate } : {} }).catch(function () { return null; }),
           req({ url: '/reports/trends?days=7' }).catch(function () { return null; }),
         ]).then(function (results) {
           var weekly = results[0];
@@ -226,21 +342,21 @@ Page({
           return { ok: true, render: 'weekly',
             notice: (weekly.daily_trends || results[1]) ? '' : TREND_FALLBACK_NOTICE,
             payload: { weeklyData: weekly, trendData: trends,
-              rangeLabel: label + ' · ' + (weekly.period || ''),
+              rangeLabel: rangePrefix + label + ' · ' + (weekly.period || ''),
               refreshTime: self._formatTime(new Date()) } };
         });
       };
     } else {
       // 近30日月报：调用后端 /reports/monthly 端点（趋势只取月报自带）
       loader = function () {
-        return req({ url: '/reports/monthly' })
+        return req({ url: '/reports/monthly', data: pickedDate ? { end_date: pickedDate } : {} })
           .catch(function () { return null; })
           .then(function (monthly) {
             if (!monthly) return fail([]);
             var trends = (monthly.daily_trends && monthly.daily_trends.length) ? monthly.daily_trends : [];
             return { ok: true, render: 'weekly',
               payload: { weeklyData: monthly, trendData: trends,
-                rangeLabel: label + ' · ' + (monthly.period || ''),
+                rangeLabel: rangePrefix + label + ' · ' + (monthly.period || ''),
                 refreshTime: self._formatTime(new Date()) } };
           });
       };
@@ -285,6 +401,9 @@ Page({
 
   _renderDerived: function () {
     this._buildTrendBars();
+    this._rawSalesRanking = this.data.salesRanking || [];
+    this._applyRankFilter();
+    this._calcAbcMatrix(this._rawSalesRanking);
   },
 
   // 趋势数据 → 纯 CSS 分组柱（营业额+毛利双柱，替代原 canvas 折线图）
@@ -517,24 +636,28 @@ Page({
   },
 
   _calcAbcMatrix: function (ranking) {
-    // 修复（MOD-46）：销量榜为空（新店/无数据）时不再注入硬编码演示分层
-    // （红富士苹果 ¥620 等）——与同页趋势/榜单「暂无数据」空态口径一致，
-    // 用户无法区分演示与真实的展示一律不做
-    if (!ranking || !ranking.length) {
+    // 修复（MOD-46）：销量榜为空或全 0 营收时不再注入硬编码演示分层或 qty*3 虚构营收
+    var validRows = (ranking || []).filter(function (r) {
+      return (Number(r && r.revenue) || 0) > 0;
+    });
+    if (!validRows.length) {
       this.setData({ abcClassA: [], abcClassB: [], abcClassC: [] });
       return;
     }
 
     var totalRev = 0;
-    ranking.forEach(function (r) {
-      totalRev += (Number(r.revenue) || Number(r.revenueDisplay) || (Number(r.qty) * 3));
+    validRows.forEach(function (r) {
+      totalRev += Number(r.revenue) || 0;
     });
-    if (totalRev <= 0) totalRev = 1;
+    if (totalRev <= 0) {
+      this.setData({ abcClassA: [], abcClassB: [], abcClassC: [] });
+      return;
+    }
 
     var a = [], b = [], c = [];
     var cumRev = 0;
-    ranking.forEach(function (r) {
-      var rev = Number(r.revenue) || Number(r.revenueDisplay) || (Number(r.qty) * 3);
+    validRows.forEach(function (r) {
+      var rev = Number(r.revenue) || 0;
       cumRev += rev;
       var ratio = cumRev / totalRev;
       var entry = { name: r.product_name, revenue: fmt.money(rev) };
@@ -555,11 +678,18 @@ Page({
   },
 
   openShareCard: function () {
-    var today = new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
+    var tab = this.data.activeTab || 'daily';
+    var rawDate = this.data.reportDate
+      || (tab === 'daily' && this.data.dailyData && this.data.dailyData.date)
+      || this.data.maxReportDate
+      || todayStr();
+    var dateText = formatChineseDate(rawDate) || rawDate;
+    if (tab === 'weekly') dateText = '截至 ' + dateText + '（近7日）';
+    else if (tab === 'monthly') dateText = '截至 ' + dateText + '（近30日）';
     this.setData({
       showReportCardModal: true,
       stallName: (app.globalData && app.globalData.merchantName) || '千摊智脑 · 生鲜示范商户',
-      todayDateText: today
+      todayDateText: dateText
     });
     var haptic = require('../../utils/haptic');
     haptic.medium();
@@ -573,19 +703,26 @@ Page({
   // 编造销冠）——交易笔数数据源不存在（日报仅返回销量件数 sale_qty），改用
   // 真实字段并如实标注量纲
   copyShareReportText: function () {
+    var tab = this.data.activeTab || 'daily';
     var m = this.data.metrics;
-    var d = this.data.dailyData || {};
+    var d = tab === 'daily' ? (this.data.dailyData || {}) : {};
+    var w = tab !== 'daily' ? (this.data.weeklyData || {}) : {};
     var stall = this.data.stallName || '千摊智脑 · 生鲜示范商户';
+    var tabTitle = tab === 'weekly' ? '近7日经营战报' : (tab === 'monthly' ? '近30日经营战报' : '今日经营战报');
+    var champLabel = tab === 'weekly' ? '近7日销冠' : (tab === 'monthly' ? '近30日销冠' : '今日销冠');
+    var saleLine = tab === 'daily'
+      ? ('销量：' + (d.sale_qty != null ? d.sale_qty : '—') + ' 件（按记账流水件数）')
+      : (w.sale_qty != null ? ('销量：' + w.sale_qty + ' 件（按记账流水件数）') : '');
     var lines = [
-      '【' + stall + ' · 今日经营战报】',
+      '【' + stall + ' · ' + tabTitle + '】',
       '经营日期：' + (this.data.todayDateText || '今日'),
       '--------------------------------',
-      '💰 营业总额：¥' + m.revenueDisplay,
-      '📈 综合毛利：¥' + m.profitDisplay + (m.profitMargin !== null && m.profitMargin !== undefined ? ' (毛利率 ' + m.profitMargin + ')' : ''),
-      '🥬 销量：' + (d.sale_qty != null ? d.sale_qty : '—') + ' 件（按记账流水件数）',
+      '营业总额：¥' + m.revenueDisplay,
+      '综合毛利：¥' + m.profitDisplay + (m.profitMargin !== null && m.profitMargin !== undefined ? ' (毛利率 ' + m.profitMargin + ')' : ''),
+      saleLine,
       '--------------------------------',
-      '🏆 今日销冠：' + ((this.data.salesRanking[0] && this.data.salesRanking[0].product_name) || '今日暂无销量数据'),
-      this.data.aiSummary ? '🤖 AI 点评：' + this.data.aiSummary : ''
+      champLabel + '：' + (((this.data.filteredSalesRanking && this.data.filteredSalesRanking[0]) || this.data.salesRanking[0] || {}).product_name || '暂无销量数据'),
+      this.data.aiSummary ? 'AI 点评：' + this.data.aiSummary : ''
     ].filter(function (l) { return l !== ''; });
     wx.setClipboardData({
       data: lines.join('\n'),

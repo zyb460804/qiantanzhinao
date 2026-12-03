@@ -23,16 +23,16 @@
 
     <view class="demo-toggle">
       <view class="demo-toggle-info">
-        <text class="demo-toggle-label">识货公测中</text>
-        <text class="demo-toggle-desc">模型持续训练，结果仅供参考；识别不准可手动选择</text>
+        <text class="demo-toggle-label">演示模式（不写台账）</text>
+        <text class="demo-toggle-desc">开启后只模拟识别结果、不入库；关闭后按真实数量与成本入库</text>
       </view>
-      <switch class="demo-switch" checked="{{demoMode}}" bindchange="toggleDemoMode" color="#1b7a44"/>
+      <t-switch value="{{demoMode}}" bind:change="toggleDemoMode" />
     </view>
   </view>
 
   <!-- 空状态 -->
-    <!-- 大赛生鲜样品快捷识别（答辩现场无实物菜品时即点即测） -->
-    <view class="vision-sample-bar">
+    <!-- 大赛生鲜样品快捷识别（答辩现场无实物菜品时即点即测；仅开发版可见） -->
+    <view class="vision-sample-bar" wx:if="{{demoBuild}}">
       <view class="sample-bar-head">
         <icon name="spark" size="24" color="var(--corn)" />
         <text class="sample-bar-title">大赛路演生鲜样本点播：</text>
@@ -47,15 +47,20 @@
     </view>
 
     <view class="card empty-card" wx:if="{{!imagePath && !recognizing}}">
-      <mascot size="md" mood="idle" class="mascot-empty"/>
-      <text class="empty-title">还没有图片</text>
-      <text class="empty-desc">点击上方按钮，拍一张商品照片开始识别</text>
+      <t-empty icon="camera" description="还没有图片">
+        <t-button slot="action" theme="primary" size="medium" bindtap="takePhoto">拍照识别</t-button>
+      </t-empty>
     </view>
 
   <!-- 图片预览 -->
   <view class="card preview-card" wx:if="{{imagePath}}">
     <view class="preview-wrap">
-      <image class="preview-image" src="{{imagePath}}" mode="aspectFit"/>
+      <image wx:if="{{!isSample}}" class="preview-image" src="{{imagePath}}" mode="aspectFit"/>
+      <view wx:else class="preview-image" style="display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12rpx;">
+        <text class="sample-glyph">{{sampleGlyph}}</text>
+        <text class="empty-title">演示样本 · {{sampleName}}</text>
+        <text class="empty-desc">已模拟识货流程，可在下方核对并入库</text>
+      </view>
       <view class="preview-overlay" wx:if="{{recognizing}}">
         <view class="loading-spinner"></view>
         <text class="loading-text">正在识别…</text>
@@ -67,13 +72,13 @@
   </view>
 
   <!-- 识别失败 -->
-  <view class="card fail-card" wx:if="{{recognizeFailed}}">
+  <view class="card fail-card card card--ticket" wx:if="{{recognizeFailed}}">
     <view class="fail-mark">!</view>
     <text class="fail-title">识别失败</text>
     <text class="fail-desc">无法识别该图片，请重试或手动选择商品</text>
-    <view class="fail-btns">
-      <view class="btn-secondary btn-mid" bindtap="recognizeImage">重新识别</view>
-      <view class="btn-primary btn-mid" bindtap="manualSelectProduct">转手动录入</view>
+    <view class="fail-btns" style="display: flex; gap: 16rpx; margin-top: 16rpx;">
+      <t-button wx:if="{{!isSample}}" theme="light" size="medium" style="flex: 1;" bindtap="recognizeImage">重新识别</t-button>
+      <t-button theme="primary" size="medium" style="flex: 1;" bindtap="manualSelectProduct">转手动录入</t-button>
     </view>
   </view>
 
@@ -86,16 +91,16 @@
     </view>
 
     <!-- 主识别结果 -->
-    <view class="card main-result-card">
+    <view class="card main-result-card card card--ticket">
       <text class="result-name">{{recognizedName}}</text>
       <view class="confidence-row">
-        <view class="confidence-bar-wrap">
-          <view class="confidence-bar-fill confidence-{{confidenceTag}}" style="width:{{recognizedConfidencePercent}}%"></view>
+        <view class="confidence-bar-wrap" style="flex: 1;">
+          <t-progress percentage="{{recognizedConfidencePercent}}" color="{{recognizedConfidencePercent >= 80 ? '#1B7A44' : recognizedConfidencePercent >= 60 ? '#D99A26' : '#CB3122'}}" label="{{false}}"></t-progress>
         </view>
-        <view class="tag tag-{{confidenceTag}}">{{recognizedConfidencePercent}}%</view>
+        <t-tag theme="{{confidenceTag === 'green' ? 'primary' : confidenceTag === 'corn' ? 'warning' : 'danger'}}" variant="light">{{recognizedConfidencePercent}}%</t-tag>
       </view>
       <view class="result-meta-row">
-        <view class="tag tag-green" wx:if="{{source}}">{{source}}</view>
+        <t-tag theme="primary" variant="light" wx:if="{{source}}">{{source}}</t-tag>
         <text class="result-meta-text" wx:if="{{processingTime}}">耗时 {{processingTime}}ms</text>
       </view>
     </view>
@@ -111,7 +116,7 @@
             <text class="candidate-name">{{item.name}}</text>
             <text class="candidate-id">ID: {{item.product_id}}</text>
           </view>
-          <view class="tag tag-{{item.confidenceTag}}">{{item.confidencePercent}}%</view>
+          <t-tag theme="{{item.confidenceTag === 'green' ? 'primary' : item.confidenceTag === 'corn' ? 'warning' : 'danger'}}" variant="light">{{item.confidencePercent}}%</t-tag>
         </view>
       </view>
     </view>
@@ -147,18 +152,22 @@
       </view>
     </view>
 
-    <view class="btn-primary big-action-btn {{submitting ? 'btn-disabled' : ''}}" bindtap="confirmStockIn">
-      {{submitting ? '提交中…' : (event_type === 'purchase' ? '确认入库' : '确认出库')}}
+    <view style="margin-top: 24rpx;">
+      <t-button theme="primary" size="large" block="{{true}}" loading="{{submitting}}" disabled="{{submitting}}" bindtap="confirmStockIn">
+        {{submitting ? '提交中…' : (event_type === 'purchase' ? '确认入库' : '确认出库')}}
+      </t-button>
     </view>
   </block>
 
   <!-- 入库成功 -->
-  <view class="card success-card" wx:if="{{submitted}}">
+  <view class="card success-card card card--ticket" wx:if="{{submitted}}">
     <view class="success-circle"></view>
     <text class="success-title">{{submitResult.event_type === 'purchase' ? '入库成功' : '出库成功'}}</text>
     <text class="success-desc">{{submitResult.product}} · {{submitResult.quantity}}{{submitResult.unit}}</text>
     <text class="success-meta" wx:if="{{submitResult.event_type}}">{{submitResult.event_type === 'purchase' ? '采购入库' : '销售出库'}}</text>
-    <button class="btn-outline sm" style="margin-top:16rpx" bindtap="retakePhoto">继续识别下一件</button>
+    <view style="margin-top: 16rpx; width: 100%;">
+      <t-button theme="primary" variant="outline" size="medium" block="{{true}}" bindtap="retakePhoto">继续识别下一件</t-button>
+    </view>
   </view>
 
   <view class="safe-bottom"></view>
@@ -191,3 +200,5 @@
   </view>
 
 </view>
+
+<ui-host id="ui-host" />

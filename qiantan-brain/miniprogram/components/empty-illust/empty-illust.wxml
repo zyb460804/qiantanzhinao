@@ -1,0 +1,6 @@
+<view class="empty-illust empty-illust--{{size}}">
+  <view wx:if="{{variant == 'basket'}}" class="empty-illust__art empty-illust__art--basket" role="img" aria-label="空菜篮与两片叶子，暂无商品"></view>
+  <view wx:elif="{{variant == 'receipt'}}" class="empty-illust__art empty-illust__art--receipt" role="img" aria-label="小票与折线，暂无流水账单"></view>
+  <view wx:elif="{{variant == 'search'}}" class="empty-illust__art empty-illust__art--search" role="img" aria-label="放大镜与菜叶，搜索无结果"></view>
+  <view wx:else class="empty-illust__art empty-illust__art--offline" role="img" aria-label="云与断线，加载失败或网络断开"></view>
+</view>

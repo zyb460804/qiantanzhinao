@@ -1,1 +1,7 @@
 /* pkg-settings/doc/doc.wxss */
+.doc-page { padding-top: var(--sp-20); padding-bottom: var(--sp-64); }
+.doc-hero { padding-bottom: var(--sp-32); margin-bottom: var(--sp-20); }
+.doc-collapse-wrap { padding: 0; overflow: hidden; margin-bottom: var(--sp-24); }
+.doc-panel-body { font-size: var(--fs-sm); color: var(--ink-2); line-height: 1.6; padding: var(--sp-12) 0; }
+.doc-footer { text-align: center; padding: var(--sp-24) 0; }
+.doc-meta { font-size: var(--fs-xs); color: var(--muted); }

@@ -1,0 +1,81 @@
+<!--
+  交互宿主 v6.0 · 全站弹层唯一挂载点
+  所有根节点都由 wx:if 守护，data.show 默认 false，
+  因此离线渲染器 / 视觉走查产物不会出现任何多余节点。
+  外层 uih-root 承载主题 class（.ui-dark / .mode-elder / .reduce-motion）：
+  宿主位于页面根 view 之外，不这样做弹层拿不到深色与大字变量。
+-->
+<view class="uih-root {{uiDark ? 'ui-dark' : ''}} {{elderMode ? 'mode-elder' : ''}} {{reduce ? 'reduce-motion' : ''}}">
+<block wx:if="{{dialog.show}}">
+  <t-dialog
+    visible="{{dialog.show}}"
+    title="{{dialog.title}}"
+    content="{{dialog.content}}"
+    confirm-btn="{{dialog.confirmBtn}}"
+    cancel-btn="{{dialog.cancelBtn}}"
+    close-on-overlay-click="{{false}}"
+    bind:confirm="onDialogConfirm"
+    bind:cancel="onDialogCancel">
+    <view slot="content" wx:if="{{dialog.input}}" class="uih-field">
+      <input
+        class="uih-field__input"
+        type="{{dialog.inputType}}"
+        value="{{dialog.inputValue}}"
+        placeholder="{{dialog.inputPlaceholder}}"
+        placeholder-class="uih-field__ph"
+        focus="{{true}}"
+        bindinput="onDialogInput" />
+    </view>
+  </t-dialog>
+</block>
+
+<block wx:if="{{list.show}}">
+  <t-popup
+    visible="{{list.show}}"
+    placement="bottom"
+    close-on-overlay-click="{{false}}"
+    z-index="{{11600}}"
+    bind:visible-change="onListVisibleChange">
+    <view slot="content" class="uih-sheet">
+      <view class="uih-sheet__head">
+        <text class="uih-sheet__title">{{list.title}}</text>
+        <text class="uih-sheet__close" bindtap="onListCancel">取消</text>
+      </view>
+
+      <view wx:if="{{list.searchable}}" class="uih-search">
+        <input
+          class="uih-search__input"
+          value="{{list.keyword}}"
+          placeholder="搜索"
+          placeholder-class="uih-field__ph"
+          bindinput="onListSearch" />
+      </view>
+
+      <scroll-view scroll-y class="uih-sheet__list">
+        <view
+          wx:for="{{list.items}}"
+          wx:key="index"
+          class="uih-opt {{item.danger ? 'is-danger' : ''}}"
+          data-i="{{index}}"
+          bindtap="onListTap">
+          <text class="uih-opt__label">{{item.label}}</text>
+          <text wx:if="{{item.hint}}" class="uih-opt__hint">{{item.hint}}</text>
+        </view>
+        <view wx:if="{{list.items.length === 0}}" class="uih-sheet__none">没有匹配项</view>
+      </scroll-view>
+    </view>
+  </t-popup>
+</block>
+
+<block wx:if="{{date.show}}">
+  <t-date-time-picker
+    visible="{{date.show}}"
+    mode="{{date.mode}}"
+    format="{{date.format}}"
+    value="{{date.value}}"
+    title="{{date.title}}"
+    bind:confirm="onDateConfirm"
+    bind:cancel="onDateCancel"
+    bind:close="onDateCancel" />
+</block>
+</view>

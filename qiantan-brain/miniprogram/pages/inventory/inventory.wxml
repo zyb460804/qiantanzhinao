@@ -6,12 +6,12 @@
     <view class="hero-top">
       <view class="row" style="gap: 12rpx;">
         <view class="hero-kick">库存健康</view>
-        <view class="elder-toggle-chip {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
+        <view class="elder-toggle-chip hit-44 {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
           <text>{{elderMode ? '✓ 大字关怀' : 'Aa 大字'}}</text>
         </view>
       </view>
-      <view class="refresh-btn {{loading ? 'is-loading' : ''}}" bindtap="manualRefresh">
-        <icon name="refresh" size="sm" color="#fff"></icon>
+      <view class="refresh-btn hit-44 {{loading ? 'is-loading' : ''}}" bindtap="manualRefresh">
+        <icon name="refresh" size="sm" color="var(--ink-2)"></icon>
         <text>{{updatedAt}}</text>
       </view>
     </view>
@@ -46,7 +46,10 @@
 
   <!-- ═══ 经营看板视图（自 pages/dashboard/dashboard 原样并入，字段按新名映射）═══ -->
   <block wx:if="{{view === 'board'}}">
-    <view class="board-hero ledger-hero" wx:if="{{dashboard}}">
+    <!-- 修复：board 视图从 dashboard 并入时 `.ledger-hero` 的深色底样式未随迁，
+         导致白字压浅色页面（¥0 / 30 / 30 / 70 几乎不可见）。复用全局 `.page-hero`
+         灯箱外观，与页首 hero 同一套背景/圆角/氛围层，零新增样式。 -->
+    <view class="board-hero ledger-hero page-hero" wx:if="{{dashboard}}">
       <text class="eyebrow">今日账目</text>
       <view class="ledger-main">
         <text class="ledger-amount">¥{{dashboard.today_revenue}}</text>
@@ -78,17 +81,31 @@
       <text class="data-note">不同商品单位不可直接相加;混合单位的品类仅作总量参考,以批次实际单位为准。</text>
 
       <view class="heatmap-card" wx:if="{{heatmapRows && heatmapRows.length}}">
-        <view class="section-head"><text class="section-title">存货剩余天数</text><text class="section-caption">按保质期分布</text></view>
-        <view class="heatmap-grid">
-          <view class="heatmap-corner"></view>
-          <view wx:for="{{heatmapBuckets}}" wx:key="*this" class="heatmap-col-head">{{item}}</view>
-        </view>
-        <view wx:for="{{heatmapRows}}" wx:key="product_name" class="heatmap-grid heatmap-row">
-          <view class="heatmap-row-name">{{item.product_name}}</view>
-          <view wx:for="{{item.cells}}" wx:for-item="cell" wx:key="bucket" class="heatmap-cell" style="{{cell.style}}">
-            <text wx:if="{{cell.remaining_qty !== null}}">{{cell.remaining_qty}}</text>
+        <view class="section-head">
+          <view class="section-copy">
+            <text class="section-title">存货剩余天数</text>
+            <text class="section-caption">按保质期分布 · {{heatmapMode === 'urgent' ? '仅看临期' : '全部 ' + heatmapRows.length + ' 项'}}</text>
+          </view>
+          <view class="heatmap-mode-chip hit-44" bindtap="toggleHeatmapMode" aria-role="button" aria-label="{{heatmapMode === 'urgent' ? '展开全部商品' : '仅看临期商品'}}">
+            {{heatmapMode === 'urgent' ? '显示全部' : '仅看临期'}}
           </view>
         </view>
+        <scroll-view class="heatmap-scroll" scroll-y="{{true}}">
+          <view class="heatmap-grid">
+            <view class="heatmap-corner"></view>
+            <view wx:for="{{heatmapBuckets}}" wx:key="*this" class="heatmap-col-head">{{item}}</view>
+          </view>
+          <view wx:for="{{heatmapVisibleRows}}" wx:key="product_name" class="heatmap-grid heatmap-row">
+            <view class="heatmap-row-name">{{item.product_name}}</view>
+            <view wx:for="{{item.cells}}" wx:for-item="cell" wx:key="bucket" class="heatmap-cell" style="{{cell.style}}">
+              <text wx:if="{{cell.remaining_qty !== null}}">{{cell.remaining_qty}}</text>
+            </view>
+          </view>
+          <view wx:if="{{heatmapMode === 'urgent'}}" class="heatmap-fold" bindtap="toggleHeatmapMode" aria-role="button">
+            <text wx:if="{{heatmapUrgentCount}}">另有 {{heatmapSafeCount}} 项库存安全 · 点击展开全部</text>
+            <text wx:else>暂无临期商品 · {{heatmapSafeCount}} 项库存均安全 · 点击查看全部</text>
+          </view>
+        </scroll-view>
         <view class="heatmap-legend">
           <text class="hl red">临期</text>
           <text class="hl yellow">关注</text>
@@ -120,34 +137,22 @@
     </view>
 
     <view class="loading-state" wx:if="{{boardLoading}}"><view class="loading-spinner"></view><text>正在算账…</text></view>
-    <view class="empty-state surface" wx:if="{{boardError}}">
-      <mascot size="md" mood="think"/>
-      <text>账目加载失败</text>
-      <text class="data-note">请检查网络后重试</text>
-      <button class="retry-btn" bindtap="onRetryBoard">重新加载</button>
-    </view>
+    <t-empty wx:if="{{boardError}}" description="账目加载失败，请检查网络后重试">
+      <mascot slot="image" size="md" mood="think"/>
+      <button slot="action" class="retry-btn" bindtap="onRetryBoard">重新加载</button>
+    </t-empty>
   </block>
 
   <!-- ═══ 货架视图（原有内容整体包裹）═══ -->
   <block wx:if="{{view === 'shelf'}}">
-  <!-- 骨架屏 -->
-  <view wx:if="{{loading && inventoryItems.length === 0}}" class="skel-wrap">
-    <view class="skeleton-block card-line"></view>
-    <view class="skeleton-row">
-      <view class="skeleton-block sq"></view>
-      <view class="skeleton-block grow"></view>
-    </view>
-    <view class="skeleton-block card-line"></view>
-    <view class="skeleton-block card-line short"></view>
-  </view>
+  <!-- 骨架屏：统一走 TDesign t-skeleton（保留 wx:if 条件以衔接下方 wx:elif/wx:else 链） -->
+  <t-skeleton wx:if="{{loading && inventoryItems.length === 0}}" class="skel-wrap" theme="paragraph" loading="{{true}}" />
 
   <block wx:elif="{{loadError}}">
-    <view class="empty-state surface">
-      <mascot size="md" mood="think"/>
-      <text>库存加载失败</text>
-      <text class="data-note">请检查网络后重试</text>
-      <button class="btn-primary" bindtap="manualRefresh">重新加载</button>
-    </view>
+    <t-empty description="库存加载失败，请检查网络后重试">
+      <mascot slot="image" size="md" mood="think"/>
+      <button slot="action" class="btn-primary" bindtap="manualRefresh">重新加载</button>
+    </t-empty>
   </block>
 
   <block wx:else>
@@ -184,7 +189,7 @@
         </view>
       </view>
       <view class="freshness-strategy-box">
-        <text class="freshness-strategy-icon">⏱️</text>
+        <icon name="clock" size="28" color="var(--brand-ink)" class="freshness-strategy-icon" />
         <text class="freshness-strategy-text">鲜度建议：{{expiringCount > 0 ? '全场有 ' + expiringCount + ' 个批次接近保鲜临界，建议 17:00 开启晚市特惠改价清货。' : '当前无临期预警批次，全部批次处于安全鲜度窗口。'}}</text>
       </view>
     </view>
@@ -197,18 +202,18 @@
         <text class="insight-title">{{insightTitle}}</text>
         <text class="insight-desc">{{insightText}}</text>
       </view>
-      <view class="insight-action" bindtap="navigateToAdvisor">查看建议</view>
+      <view class="insight-action hit-44" bindtap="navigateToAdvisor">查看建议</view>
     </view>
 
     <!-- 临期提醒：展示在库存页，处理动作（改价/清货）跳到经营管理页 -->
     <view class="block" wx:if="{{expiryAlerts.length > 0}}">
       <view class="section-head">
-        <view><text class="section-title">临期提醒</text><text class="tag tag-red">{{expiringCount}}</text></view>
-        <text class="section-link" bindtap="navigateToClearance">去清货 ›</text>
+        <view><text class="section-title">临期提醒</text><t-badge count="{{expiringCount}}" shape="round" color="#CB3122" custom-class="exp-head-badge" /></view>
+        <text class="section-link hit-44" bindtap="navigateToClearance">去清货 ›</text>
       </view>
       <view class="expiry-list" bindtap="navigateToClearance">
         <view wx:for="{{expiryAlerts}}" wx:key="batch_id" class="expiry-card {{item.tone}}">
-          <view class="expiry-badge {{item.tone}}">{{item.status_text}}</view>
+          <t-badge count="{{item.status_text}}" shape="round" color="{{item.tone === 'danger' ? '#CB3122' : '#D99A26'}}" custom-class="expiry-t-badge" />
           <view class="expiry-copy">
             <view class="expiry-title-line">
               <text class="expiry-name">{{item.product_name}}</text>
@@ -217,7 +222,7 @@
             <text class="expiry-message">{{item.message || item.batch_label}}</text>
             <view class="expiry-meta">
               <text>{{item.time_text}}</text>
-              <text wx:if="{{item.discount}}" class="meta-disc">建议优惠 {{item.discount}}%</text>
+              <t-tag wx:if="{{item.discount}}" theme="danger" variant="light" size="small" shape="round">出清 {{item.discount}}% 折扣</t-tag>
             </view>
           </view>
         </view>
@@ -248,8 +253,8 @@
     <!-- 全部商品 -->
     <view class="block">
       <view class="section-head product-head">
-        <view><text class="section-title">全部商品</text><text class="tag tag-green">{{filteredCount}} 项</text></view>
-        <button class="btn-restock-quick" bindtap="openRestockModal">一键智能补货</button>
+        <view><text class="section-title">全部商品</text><t-tag theme="primary" variant="light" size="small">{{filteredCount}} 项</t-tag></view>
+        <t-button theme="primary" variant="outline" size="small" bindtap="openRestockModal" custom-class="hit-44">一键智能补货</t-button>
       </view>
 
       <!-- 搜索 + 筛选 + 排序工具栏 -->
@@ -259,6 +264,12 @@
           <input class="ui-search-input" value="{{searchKeyword}}" placeholder="搜索商品名称" placeholder-style="color:var(--muted)" confirm-type="search" bindinput="onSearchInput" />
           <text wx:if="{{searchKeyword}}" class="ui-search-cancel" bindtap="clearSearch">清除</text>
         </view>
+        <!-- P2-2：库存状态 / 排序 / 分区收敛进 t-dropdown-menu；下方原 chip 快捷键保留，事件不丢 -->
+        <t-dropdown-menu class="inv-dropdown-menu">
+          <t-dropdown-item label="库存状态" value="{{filterMode}}" options="{{statusOptions}}" bind:change="onStatusDropdownChange" />
+          <t-dropdown-item label="排序" value="{{sortMode}}" options="{{sortOptions}}" bind:change="onSortDropdownChange" />
+          <t-dropdown-item label="分区" value="{{zoneFilter}}" options="{{zoneOptions}}" bind:change="onZoneDropdownChange" />
+        </t-dropdown-menu>
         <scroll-view scroll-x class="filter-scroll" show-scrollbar="{{false}}">
           <view class="filter-list">
             <view class="chip {{filterMode === 'all' ? 'active' : ''}}" data-mode="all" bindtap="changeFilter">全部 {{totalCategories}}</view>
@@ -267,50 +278,60 @@
             <view class="chip {{filterMode === 'empty' ? 'active danger' : ''}}" data-mode="empty" bindtap="changeFilter">售罄 {{emptyCount}}</view>
           </view>
         </scroll-view>
+        <!-- R2 G4：分区筛选（全部 / 各分区），纯本地过滤已加载列表，不新增请求 -->
+        <scroll-view scroll-x class="filter-scroll zone-scroll" wx:if="{{zones.length > 0}}" show-scrollbar="{{false}}">
+          <view class="filter-list">
+            <view wx:for="{{zoneChips}}" wx:key="_key" class="chip {{zoneFilter === item.id ? 'active' : ''}}" data-zone="{{item.id}}" bindtap="changeZoneFilter">{{item.name}}</view>
+          </view>
+        </scroll-view>
         <view class="sort-tabs">
-          <view class="sort-tab {{sortMode === 'qty' ? 'active' : ''}}" data-mode="qty" bindtap="changeSort">库存量</view>
-          <view class="sort-tab {{sortMode === 'low' ? 'active' : ''}}" data-mode="low" bindtap="changeSort">数量从少到多</view>
-          <view class="sort-tab {{sortMode === 'name' ? 'active' : ''}}" data-mode="name" bindtap="changeSort">按名称</view>
+          <view class="sort-tab hit-44 {{sortMode === 'qty' ? 'active' : ''}}" data-mode="qty" bindtap="changeSort">库存量</view>
+          <view class="sort-tab hit-44 {{sortMode === 'low' ? 'active' : ''}}" data-mode="low" bindtap="changeSort">数量从少到多</view>
+          <view class="sort-tab hit-44 {{sortMode === 'name' ? 'active' : ''}}" data-mode="name" bindtap="changeSort">按名称</view>
         </view>
       </view>
 
-      <view wx:if="{{inventoryItems.length === 0}}" class="empty-state card">
-        <mascot size="md" mood="idle"></mascot>
-        <text>还没有库存数据</text>
-        <button class="btn-primary" bindtap="navigateToVoice">去记第一笔</button>
-      </view>
+      <t-empty wx:if="{{inventoryItems.length === 0}}" description="还没有库存数据">
+        <mascot slot="image" size="md" mood="idle"></mascot>
+        <button slot="action" class="btn-primary" bindtap="navigateToVoice">去记第一笔</button>
+      </t-empty>
 
-      <view wx:elif="{{displayItems.length === 0}}" class="empty-state card filter-empty">
-        <icon name="search" size="md" color="var(--muted)"></icon>
-        <text class="empty-title">没有匹配的商品</text>
-        <text class="empty-desc">换个关键词或切换库存状态试试</text>
-        <view class="reset-filter" bindtap="resetFilters">清除筛选并查看全部</view>
-      </view>
+      <t-empty wx:elif="{{displayItems.length === 0}}" description="{{zoneFilter ? '该分区暂无商品' : '没有匹配的商品'}}">
+        <icon slot="image" name="search" size="md" color="var(--muted)"></icon>
+        <text slot="description" class="empty-desc">{{zoneFilter ? '该分区还没有指派商品，可到「摊位设置 → 摊位分区」指派' : '换个关键词或切换库存状态试试'}}</text>
+        <view slot="action" class="reset-filter" bindtap="resetFilters">清除筛选并查看全部</view>
+      </t-empty>
 
       <view class="inv-list">
-        <view wx:for="{{displayItems}}" wx:key="product_id" class="inv-card {{item.status}}">
-          <view class="product-avatar">{{item.avatar_text}}</view>
-          <view class="product-content">
-            <view class="product-head">
-              <view class="product-title-wrap">
-                <view class="product-title-line">
-                  <text class="product-name">{{item.display_name}}</text>
-                  <text class="status-pill {{item.status}}">{{item.status_text}}</text>
+        <t-swipe-cell wx:for="{{displayItems}}" wx:key="product_id" class="inv-swipe-cell">
+          <view class="inv-card {{item.status}}">
+            <view class="product-avatar">{{item.avatar_text}}</view>
+            <view class="product-content">
+              <view class="product-head">
+                <view class="product-title-wrap">
+                  <view class="product-title-line">
+                    <text class="product-name">{{item.display_name}}</text>
+                    <t-tag theme="{{item.status === 'healthy' ? 'success' : item.status === 'empty' ? 'danger' : 'warning'}}" variant="light" size="small">{{item.status_text}}</t-tag>
+                  </view>
+                  <text class="product-meta" wx:if="{{item.avg_cost}}">均价 ¥{{item.avg_cost}} / {{item.unit}}</text>
                 </view>
-                <text class="product-meta" wx:if="{{item.avg_cost}}">均价 ¥{{item.avg_cost}} / {{item.unit}}</text>
+                <view class="qty-block">
+                  <text class="qty-num {{item.status === 'healthy' ? 'green' : 'amber'}}">{{item.qty_value}}</text>
+                  <text class="qty-unit">{{item.unit}}</text>
+                </view>
               </view>
-              <view class="qty-block">
-                <text class="qty-num {{item.status === 'healthy' ? 'green' : 'amber'}}">{{item.qty_value}}</text>
-                <text class="qty-unit">{{item.unit}}</text>
+              <view class="stock-caption stock-caption-simple" wx:if="{{item.status !== 'healthy'}}"><text>{{item.status_hint}}</text></view>
+              <view class="card-action-row" wx:if="{{item.status !== 'healthy'}}">
+                <t-button theme="{{item.status === 'empty' ? 'danger' : 'primary'}}" size="small" variant="outline" data-name="{{item.display_name}}" catchtap="onRestockTap" custom-class="hit-44 inv-action-t-btn">补货</t-button>
+                <t-button theme="default" size="small" variant="outline" data-name="{{item.display_name}}" catchtap="sendToPromoBoard" custom-class="hit-44 inv-action-t-btn">特价牌</t-button>
               </view>
-            </view>
-            <view class="stock-caption stock-caption-simple" wx:if="{{item.status !== 'healthy'}}"><text>{{item.status_hint}}</text></view>
-            <view class="card-action-row" wx:if="{{item.status !== 'healthy'}}">
-              <text class="card-action-btn" data-name="{{item.display_name}}" catchtap="onRestockTap">补货</text>
-              <text class="card-action-btn warn" wx:if="{{item.status === 'empty'}}" data-name="{{item.display_name}}" catchtap="onRestockTap">立即补货</text>
             </view>
           </view>
-        </view>
+          <view slot="right" class="swipe-actions">
+            <view class="swipe-btn edit hit-44" data-name="{{item.display_name}}" catchtap="onSwipeEditPrice">改价</view>
+            <view class="swipe-btn soldout hit-44" data-name="{{item.display_name}}" catchtap="onSwipeSoldOut">补货</view>
+          </view>
+        </t-swipe-cell>
       </view>
     </view>
   </block>
@@ -323,9 +344,7 @@
         <text class="restock-sheet-sub">{{restockSubtitle || ('已筛查 ' + restockItems.length + ' 种库存紧缺与售罄商品')}}</text>
       </view>
       <scroll-view class="restock-scroll" scroll-y="true">
-        <view wx:if="{{!restockItems.length}}" class="empty-state">
-          <text>当前所有商品库存充足，无需补货 ✓</text>
-        </view>
+        <t-empty wx:if="{{!restockItems.length}}" description="当前所有商品库存充足，无需补货 ✓" />
         <view wx:for="{{restockItems}}" wx:key="product_id" class="restock-item">
           <view class="restock-item-left">
             <text class="restock-item-name">{{item.display_name}}</text>
@@ -342,8 +361,9 @@
         <text class="restock-summary-num">¥{{totalEstRestockCost}}</text>
       </view>
       <view class="picker-actions">
-        <button class="btn-secondary" bindtap="copyRestockList">复制订货单发微信</button>
-        <button class="btn-primary" bindtap="goToPurchaseOrder">一键转采购清单 ›</button>
+        <t-button wx:if="{{restockItems.length}}" theme="default" size="large" bindtap="copyRestockList" custom-class="hit-44 restock-action-btn">复制订货单发微信</t-button>
+        <t-button wx:if="{{!restockItems.length}}" theme="default" size="large" bindtap="closeRestockModal" custom-class="hit-44 restock-action-btn">我知道了</t-button>
+        <t-button theme="primary" size="large" bindtap="goToPurchaseOrder" custom-class="hit-44 restock-action-btn">一键转采购清单 ›</t-button>
       </view>
     </view>
   </view>
@@ -351,3 +371,6 @@
   <view class="safe-bottom"></view>
   </block> <!-- /货架视图 -->
 </view>
+
+<!-- 全站统一交互层宿主 -->
+<ui-host id="ui-host" />

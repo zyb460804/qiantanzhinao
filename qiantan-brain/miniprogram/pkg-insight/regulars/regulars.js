@@ -9,6 +9,7 @@
  */
 var app = getApp();
 var skinBehavior = require('../../utils/skin-behavior');
+var PermissionGate = require('../../utils/permission-gate');
 var TimeFormat = require('../../utils/time-format');
 
 var LEVEL_STYLE = {
@@ -48,6 +49,7 @@ Page({
   behaviors: [skinBehavior],
 
   data: {
+    permissionDenied: false,
     loading: true,
     loadError: false,
     filter: 'all',            // all | vip | risk | debt
@@ -64,7 +66,20 @@ Page({
     readyList: [],            // [{name, points, discountText}]（已集满待发放）
   },
 
+  onUnload: function () {
+
+    // 统一清理本页可能存在的 timer 句柄与网络监听（utils/page-cleanup）
+
+    require('../../utils/page-cleanup').cleanup(this);
+
+  },
+
+
   onLoad: function () {
+    if (!PermissionGate.guard('credit_sale')) {
+      this.setData({ permissionDenied: true, loading: false });
+      return;
+    }
     // 修复（MOD-54）：接皮肤行为——skinClass/uiDark/elderMode 此前恒 undefined，
     // wxss 的 .ui-dark 覆写是死代码，深色模式下本页保持亮色与同域页断崖
     this.applySkinClass(app.resolveSkin());
@@ -72,11 +87,20 @@ Page({
   },
 
   onShow: function () {
+    if (!PermissionGate.guard('credit_sale')) {
+      this.setData({ permissionDenied: true, loading: false });
+      return;
+    }
     // 页面外（如设置页）可能切换过深色/长辈模式，回页时刷新
     this.applySkinClass(app.resolveSkin());
   },
 
   onPullDownRefresh: function () {
+    if (!PermissionGate.guard('credit_sale')) {
+      this.setData({ permissionDenied: true, loading: false });
+      wx.stopPullDownRefresh();
+      return;
+    }
     this.reload(function () { wx.stopPullDownRefresh(); });
   },
 
@@ -104,13 +128,16 @@ Page({
   // 数据源 /loyalty（点数降序排行，附集满标记）；阈值来自 /loyalty/settings。
   loadLoyalty: function () {
     var self = this;
+    var seq = (this._loyaltySeq = (this._loyaltySeq || 0) + 1);
     app.request({ url: '/loyalty/settings', silentError: true }).then(function (s) {
+      if (seq !== self._loyaltySeq) return null;
       if (!s || !s.enabled) {
         self.setData({ loyaltyEnabled: false, loyaltyRank: [], readyList: [] });
         return null;
       }
       self.setData({ loyaltyEnabled: true, loyaltyThreshold: Number(s.threshold) || 0 });
       return app.request({ url: '/loyalty', data: { limit: 20 }, silentError: true }).then(function (rows) {
+        if (seq !== self._loyaltySeq) return;
         var list = Array.isArray(rows) ? rows : [];
         var rank = list.slice(0, 5).map(function (r, idx) {
           return { name: r.customer_name, points: Number(r.points) || 0, rankNo: idx + 1, ready: !!r.ready };
@@ -126,8 +153,7 @@ Page({
   },
 
   // 修复（MOD-88）：汇总统计恒基于全量客户（hero 是「全店汇总」语义），
-  // 不再随筛选子集变化——原 switchFilter 把筛选子集塞进 _apply 重算，
-  // 点「贵宾」后 hero 数字全部变成贵宾子集规模
+  // 不再随筛选子集变化；当前列表按 this.data.filter 派生，下拉刷新同样保持当前筛选态
   _apply: function () {
     var all = this._allRaw || this._raw || [];
     var allVip = 0, allRisk = 0, allDebt = 0;
@@ -136,13 +162,13 @@ Page({
       if (e.at_risk) allRisk++;
       if (e.credit_balance > 0) allDebt += Number(e.credit_balance) || 0;
     });
-    var raw = this._raw || [];
-    var vip = 0, risk = 0, debt = 0;
+    var f = this.data.filter || 'all';
+    var raw = all;
+    if (f === 'vip') raw = all.filter(function (x) { return x.level === 'vip'; });
+    else if (f === 'risk') raw = all.filter(function (x) { return x.at_risk; });
+    else if (f === 'debt') raw = all.filter(function (x) { return (x.credit_balance || 0) > 0; });
     var items = raw.map(function (e) {
       var lv = LEVEL_STYLE[e.level] || LEVEL_STYLE.new;
-      if (e.level === 'vip') vip++;
-      if (e.at_risk) risk++;
-      if (e.credit_balance > 0) debt += Number(e.credit_balance) || 0;
       return {
         name: e.customer_name,
         level: e.level,
@@ -172,18 +198,16 @@ Page({
     });
   },
 
+  onFilterChange: function (e) {
+    var f = (e && e.detail && e.detail.value) || (e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.filter);
+    if (!f || f === this.data.filter) return;
+    this.switchFilter({ currentTarget: { dataset: { filter: f } } });
+  },
+
   switchFilter: function (e) {
-    var f = e.currentTarget.dataset.filter;
-    var all = this._raw || [];
-    var filtered = all;
-    if (f === 'vip') filtered = all.filter(function (x) { return x.level === 'vip'; });
-    else if (f === 'risk') filtered = all.filter(function (x) { return x.at_risk; });
-    else if (f === 'debt') filtered = all.filter(function (x) { return (x.credit_balance || 0) > 0; });
+    var f = (e && e.currentTarget && e.currentTarget.dataset && e.currentTarget.dataset.filter) || (e && e.detail && e.detail.value) || 'all';
     this.setData({ filter: f, expanded: '' });
-    var bak = this._raw;
-    this._raw = filtered;
     this._apply();
-    this._raw = bak;
   },
 
   toggleDetail: function (e) {

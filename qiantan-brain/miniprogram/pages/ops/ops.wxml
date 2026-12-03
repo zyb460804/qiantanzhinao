@@ -4,7 +4,7 @@
   <view class="page-hero ops-hero">
     <view class="row-between">
       <text class="eyebrow">日常经营</text>
-      <view class="elder-toggle-chip {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
+      <view class="elder-toggle-chip hit-44 {{elderMode ? 'active' : ''}}" bindtap="toggleElderMode">
         <text>{{elderMode ? '✓ 大字关怀' : 'Aa 大字'}}</text>
       </view>
     </view>
@@ -28,15 +28,15 @@
         <text class="section-title">生鲜报损流水</text>
         <text class="section-caption">倒序时间线索 · 巡检坏货追溯</text>
       </view>
-      <text class="link" bindtap="openWasteForm">+ 记报损</text>
+      <text class="link hit-44" bindtap="openWasteForm">+ 记报损</text>
     </view>
 
     <!-- 时间选择器快捷预设 -->
     <view class="waste-time-bar">
-      <text class="preset-pill {{wasteFilterPeriod==='all'?'active':''}}" data-period="all" bindtap="changeWastePeriod">全部时段</text>
-      <text class="preset-pill {{wasteFilterPeriod==='today'?'active':''}}" data-period="today" bindtap="changeWastePeriod">今日</text>
-      <text class="preset-pill {{wasteFilterPeriod==='yesterday'?'active':''}}" data-period="yesterday" bindtap="changeWastePeriod">昨日</text>
-      <text class="preset-pill {{wasteFilterPeriod==='week'?'active':''}}" data-period="week" bindtap="changeWastePeriod">近7天</text>
+      <text class="preset-pill hit-44 {{wasteFilterPeriod==='all'?'active':''}}" data-period="all" bindtap="changeWastePeriod">全部时段</text>
+      <text class="preset-pill hit-44 {{wasteFilterPeriod==='today'?'active':''}}" data-period="today" bindtap="changeWastePeriod">今日</text>
+      <text class="preset-pill hit-44 {{wasteFilterPeriod==='yesterday'?'active':''}}" data-period="yesterday" bindtap="changeWastePeriod">昨日</text>
+      <text class="preset-pill hit-44 {{wasteFilterPeriod==='week'?'active':''}}" data-period="week" bindtap="changeWastePeriod">近7天</text>
     </view>
 
     <!-- 过滤无用信息与原因筛选 -->
@@ -44,17 +44,17 @@
       <scroll-view scroll-x class="reason-filter-scroll">
         <view class="reason-filter-row">
           <text class="chip {{wasteFilterReason==='all'?'active':''}}" data-reason="all" bindtap="changeWasteReason">全部原因</text>
-          <text class="chip {{wasteFilterReason==='腐烂'?'active':''}}" data-reason="腐烂" bindtap="changeWasteReason">🍄 腐烂变质</text>
-          <text class="chip {{wasteFilterReason==='碰伤'?'active':''}}" data-reason="碰伤" bindtap="changeWasteReason">💥 碰伤挤压</text>
-          <text class="chip {{wasteFilterReason==='脱水'?'active':''}}" data-reason="脱水" bindtap="changeWasteReason">🍂 风干脱水</text>
-          <text class="chip {{wasteFilterReason==='顾客挑拣损坏'?'active':''}}" data-reason="顾客挑拣损坏" bindtap="changeWasteReason">🤏 挑拣损坏</text>
-          <text class="chip {{wasteFilterReason==='过熟'?'active':''}}" data-reason="过熟" bindtap="changeWasteReason">🍌 过熟软烂</text>
+          <text class="chip {{wasteFilterReason==='腐烂'?'active':''}}" data-reason="腐烂" bindtap="changeWasteReason">腐烂变质</text>
+          <text class="chip {{wasteFilterReason==='碰伤'?'active':''}}" data-reason="碰伤" bindtap="changeWasteReason">碰伤挤压</text>
+          <text class="chip {{wasteFilterReason==='脱水'?'active':''}}" data-reason="脱水" bindtap="changeWasteReason">风干脱水</text>
+          <text class="chip {{wasteFilterReason==='顾客挑拣损坏'?'active':''}}" data-reason="顾客挑拣损坏" bindtap="changeWasteReason">挑拣损坏</text>
+          <text class="chip {{wasteFilterReason==='过熟'?'active':''}}" data-reason="过熟" bindtap="changeWasteReason">过熟软烂</text>
         </view>
       </scroll-view>
       <view class="noise-toggles-row">
         <view class="noise-chip {{hideMinorWaste ? 'active' : ''}}" bindtap="toggleHideMinorWaste">
           <text class="nc-icon">{{hideMinorWaste ? '✓' : '○'}}</text>
-          <text>过滤微量损耗(&lt;0.5斤)</text>
+          <text>过滤微量损耗（小于 0.5 斤）</text>
         </view>
         <view class="noise-chip {{onlyMajorWaste ? 'active' : ''}}" bindtap="toggleOnlyMajorWaste">
           <text class="nc-icon">{{onlyMajorWaste ? '✓' : '○'}}</text>
@@ -76,12 +76,22 @@
     </view>
 
     <!-- 倒序线索时间轴流水视图 -->
-    <view wx:if="{{wasteError}}" class="empty-state"><text>报损记录加载失败</text><button class="btn-primary" bindtap="loadWasteRecords">重新加载</button></view>
-    <view wx:elif="{{!wasteRecords.length}}" class="empty-state">
-      <text class="empty-title">当前筛选下暂无报损记录</text>
-      <text class="empty-desc" wx:if="{{wasteNoiseCount > 0}}">已为您过滤掉 {{wasteNoiseCount}} 笔微量损耗记录</text>
-      <button class="btn-secondary btn-sm" bindtap="resetWasteFilters" style="margin-top:16rpx;">重置筛选条件</button>
+    <view wx:if="{{loading}}" class="state-loading">
+      <view class="ui-spinner"></view>
+      <text class="state-loading-text">正在加载报损流水…</text>
     </view>
+    <t-empty wx:elif="{{wasteError}}" description="报损记录加载失败">
+      <mascot slot="image" size="md" mood="think" />
+      <t-button slot="action" theme="primary" size="medium" bindtap="loadWasteRecords">重新加载</t-button>
+    </t-empty>
+    <t-empty wx:elif="{{!wasteRecords.length}}">
+      <mascot slot="image" size="md" mood="idle" />
+      <view slot="description">
+        <view class="empty-title">当前筛选下暂无报损记录</view>
+        <view class="empty-desc" wx:if="{{wasteNoiseCount > 0}}">已为您过滤掉 {{wasteNoiseCount}} 笔微量损耗记录</view>
+      </view>
+      <t-button slot="action" theme="light" size="small" bindtap="resetWasteFilters" style="margin-top:16rpx;">重置筛选条件</t-button>
+    </t-empty>
     <view wx:else class="waste-timeline">
       <view wx:for="{{wasteRecords}}" wx:key="record_id" class="wt-item">
         <view class="wt-stem"></view>
@@ -115,7 +125,10 @@
         <view wx:for="{{wasteReasons}}" wx:key="*this" class="reason-chip {{wasteForm.reason === item ? 'active' : ''}}" data-reason="{{item}}" bindtap="pickWasteReason">{{item}}</view>
       </view>
       <input class="form-input" placeholder="备注" value="{{wasteForm.notes}}" data-field="notes" bindinput="onWasteField"/>
-      <view class="picker-actions"><button class="btn-secondary" bindtap="closeWasteForm">取消</button><button class="btn-primary" bindtap="submitWaste" loading="{{wasteSubmitting}}" disabled="{{wasteSubmitting}}">确认报损</button></view>
+      <view class="picker-actions">
+        <t-button theme="light" size="large" style="flex: 1;" bindtap="closeWasteForm">取消</t-button>
+        <t-button theme="primary" size="large" style="flex: 1;" bindtap="submitWaste" loading="{{wasteSubmitting}}" disabled="{{wasteSubmitting}}">确认报损</t-button>
+      </view>
     </view>
   </view>
 
@@ -125,7 +138,7 @@
     <view class="fefo-algorithm-card">
       <view class="fac-head">
         <view class="fac-title-wrap">
-          <text class="fac-icon">🧬</text>
+          <icon name="spark" size="30" color="var(--brand-ink)" class="fac-icon" />
           <text class="fac-title">FEFO 动态折价算法引擎 (Arrhenius Q10)</text>
         </view>
         <view class="fac-badge">运筹最优解</view>
@@ -133,33 +146,33 @@
 
       <view class="fac-metrics-row">
         <view class="fac-metric-box">
-          <text class="fac-metric-val warn">28°C / 1.74x</text>
-          <text class="fac-metric-lab">环境变质加速因子</text>
+          <text class="fac-metric-val warn">{{fefoTempText}}</text>
+          <text class="fac-metric-lab">今日环境加速因子</text>
         </view>
         <view class="fac-metric-box">
-          <text class="fac-metric-val">4 级阶梯</text>
-          <text class="fac-metric-lab">动态降价出清梯次</text>
+          <text class="fac-metric-val">{{fefoEligibleCount}} 项</text>
+          <text class="fac-metric-lab">可自动折价批次</text>
         </view>
         <view class="fac-metric-box">
-          <text class="fac-metric-val good">-38%</text>
-          <text class="fac-metric-lab">预估物理腐损下降</text>
+          <text class="fac-metric-val good">{{fefoHighRiskCount}} 项</text>
+          <text class="fac-metric-lab">高风险待出清</text>
         </view>
       </view>
 
       <view class="fac-ladder-preview">
-        <text class="fac-ladder-title">四阶梯动力学出清策略：</text>
+        <text class="fac-ladder-title">三档动力学出清策略：</text>
         <view class="fac-ladder-chips">
           <text class="fac-chip">① 动销期 >12h: 8.5折</text>
           <text class="fac-chip">② 晚市期 4~12h: 6.5折</text>
           <text class="fac-chip warn">③ 绝命期 ≤4h: 4.5折</text>
-          <text class="fac-chip safe">🛡️ 成本底线保护</text>
+          <text class="fac-chip safe">成本底线保护</text>
         </view>
       </view>
 
       <view class="fac-action-row">
-        <button class="fac-run-btn btn--sheen" loading="{{fefoExecuting}}" disabled="{{fefoExecuting}}" bindtap="executeFefoBatchMarkdown">
-          ⚡ 一键执行 FEFO 运筹梯度折价并同步电子价签
-        </button>
+        <t-button theme="primary" size="large" block="{{true}}" loading="{{fefoExecuting}}" disabled="{{fefoExecuting}}" bindtap="executeFefoBatchMarkdown">
+          一键执行 FEFO 运筹梯度折价并同步电子价签
+        </t-button>
       </view>
     </view>
 
@@ -167,13 +180,18 @@
     <view class="hours-row">
       <view wx:for="{{[{h:8,l:'8h'},{h:24,l:'24h'},{h:48,l:'48h'},{h:72,l:'72h'}]}}" wx:key="h" class="hours-chip {{clearanceHours===item.h?'active':''}}" data-h="{{item.h}}" bindtap="changeClearanceHours">{{item.l}}</view>
     </view>
-    <view wx:if="{{clearanceError}}" class="empty-state"><text>临期商品加载失败</text><button class="btn-primary" bindtap="loadClearance">重新加载</button></view>
-    <view wx:elif="{{!clearanceItems.length}}" class="empty-state"><text>{{clearanceHours}}小时内无临期商品 ✓</text></view>
+    <t-empty wx:if="{{clearanceError}}" description="临期商品加载失败">
+      <mascot slot="image" size="md" mood="think" />
+      <t-button slot="action" theme="primary" size="medium" bindtap="loadClearance">重新加载</t-button>
+    </t-empty>
+    <t-empty wx:elif="{{!clearanceItems.length}}" description="{{clearanceHours}}小时内无临期商品 ✓">
+      <mascot slot="image" size="md" mood="idle" />
+    </t-empty>
     <view wx:else class="clearance-list">
-      <view wx:for="{{clearanceItems}}" wx:key="batch_id" class="clear-card">
+      <view wx:for="{{clearanceItems}}" wx:key="batch_id" class="clear-card card card--ticket">
         <view class="clear-head">
           <text class="clear-name">{{item.product_name}}</text>
-          <text class="risk-tag {{item.risk}}">{{item.risk==='high'?'高风险':item.risk==='medium'?'中风险':'低风险'}}</text>
+          <t-tag theme="{{item.risk==='high'?'danger':item.risk==='medium'?'warning':'primary'}}" variant="light">{{item.risk==='high'?'高风险':item.risk==='medium'?'中风险':'低风险'}}</t-tag>
         </view>
         <view class="clear-stats">
           <text>剩余 {{item.remaining_qty}} · {{item.hours_left}}h</text>
@@ -183,8 +201,8 @@
           <text wx:if="{{item.suggested_price}}">建议降价至 ¥{{fmt.fixed(item.suggested_price, 2)}}</text>
           <text wx:else>库存保鲜预警中</text>
           <view class="clear-suggest-acts">
-            <text class="act-btn-poster" data-index="{{index}}" bindtap="openClearancePoster">宣传海报</text>
-            <text wx:if="{{item.suggested_price}}" class="act-btn" data-index="{{index}}" bindtap="quickDiscount">立即改价</text>
+            <t-button theme="light" size="small" data-index="{{index}}" bindtap="openClearancePoster">宣传海报</t-button>
+            <t-button wx:if="{{item.suggested_price}}" theme="primary" size="small" data-index="{{index}}" bindtap="quickDiscount">立即改价</t-button>
           </view>
         </view>
       </view>
@@ -195,7 +213,7 @@
   <block wx:if="{{tab==='customers'}}">
     <!-- 赊账已拆分为独立页（2026-10-24 重构）：此处仅作引导 -->
     <view class="credit-jump-card" bindtap="goCredit">
-      <view class="cjc-icon">💰</view>
+      <view class="cjc-icon"><icon name="coin" size="52" color="var(--brand-ink)" /></view>
       <view class="cjc-copy">
         <text class="cjc-title">赊账客户 · 独立管理</text>
         <text class="cjc-desc">账龄看板 / 回款登记 / 委婉催款话术，已搬到独立页面</text>
@@ -212,11 +230,11 @@
       <text class="form-label">日期范围</text>
       <view class="date-row"><input class="form-input flex-1" type="text" placeholder="开始日期" placeholder-style="color:var(--muted)" value="{{exportStart}}" data-field="exportStart" bindinput="onExportDate"/><text class="date-sep">—</text><input class="form-input flex-1" type="text" placeholder="结束日期" placeholder-style="color:var(--muted)" value="{{exportEnd}}" data-field="exportEnd" bindinput="onExportDate"/></view>
       <text class="form-hint">格式 2026-09-01 · 销售与报损导出必须填日期区间</text>
-      <view class="export-btns">
-        <button class="btn-secondary" data-type="sales" disabled="{{exporting}}" loading="{{exporting}}" bindtap="doExport">导出销售</button>
-        <button class="btn-secondary" data-type="inventory" disabled="{{exporting}}" bindtap="doExport">导出库存</button>
-        <button class="btn-secondary" data-type="waste" disabled="{{exporting}}" bindtap="doExport">导出报损</button>
-        <button class="btn-secondary" data-type="accounts" disabled="{{exporting}}" bindtap="doExport">导出往来账</button>
+      <view class="export-btns" style="display: grid; grid-template-columns: 1fr 1fr; gap: 16rpx; margin-top: 20rpx;">
+        <t-button theme="light" size="large" data-type="sales" disabled="{{exporting}}" loading="{{exporting}}" bindtap="doExport">导出销售</t-button>
+        <t-button theme="light" size="large" data-type="inventory" disabled="{{exporting}}" bindtap="doExport">导出库存</t-button>
+        <t-button theme="light" size="large" data-type="waste" disabled="{{exporting}}" bindtap="doExport">导出报损</t-button>
+        <t-button theme="light" size="large" data-type="accounts" disabled="{{exporting}}" bindtap="doExport">导出往来账</t-button>
       </view>
     </view>
   </block>
@@ -225,7 +243,7 @@
   <view wx:if="{{showPromoModal && currentPromoItem}}" class="promo-poster-mask" bindtap="closeClearancePoster">
     <view class="promo-poster-card" catchtap="stopMaskTap">
       <view class="promo-poster-head">
-        <text class="poster-tag">🔥 晚市清仓限时特惠</text>
+        <text class="poster-tag">晚市清仓限时特惠</text>
         <text class="poster-subtag">今日生鲜 · 亏本秒杀</text>
       </view>
       <view class="promo-poster-body">
@@ -239,17 +257,17 @@
           </view>
         </view>
         <view class="promo-meta-box">
-          <text class="promo-meta-item">📦 剩余库存: {{currentPromoItem.remaining_qty}}</text>
-          <text class="promo-meta-item">⏱️ 保鲜时限: 仅剩 {{currentPromoItem.hours_left}} 小时</text>
+          <text class="promo-meta-item">剩余库存: {{currentPromoItem.remaining_qty}}</text>
+          <text class="promo-meta-item">保鲜时限: 仅剩 {{currentPromoItem.hours_left}} 小时</text>
         </view>
         <view class="promo-slogan-box">
-          <text class="promo-slogan-label">💡 AI 推荐社群推文：</text>
+          <text class="promo-slogan-label">AI 推荐社群推文：</text>
           <text class="promo-slogan-content">{{currentPromoItem.slogan}}</text>
         </view>
       </view>
       <view class="promo-poster-actions">
-        <button class="btn-primary flex-1" bindtap="copyPromoText">复制特惠文案发微信群</button>
-        <button class="btn-secondary" bindtap="closeClearancePoster">关闭</button>
+        <t-button theme="primary" size="large" style="flex: 1;" bindtap="copyPromoText">复制特惠文案发微信群</t-button>
+        <t-button theme="light" size="large" style="flex: 1;" bindtap="closeClearancePoster">关闭</t-button>
       </view>
     </view>
   </view>
@@ -259,7 +277,7 @@
     <view class="picker-sheet fefo-sheet" catchtap="stopMaskTap">
       <view class="fefo-sheet-head">
         <view class="row" style="gap: 10rpx;">
-          <text class="fefo-sheet-icon">📜</text>
+          <icon name="receipt" size="38" color="var(--brand-ink)" class="fefo-sheet-icon" />
           <text class="picker-title">FEFO 动态折价与价签下发凭证</text>
         </view>
         <text class="sheet-close" bindtap="closeFefoResultModal">✕</text>
@@ -285,14 +303,14 @@
           </view>
           <view class="fefo-item-bot">
             <text class="fefo-status-tag">✓ 成本线硬底线守卫</text>
-            <text class="fefo-esl-tag">{{item.applied ? '📡 促销价已写入并触发价签同步' : '✗ 促销价未写入'}}</text>
+            <text class="fefo-esl-tag">{{item.applied ? '促销价已写入并触发价签同步' : '✗ 促销价未写入'}}</text>
           </view>
         </view>
       </scroll-view>
 
       <view class="picker-actions">
-        <button class="btn-secondary" bindtap="closeFefoResultModal">完成关闭</button>
-        <button class="btn-primary" bindtap="copyFefoResultText">一键复制执行清单发微信</button>
+        <t-button theme="light" size="large" style="flex: 1;" bindtap="closeFefoResultModal">完成关闭</t-button>
+        <t-button theme="primary" size="large" style="flex: 1;" bindtap="copyFefoResultText">一键复制执行清单发微信</t-button>
       </view>
     </view>
   </view>
@@ -303,3 +321,4 @@
     <text class="fbt-text">回顶</text>
   </view>
 </view>
+<ui-host id="ui-host" />

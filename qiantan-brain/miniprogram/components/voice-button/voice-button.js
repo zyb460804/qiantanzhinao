@@ -35,12 +35,16 @@ Component({
   methods: {
     onTouchStart: function (e) {
       if (this.data.state !== 'idle') return;
-      this.setData({ _startY: e.touches[0].clientY, _canceled: false });
+      var y = (e && e.touches && e.touches[0] && e.touches[0].clientY) || 0;
+      this._touchActive = true;
+      this.setData({ _startY: y, _canceled: false });
       this.triggerEvent('start');
     },
 
     onTouchMove: function (e) {
-      // 上滑超过 60rpx 判定为取消
+      if (this.data.state !== 'listening' || !this._touchActive) return;
+      if (!e || !e.touches || !e.touches[0]) return;
+      // 上滑超过 60px（约 120rpx）判定为取消
       var dy = e.touches[0].clientY - this.data._startY;
       if (dy < -60 && !this.data._canceled) {
         this.setData({ _canceled: true });
@@ -52,8 +56,10 @@ Component({
     },
 
     onTouchEnd: function () {
-      if (this.data.state !== 'listening') return;
-      if (this.data._canceled) {
+      var wasActive = this._touchActive;
+      this._touchActive = false;
+      if (this.data.state !== 'listening' && !wasActive) return;
+      if (this.data._canceled || this.data.state !== 'listening') {
         this.triggerEvent('cancel');
       } else {
         this.triggerEvent('end');
@@ -61,7 +67,9 @@ Component({
     },
 
     onTouchCancel: function () {
-      if (this.data.state === 'listening') {
+      var wasActive = this._touchActive;
+      this._touchActive = false;
+      if (this.data.state === 'listening' || wasActive) {
         this.triggerEvent('cancel');
       }
     },

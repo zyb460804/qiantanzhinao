@@ -29,6 +29,12 @@ const STORAGE_KEYS = {
   DAILY_TARGET_CACHE: 'dailyRevenueTarget',
   // 每日目标达成庆祝标记（按商户+日期，保证一天只提示一次）
   TARGET_CELEBRATED: 'targetCelebrated',
+  // 采购草稿持久化键名
+  PURCHASE_DRAFT: 'purchaseDraft',
+  // Milestone 4: 今日特价牌、沙盘与经营广播
+  PROMO_BOARD: 'qiantan_promo_board',
+  SANDBOX_PROMO_SYNC: 'qiantan_sandbox_promo_sync',
+  BROADCAST_ENABLED: 'qt_broadcast_audio_enabled',
 };
 
 /** SKU 名缓存有效期：过期后仍可兜底展示，但触发后台刷新。 */
@@ -103,9 +109,15 @@ function homeCacheKey(merchantId) {
   return 'homeCache_' + (merchantId || 'anon');
 }
 
+/** 采购草稿缓存键：按商户隔离，防多商户/换账号串账 (BUG-H07) */
+function purchaseDraftKey(merchantId) {
+  return 'purchaseDraft_' + (merchantId || 'anon');
+}
+
 module.exports = {
   KEYS: STORAGE_KEYS,
   homeCacheKey,
+  purchaseDraftKey,
   getMerchantId,
   getVoiceDialect, setVoiceDialect,
   getSkuNames, setSkuNames, isSkuCacheStale,

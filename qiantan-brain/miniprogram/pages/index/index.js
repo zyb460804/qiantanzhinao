@@ -1,5 +1,6 @@
 /** 经营台 v3.2 */
 var app = getApp();
+var ui = require('../../utils/ui');
 var Theme = require('../../utils/theme');
 var invStatus = require('../../utils/inventory-status');
 var PushRules = require('../../utils/push-rules');
@@ -11,16 +12,31 @@ var TargetProgress = require('../../utils/target-progress');
 // 首页缓存按商户隔离：换账号/员工登录时不能看到上一位摊主的经营数据
 function homeCacheKey() { return storage.homeCacheKey(app.getMerchantId()); }
 var CACHE_TTL = 300000; // 缓存有效期 5 分钟
+// 时段皮肤 → 摊主口语（hero chip 文案 / ActionSheet 选项共用一份，避免两处漂移）
+var SKIN_LABELS = { morning: '早市', noon: '午市', evening: '晚市' };
+
+function resolveInitSkin() {
+  try {
+    if (app && typeof app.resolveSkin === 'function') return app.resolveSkin();
+  } catch (e) {}
+  try {
+    return Theme.resolveSkin();
+  } catch (e) {
+    return 'noon';
+  }
+}
+
+var initSkin = resolveInitSkin();
 
 Page({
   behaviors: [skinBehavior],
   data: {
-    merchantName: '', skin: 'noon', greeting: '你好',
+    merchantName: '', skin: initSkin, skinLabel: SKIN_LABELS[initSkin] || '午市', greeting: Theme.getGreeting(),
     showSkeleton: false, loadError: false, staleData: false,
     todayRevenue: 0, todayCost: 0, todayProfit: 0, todayPurchaseCost: 0, riskScore: 0,
     // 金额千分位展示字段（WXML 只绑 *Text；JS 层用 fmt.money 生成）
     todayRevenueText: '0.00', todayCostText: '0.00', todayProfitText: '0.00', todayPurchaseCostText: '0.00',
-    riskLevel: '低风险', riskColor: '#1b7a44',
+    riskLevel: '低风险', riskColor: 'var(--brand-ink)',
     expiringCount: 0, inventoryCategoryCount: 0, inStockCount: 0, lowStockCount: 0,
     tomorrowProcureDesc: '进货重点：结合今日动销，提前向供货商下达明日采购单',
     weather: null, recentRecords: [],
@@ -28,12 +44,16 @@ Page({
     liveLogFilter: 'all', hideZeroLogNoise: true,
     filteredRecentRecords: [], rawRecentCount: 0, recentNoiseCount: 0,
     networkOnline: true, showBackToTop: false,
+    // 布局 v9：首屏降噪 —— 次要区块默认收起、打烊长卡默认折叠成标题+摘要（仅新增布尔，不改动任何业务字段）
+    moreOpen: false, closingOpen: false,
     // 员工身份且无 view_profit：经营数据（毛利/营收/趋势）整块隐藏，避免 ¥0.00 误导
     noProfitPermission: false,
     // 每日营收目标（存后端 preferences，本地按商户缓存一份用于离线展示）
     dailyTarget: 0, dailyTargetText: '0', dailyTargetPct: 0, dailyTargetBarPct: 0,
     dailyTargetRemainText: '0.00', dailyTargetAchieved: false,
     weekBars: [], weekSum: '', weekAvg: '',
+    // N9 G1：首页「今日待办」证照到期红条（纯读 /insights/expiring-certificates，失败静默降级）
+    expiringCertCount: 0, expiringCertExpired: 0,
     todayTasks: [{ id: 'steady', tone: 'good', glyph: '稳',
       title: '当前没有紧急待办', desc: '经营状态平稳，可以查看今日建议安排下一轮进货。',
       action: '看建议', route: 'advisor' }],
@@ -66,6 +86,10 @@ Page({
     return '当前无临期预警批次，库存鲜度状况平稳，按计划出摊即可。';
   },
 
+  // 布局 v9：更多经营数据 / 打烊复盘折叠开关（只翻转布尔，不触碰业务数据/API）
+  toggleMore: function () { this.setData({ moreOpen: !this.data.moreOpen }); },
+  toggleClosing: function () { this.setData({ closingOpen: !this.data.closingOpen }); },
+
   _loadTimer: null,
 
   onLoad: function () {
@@ -84,13 +108,14 @@ Page({
 
   onShow: function () {
     try {
-      // Theme.apply 只设置 skin/skinClass, 不设置 greeting;
-      // 这里一并补上时段问候语, 让"早上好/下午好/晚上好"在页面进入时即生效
+      // Theme.apply 只设置 skin/skinClass, 不设置 greeting/skinLabel;
+      // 这里一并补上时段问候语与皮肤文案, 让"早上好/下午好/晚上好"与"早市/午市/晚市"在进入时即同步
+      var skin = Theme.apply(this);
       this.setData({
         merchantName: app.globalData.merchantName || '老板',
         greeting: Theme.getGreeting(),
+        skinLabel: SKIN_LABELS[skin] || '午市',
       });
-      Theme.apply(this);
     } catch (e) {
       app.logError('index/onShow', e, { silent: true });
     }
@@ -101,9 +126,18 @@ Page({
 
     // BUG-024：30s 节流，反复切换底部 tab 时不再每次全量重发约 7 个并发请求。
     // 下拉刷新走独立入口（onPullDownRefresh），不受此节流影响。
+    // 若其他页面已写入经营数据（reportDataVersion 递增）或切换了商户/员工身份，立即失效节流。
+    var mid = typeof app.getMerchantId === 'function' ? app.getMerchantId() : (app.globalData && app.globalData.merchantId) || '';
+    var isStaff = !!(app.isStaffMode && app.isStaffMode());
+    var staffId = (app.globalData && app.globalData.staffInfo && (app.globalData.staffInfo.id || app.globalData.staffInfo.staff_id)) || '';
+    var scopeKey = (mid || '') + ':' + (isStaff ? (staffId || 'staff') : 'owner');
+    var scopeChanged = this._lastRefreshScope !== scopeKey;
     var now = Date.now();
-    if (this._lastRemoteRefresh && now - this._lastRemoteRefresh < 30000) return;
+    var dataVer = typeof app.getReportDataVersion === 'function' ? app.getReportDataVersion() : 0;
+    if (!scopeChanged && this._lastRemoteRefresh && now - this._lastRemoteRefresh < 30000 && this._lastDataVer === dataVer) return;
     this._lastRemoteRefresh = now;
+    this._lastDataVer = dataVer;
+    this._lastRefreshScope = scopeKey;
 
     // 策略1: 有新鲜缓存? 直接渲染, 后台静默刷新
     // 无 view_profit 的员工不读老板缓存，避免任务卡/流水金额泄露经营数据
@@ -119,7 +153,8 @@ Page({
     this.loadWeather();
     this._loadYdayTrend();
     this._loadWeekTrend();
-    this._loadDailyTarget();
+    this._loadDailyTarget(scopeChanged);
+    this._loadExpiringCerts();
   },
 
   onReady: function () {
@@ -146,19 +181,53 @@ Page({
     if (this._skeletonTimer) { clearTimeout(this._skeletonTimer); this._skeletonTimer = null; }
     if (this._netListener) wx.offNetworkStatusChange(this._netListener);
     this._netListener = null;
+    require('../../utils/page-cleanup').cleanup(this);
   },
 
   onPullDownRefresh: function () {
     // 下拉刷新: 强制重新请求
+    var mid = typeof app.getMerchantId === 'function' ? app.getMerchantId() : (app.globalData && app.globalData.merchantId) || '';
+    var isStaff = !!(app.isStaffMode && app.isStaffMode());
+    var staffId = (app.globalData && app.globalData.staffInfo && (app.globalData.staffInfo.id || app.globalData.staffInfo.staff_id)) || '';
+    this._lastRefreshScope = (mid || '') + ':' + (isStaff ? (staffId || 'staff') : 'owner');
+    this._lastRemoteRefresh = Date.now();
+    this._lastDataVer = typeof app.getReportDataVersion === 'function' ? app.getReportDataVersion() : 0;
     this.setData({ showSkeleton: true, staleData: false });
     this._fetchRemote(true, function () { wx.stopPullDownRefresh(); });
     this.loadWeather();
     this._loadYdayTrend();
     this._loadWeekTrend();
+    this._loadExpiringCerts();
+    // 每日目标同样强制重拉：他端改完目标后下拉即可生效（force 绕过 60s 节流，
+    // 否则 onShow 刚拉过、下拉落在节流窗口内拿到的仍是旧值）
+    this._loadDailyTarget(true);
     // 修复（MOD-58）：日报组件 refresh() 此前从未被接线（组件也无 id 不可
     // selectComponent），下拉刷新后其余数据更新而日报卡停留在 60s 缓存内容
     var report = this.selectComponent('#dailyReport');
     if (report && report.refresh) report.refresh();
+  },
+
+  /* ── N9 G1：证照到期红条（纯读聚合，失败静默降级，绝不阻塞首屏）── */
+  _loadExpiringCerts: function () {
+    var self = this;
+    app.request({ url: '/insights/expiring-certificates', data: { days: 30 }, silentError: true })
+      .then(function (d) {
+        var data = d || {};
+        var items = Array.isArray(data.items) ? data.items : [];
+        var total = Number(data.total);
+        if (!isFinite(total)) total = items.length;
+        var expired = items.filter(function (it) { return it && it.level === 'expired'; }).length;
+        self.setData({ expiringCertCount: total, expiringCertExpired: expired });
+      })
+      .catch(function () {
+        // 端点尚未就绪 / 网络异常 / 无 view_profit 权限：全部静默，
+        // 保留上一次成功结果，不弹 toast、不改首屏其它状态。
+      });
+  },
+
+  /** 红条可操作分流 → 供应商证照台账 */
+  goSupplierCerts: function () {
+    wx.navigateTo({ url: '/pages/supplier/supplier' });
   },
 
   /* ── 较昨日趋势（昨日营收来自 /reports/daily，与"我的"页同源）── */
@@ -237,7 +306,7 @@ Page({
   applySkin: function (skin) {
     if (skin !== 'morning' && skin !== 'evening') skin = 'noon';
     var greet = Theme.getGreeting();
-    this.setData({ skin: skin, greeting: greet });
+    this.setData({ skin: skin, skinLabel: SKIN_LABELS[skin] || '午市', greeting: greet });
   },
 
   onSkinChange: function (e) {
@@ -245,6 +314,26 @@ Page({
     // 走 app.setSkinManual：校验 + 写 globalData + 持久化（只写 globalData 重启即丢）
     app.setSkinManual(skin);
     this.applySkin(skin);
+  },
+
+  /** 时段皮肤选择：hero 只保留当前时段的紧凑 chip，点开用原生 ActionSheet 切换。
+   *  三段时间分段器在 375px 宽下会把问候语挤成两字 + 淹没商户名，故收敛为单 chip。 */
+  openSkinPicker: function () {
+    var self = this;
+    var keys = ['morning', 'noon', 'evening'];
+    var labels = keys.map(function (k) { return SKIN_LABELS[k]; });
+    try { require('../../utils/haptic').light(); } catch (e) {}
+    ui.choose({
+      title: '选择时段皮肤',
+      items: labels.map(function (label) { return { label: label }; }),
+    }).then(function (r) {
+      if (!r) return;
+      var skin = keys[r.index];
+      if (!skin || skin === self.data.skin) return;
+      app.setSkinManual(skin);
+      self.applySkin(skin);
+      wx.showToast({ title: '已切换到' + SKIN_LABELS[skin], icon: 'none' });
+    });
   },
 
   /* ── 远程数据获取 ── */
@@ -313,6 +402,32 @@ Page({
     app.request({ url: '/voice/logs', data: { page: 1, limit: 10 } }).then(function (data) {
       results.logs = data; checkDone();
     }).catch(function (e) { onFail('logs', e); });
+
+    // N4/R9：高风险事项进首页待办 —— 待确认顾客自助单 + 逾期预订。
+    // 静默独立请求（不计入 pending），晚于主数据到达时按 _lastData 重建待办；
+    // 失败置 null，规则引擎对 null 不判定（同 voiceCount 缺省口径）。
+    app.request({ url: '/pos/orders/customer-pending', silentError: true }).then(function (list) {
+      self._pendingCustomerOrders = Array.isArray(list) ? list.length : 0;
+      self._rebuildTasksFromLast();
+    }).catch(function () { self._pendingCustomerOrders = null; });
+
+    app.request({ url: '/ops/preorders?days=90', silentError: true }).then(function (d) {
+      var today = (d && d.today) || '';
+      var count = 0;
+      ((d && d.items) || []).forEach(function (p) {
+        if (p && p.status === 'pending' && p.pickup_date && p.pickup_date < today) count += 1;
+      });
+      self._overduePreorders = count;
+      self._rebuildTasksFromLast();
+    }).catch(function () { self._overduePreorders = null; });
+  },
+
+  /** 自助单/逾期预订计数晚到时，用最近一次成功数据重建待办（同 loadWeather 模式） */
+  _rebuildTasksFromLast: function () {
+    var last = this._lastData;
+    if (last && last.db) {
+      this.setData({ todayTasks: this._rebuildTasks(last.db, last.items, last.recent) });
+    }
   },
 
   _formatHomeLogTime: function (ts) {
@@ -422,37 +537,49 @@ Page({
         var parsed = item.parsed_event || {};
         var evtType = (parsed.event_type || '').toLowerCase();
         var text = item.asr_text || '';
+        var rawAmt = item.total_amount != null ? item.total_amount
+          : (parsed.total_amount != null ? parsed.total_amount : parsed.amount);
+        var hasAmt = rawAmt != null && rawAmt !== '' && isFinite(Number(rawAmt)) && Number(rawAmt) > 0;
+        var amtStr = hasAmt ? Number(rawAmt).toFixed(2) : '';
 
         var category = 'other';
         var tag = '记录';
         var tone = 'muted';
-        var glyph = '📝';
+        var glyph = 'edit';
         var amountText = '';
 
         if (evtType.indexOf('sale') >= 0 || text.indexOf('卖') >= 0 || text.indexOf('收银') >= 0) {
           category = 'sale';
           tag = '收银';
           tone = 'green';
-          glyph = '💰';
-          if (parsed.amount) amountText = '+¥' + Number(parsed.amount).toFixed(2);
+          glyph = 'coin';
+          if (amtStr) amountText = '+¥' + amtStr;
         } else if (evtType.indexOf('purchase') >= 0 || text.indexOf('进') >= 0 || text.indexOf('采') >= 0) {
           category = 'purchase';
           tag = '进货';
           tone = 'blue';
-          glyph = '🚛';
-          if (parsed.amount) amountText = '-¥' + Number(parsed.amount).toFixed(2);
+          glyph = 'truck';
+          if (amtStr) amountText = '-¥' + amtStr;
+        } else if (evtType.indexOf('expense') >= 0) {
+          category = 'other';
+          tag = '支出';
+          tone = 'amber';
+          glyph = 'coin';
+          if (amtStr) amountText = '-¥' + amtStr;
         } else if (evtType.indexOf('waste') >= 0 || text.indexOf('损') >= 0 || text.indexOf('烂') >= 0) {
           category = 'waste';
           tag = '报损';
           tone = 'tomato';
-          glyph = '🍂';
+          glyph = 'leaf';
           if (parsed.quantity) amountText = '-' + parsed.quantity + (parsed.unit || '斤');
         } else if (evtType.indexOf('credit') >= 0 || text.indexOf('欠') >= 0 || text.indexOf('赊') >= 0) {
           category = 'debt';
           tag = '记欠';
           tone = 'amber';
-          glyph = '📋';
-          if (parsed.amount) amountText = '欠¥' + Number(parsed.amount).toFixed(2);
+          glyph = 'clipboard';
+          if (amtStr) amountText = '欠¥' + amtStr;
+        } else if (amtStr) {
+          amountText = '¥' + amtStr;
         }
 
         var fallback = [parsed.event_type, parsed.product, parsed.quantity && (parsed.quantity + (parsed.unit || ''))].filter(Boolean).join(' · ');
@@ -558,6 +685,10 @@ Page({
       wx.setStorageSync(key, true);
     } catch (e) { return; }
     try { require('../../utils/haptic').medium(); } catch (e) {}
+    try {
+      var broadcast = require('../../utils/broadcast');
+      broadcast.announceTarget(this.data.dailyTarget);
+    } catch (e) {}
     wx.showToast({ title: '今日目标达成，辛苦了！', icon: 'none', duration: 2600 });
   },
 
@@ -610,15 +741,15 @@ Page({
     this.setData(this._targetPatch(this.data.todayRevenue));
   },
 
-  /** 先读本地缓存秒显，再拉后端偏好校正（60 秒内不重复拉） */
-  _loadDailyTarget: function () {
+  /** 先读本地缓存秒显，再拉后端偏好校正（60 秒内不重复拉；force=true 强制绕过节流） */
+  _loadDailyTarget: function (force) {
     var self = this;
     var cached = Number(wx.getStorageSync(this._targetCacheKey())) || 0;
     if (cached > 0) {
       this.setData({ dailyTarget: cached }, function () { self._refreshTargetFields(); });
     }
     var now = Date.now();
-    if (now - (this._targetLoadedAt || 0) < 60000) return;
+    if (!force && now - (this._targetLoadedAt || 0) < 60000) return;
     app.request({ url: '/auth/me/preferences', antiDuplicate: true }).then(function (prefs) {
       self._targetLoadedAt = Date.now();
       var t = Number(prefs && prefs.daily_revenue_target) || 0;
@@ -634,43 +765,42 @@ Page({
     }
     var self = this;
     var current = Number(this.data.dailyTarget) || 0;
-    wx.showModal({
+    ui.prompt({
       title: '今日营收目标',
-      editable: true,
-      placeholderText: '如 800；留空或 0 = 不设目标',
-      content: current > 0 ? String(current) : '',
-      success: function (r) {
-        if (!r.confirm) return;
-        var raw = String(r.content || '').trim();
-        var val = raw === '' ? 0 : Number(raw);
-        if (!isFinite(val) || val < 0 || val > 1e7) {
-          wx.showToast({ title: '请输入 0~1000 万之间的金额', icon: 'none' });
+      placeholder: '如 800；留空或 0 = 不设目标',
+      value: current > 0 ? String(current) : '',
+      inputType: 'number',
+    }).then(function (raw) {
+      if (raw === null) return;
+      raw = String(raw || '').trim();
+      var val = raw === '' ? 0 : Number(raw);
+      if (!isFinite(val) || val < 0 || val > 1e7) {
+        wx.showToast({ title: '请输入 0~1000 万之间的金额', icon: 'none' });
+        return;
+      }
+      app.request({
+        url: '/auth/me/preferences', method: 'PUT', data: { daily_revenue_target: val },
+      }).then(function (saved) {
+        // 旧后端不识别该字段时会原样返回旧偏好：不能假装保存成功
+        if (!saved || saved.daily_revenue_target === undefined) {
+          wx.showToast({ title: '后端版本较旧，请重启服务后再试', icon: 'none', duration: 2600 });
           return;
         }
-        app.request({
-          url: '/auth/me/preferences', method: 'PUT', data: { daily_revenue_target: val },
-        }).then(function (saved) {
-          // 旧后端不识别该字段时会原样返回旧偏好：不能假装保存成功
-          if (!saved || saved.daily_revenue_target === undefined) {
-            wx.showToast({ title: '后端版本较旧，请重启服务后再试', icon: 'none', duration: 2600 });
-            return;
-          }
-          wx.setStorageSync(self._targetCacheKey(), val);
-          self.setData({ dailyTarget: val }, function () { self._refreshTargetFields(); });
-          wx.showToast({ title: val > 0 ? '目标已设为 ¥' + fmt.money(val) : '已取消每日目标', icon: 'none' });
-        }).catch(function () {
-          wx.showToast({ title: '保存失败，请重试', icon: 'none' });
-        });
-      },
+        wx.setStorageSync(self._targetCacheKey(), val);
+        self.setData({ dailyTarget: val }, function () { self._refreshTargetFields(); });
+        wx.showToast({ title: val > 0 ? '目标已设为 ¥' + fmt.money(val) : '已取消每日目标', icon: 'none' });
+      }).catch(function () {
+        wx.showToast({ title: '保存失败，请重试', icon: 'none' });
+      });
     });
   },
 
   _updateRiskLevel: function () {
     var s = this.data.riskScore;
     var level = '', color = '';
-    if (s <= 30) { level = '低风险'; color = '#1b7a44'; }
-    else if (s <= 60) { level = '中等风险'; color = '#d99a26'; }
-    else { level = '高风险'; color = '#d93a2b'; }
+    if (s <= 30) { level = '低风险'; color = 'var(--brand-ink)'; }
+    else if (s <= 60) { level = '中等风险'; color = 'var(--warning-ink)'; }
+    else { level = '高风险'; color = 'var(--danger-ink)'; }
     this.setData({ riskLevel: level, riskColor: color });
   },
 
@@ -708,6 +838,9 @@ Page({
       inventory: items,
       weather: weather || this.data.weather || null,
       recentCount: recent.length,
+      // 待确认自助单 / 逾期预订计数（实例字段，_fetchRemote 静默请求回填；null 不判定）
+      pendingCustomerOrders: this._pendingCustomerOrders == null ? null : this._pendingCustomerOrders,
+      overduePreorders: this._overduePreorders == null ? null : this._overduePreorders,
     });
     var tasks = cards.map(function (c) {
       return {
@@ -729,8 +862,12 @@ Page({
   handleTask: function (e) {
     var route = e.currentTarget.dataset.route;
     if (!route) { wx.startPullDownRefresh(); return; }
-    if (route === 'voice' || route === 'inventory' || route === 'advisor') return wx.switchTab({ url: '/pages/' + route + '/' + route });
-    if (route) wx.navigateTo({ url: '/pages/' + route + '/' + route });
+    var clean = String(route).replace(/^\/?pages\//, '').split('/')[0];
+    var url = String(route).indexOf('/') === 0 ? route : '/pages/' + route + '/' + route;
+    if (clean === 'index' || clean === 'voice' || clean === 'inventory' || clean === 'advisor' || clean === 'profile') {
+      return wx.switchTab({ url: '/pages/' + clean + '/' + clean });
+    }
+    wx.navigateTo({ url: url });
   },
 
   loadWeather: function () {
