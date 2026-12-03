@@ -306,3 +306,36 @@ CREATE INDEX idx_rec_adopted ON recommendations(was_adopted) WHERE was_adopted I
 | inventory_records | 284 | 30 天的采购(+) + 销售(-) 流水 |
 
 运行:`cd backend && python scripts/seed_db.py`
+
+---
+
+## 附录 · N2 迁移索引与 `source_stall_code`（2026-11-07 实测）
+
+> **结构说明**：本文主体是 2026-07-11 的**早期 10 表快照**（ER 图与「四、推荐索引」为当时的设计建议）。项目演进后 `backend/app/models/` 已是 **35 个模型模块 / 36 个 `.py`（含 1 个 `__init__`）**，实际表结构与索引由 ORM + Alembic 迁移共同决定。本附录登记第三轮 N2 迁移 `n2r3s4t5u6v7_add_n2_indexes_and_source_stall_code.py` 的真实变更（依据 `qa/workflow-20261107/n2-backend.md` §2 与迁移文件）；**完整表结构以 `backend/app/models/` 与运行时迁移为准**，本附录不改写上文 10 表快照。
+
+### A. 新增可空列
+
+| 表 | 列 | 类型 | 说明 |
+|---|---|---|---|
+| `sale_orders` | `source_stall_code` | `VARCHAR(32)`，**可空** | 顾客自助下单时写入签发码；查单时非空则要求与路径 `stall_code` 匹配（不匹配 404），NULL 历史单保持旧行为（N2 A3-02）。 |
+
+### B. 9 个复合 / 关联索引（显式名，ORM `__table_args__` 同步声明同名 `sa.Index` 防漂移）
+
+| 索引名 | 表 | 列 |
+|---|---|---|
+| `ix_inventory_records_merchant_event_time` | `inventory_records` | `merchant_id, event_time` |
+| `ix_sale_orders_merchant_created_at` | `sale_orders` | `merchant_id, created_at` |
+| `ix_payments_merchant_created_at` | `payments` | `merchant_id, created_at` |
+| `ix_voice_logs_merchant_created_at` | `voice_logs` | `merchant_id, created_at` |
+| `ix_customer_receivables_merchant_created_at` | `customer_receivables` | `merchant_id, created_at` |
+| `ix_supplier_payables_merchant_created_at` | `supplier_payables` | `merchant_id, created_at` |
+| `ix_sale_order_items_order_id` | `sale_order_items` | `order_id` |
+| `ix_sale_order_items_merchant_sku` | `sale_order_items` | `merchant_id, sku_id` |
+| `ix_current_inventory_merchant_sku` | `current_inventory` | `merchant_id, sku_id` |
+
+### C. 迁移口径与零迁移项
+
+- `revision`: `n2r3s4t5u6v7`；`down_revision`: `m3n4p5q6r7s8`；`.venv/Scripts/python.exe -m alembic heads` 实测**单 head**。
+- 用普通 `op.create_index(name, table, cols)`（SQLite / PostgreSQL 双库兼容）+ `sa.inspect(...).get_indexes()` 存在性判断，可重复执行；`upgrade` 先 `add_column` 再建索引，`downgrade` 逆序删 9 个索引 + 删列，完整可回滚。
+- 验证：`pytest tests/test_migration_alignment.py -q` 在临时 SQLite 文件库真实 `alembic upgrade head` → 6 passed（未触碰开发库）。
+- 第三轮其余节点均为**零新增表 / 零迁移**：N7、N9、R2 不改 schema；G1 证照仍存 `suppliers.certificates` 的 `sa.Text`（内容语义升级为 JSON 数组）、G4 分区存 `Merchant.preferences` JSON 追加可选 `zones` / `zone_assignments`。

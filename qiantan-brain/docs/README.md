@@ -3,6 +3,7 @@
 > 面向菜市场小微商户的 AI 多模态智能经营辅助系统。
 >
 > 本索引将项目所有文档按"快速理解 → 项目文档 → 技术设计 → 工程规范 → 成果报告"五层组织，供不同读者按需阅读。
+> 数据口径：2026-11-08 实测，端点以运行时 /docs 为准。
 
 ---
 
@@ -62,7 +63,7 @@
 | [第一性原则审查 2026-08-16](first-principles-audit-2026-08-16.md) | 第一性原则审查 + 对抗性测试（历史快照，删减前状态） |
 | [审计复审 2026-08-16](full-project-audit-recheck-2026-08-16.md) | 对 07-26/07-27 审计发现逐条读码复核（历史快照，删减前状态） |
 | [参赛提升方案 2026-07-27](competition-readiness-2026-07-27.md) | 大创/计设/iCAN 三赛差距分析与行动表 |
-| [测试报告](test-report.md) | 系统测试结果（872 用例收集，详数见 pytest 运行） |
+| [测试报告](test-report.md) | 系统测试结果（1735 个用例收集，口径：2026-11-08 实测；详数见 pytest 运行） |
 | [实验报告](experiment-report.md) | 算法与性能实验（状态：待实地采集） |
 | [代码评审记录](code-review-2026-07-12.md) | 历次代码评审 |
 | [用户手册](user-manual.md) | 终端用户使用说明 |
@@ -76,14 +77,14 @@
 
 | 模块 | 路径 | 说明 |
 |---|---|---|
-| 小程序前端 | [`miniprogram/`](../miniprogram/) | 24 页面，微信原生 |
-| 后端服务 | [`backend/app/`](../backend/app/) | FastAPI，36 路由模块，248 端点 |
+| 小程序前端 | [`miniprogram/`](../miniprogram/) | 34 个注册页面（主包 23 + 分包 5/4/2），微信原生 |
+| 后端服务 | [`backend/app/`](../backend/app/) | FastAPI，42 路由模块，259 端点（以运行时 /docs 为准） |
 | 管理后台 | [`backend/admin-web/`](../backend/admin-web/) | React + Ant Design |
 | 边缘端 | [`edge/`](../edge/) | 视觉推理 + 称重 + OTA |
 | ML 训练 | [`ml/`](../ml/) | YOLO / Prophet / 数据集 |
 | 数据集 | [`datasets/`](../datasets/) | 600 张合成占位图（非真实照片，详见 `datasets/products/README.md`） |
-| 迁移脚本 | [`backend/migrations/`](../backend/migrations/) | Alembic 数据库迁移（28 个版本） |
-| 后端测试 | [`backend/tests/`](../backend/tests/) | 72 个测试文件，872 个用例（详数见 pytest 运行） |
+| 迁移脚本 | [`backend/migrations/`](../backend/migrations/) | Alembic 数据库迁移（链上 48 个 revision，单 head `n2r3s4t5u6v7`；口径：2026-11-08 实测） |
+| 后端测试 | [`backend/tests/`](../backend/tests/) | 全量 **1735 个用例**（文件清单以 `backend/tests/` 为准；口径：2026-11-08 实测 `pytest tests/` 收集） |
 
 ---
 

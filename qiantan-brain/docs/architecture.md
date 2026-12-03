@@ -3,6 +3,7 @@
 > 千摊智脑——面向菜市场小微商户的 AI 多模态智能经营辅助系统。
 >
 > 本文档提供系统整体架构图与分层说明，供答辩演示、README、大创立项书共同引用。
+> 数据口径：2026-11-08 实测，端点以运行时 /docs 为准。
 
 ---
 
@@ -16,7 +17,7 @@ graph TB
     end
 
     subgraph F["前端层"]
-        MP["微信小程序<br/>24 页面 · ES5 原生<br/>设计系统 v2.2 · 离线队列"]
+        MP["微信小程序<br/>34 个注册页面 · ES5 原生<br/>设计系统 v5.8 · 离线队列"]
         AW["管理后台 Web<br/>React + Ant Design"]
     end
 
@@ -28,7 +29,7 @@ graph TB
 
     subgraph B["后端层 (FastAPI · Python 3.13)"]
         MW["中间件层<br/>JWT · 幂等 · 租户上下文<br/>请求 ID · 限流"]
-        R["路由层 (36 模块 · 248 接口)<br/>voice · vision · pos · purchase<br/>inventory · twin · food_safety · ..."]
+        R["路由层 (42 模块 · 259 接口)<br/>voice · vision · pos · purchase<br/>inventory · twin · food_safety · ..."]
         S["服务层<br/>批次 FIFO · 往来账<br/>数字孪生 · 单位换算"]
         DAO["数据访问层<br/>SQLAlchemy async"]
     end
@@ -160,11 +161,11 @@ flowchart LR
 
 | 层 | 技术栈 | 核心职责 | 关键文件 |
 |---|---|---|---|
-| **前端·小程序** | 微信原生 ES5、自研设计系统 | 摊主交互、离线队列、Canvas 图表 | `miniprogram/` (24 页面) |
+| **前端·小程序** | 微信原生 ES5、设计系统 v5.8（见 `docs/设计系统-v5.0-鲜晨光菜市.md` 附录，口径：2026-11-08 实测） | 摊主交互、离线队列、纯 CSS 图表（canvas 已全退役） | `miniprogram/` (34 个注册页面) |
 | **前端·管理后台** | React + Ant Design | 市场管理、SaaS 运营 | `backend/admin-web/` |
 | **边缘层** | Python + ONNX Runtime | 端侧视觉推理、称重采集、OTA | `edge/` |
 | **后端·中间件** | FastAPI Middleware | 鉴权、幂等、租户隔离、限流、审计 | `app/core/` |
-| **后端·路由** | FastAPI APIRouter (36 模块) | 248 个 REST 接口，薄层 | `app/routers/` |
+| **后端·路由** | FastAPI APIRouter (42 模块) | 259 个 REST 接口（以运行时 /docs 为准），薄层 | `app/routers/` |
 | **后端·服务** | Python | 批次 FIFO、往来账、数字孪生、单位换算 | `app/services/` |
 | **AI/ML** | 讯飞 ASR、YOLOv8、Prophet | 语音识别、视觉识别、销量预测 | `app/services/` + `ml/` |
 | **数据层** | PostgreSQL / SQLite + Alembic | 持久化、迁移管理 | `app/database.py` + `migrations/` |

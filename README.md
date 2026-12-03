@@ -15,11 +15,13 @@
 
 ## 技术栈
 
-- **小程序**：微信小程序原生 · 32 个注册页面（含 styleguide 组件总览页）
+- **小程序**：微信小程序原生 · 35 个注册页面（主包 24 + `pkg-insight` 5 + `pkg-settings` 4 + `pkg-customer` 2，含 styleguide 组件总览页）
 - **管理后台**：React 18 + Vite + Ant Design 5
-- **后端**：FastAPI + Python 3.13 + SQLAlchemy 2.0 · 30 个路由模块 / 292 个 API 路由
-- **数据库**：PostgreSQL 16（生产）/ SQLite（本地开发）
-- **测试**：1628 个 pytest 测试全部通过
+- **后端**：FastAPI + Python 3.13 + SQLAlchemy 2.0 · 42 个路由模块，260 条路径、298 个 HTTP 操作（`app.openapi()['paths']` 实测；端点级契约以运行时 `/docs` 为准）
+- **数据库**：PostgreSQL 16（生产）/ SQLite（本地开发）· Alembic 单 head `p4q5r6s7t8u9`
+- **测试**：2026-11-20 在隔离 SQLite 环境运行的 331 项后端业务测试通过
+
+> 页面数取自小程序注册配置，路径和操作数取自 2026-11-20 的运行时 OpenAPI。历史全量测试数据见 2026-11-08 的 `qa/workflow-20261107/rounds/R4.md`。
 
 ## 快速启动
 

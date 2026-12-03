@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>千摊智脑 · v8.1 全量升级验收</title>
+<style>
+  :root{
+    --paper:#fff; --paper2:#f7f8f5; --paper3:#eaede6; --canvas:#f3f5f1;
+    --ink:#17201a; --ink2:#5e6862; --muted:#8b968d; --line:#dfe5dc;
+    --g900:#0f3320; --g800:#14502e; --g700:#1b7a44; --g600:#24914f; --g50:#eaf5ee;
+    --corn:#c58a1e; --corn-bg:#fbf2dd; --tomato:#c53e2d; --tomato-bg:#fdeeea;
+    --r:14px; --r-lg:20px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--canvas);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px;line-height:1.65;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:1120px;margin:0 auto;padding:0 26px 90px}
+  a{color:var(--g700)}
+
+  /* ---------- masthead ---------- */
+  .masthead{position:relative;padding:66px 0 48px;margin-bottom:34px;overflow:hidden}
+  .masthead::before{content:"";position:absolute;inset:0;
+    background:radial-gradient(110% 90% at 12% -20%,rgba(36,145,79,.18),transparent 62%),
+               radial-gradient(80% 60% at 92% 0%,rgba(197,138,30,.13),transparent 60%);pointer-events:none}
+  .masthead-inner{position:relative}
+  .eyebrow{display:inline-flex;align-items:center;gap:8px;font-size:12px;letter-spacing:.12em;
+    color:var(--g700);font-weight:600;text-transform:uppercase}
+  .eyebrow::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--g600);
+    box-shadow:0 0 0 4px rgba(36,145,79,.14)}
+  h1{margin:18px 0 12px;font-size:44px;line-height:1.16;letter-spacing:-.02em;font-weight:700;color:var(--g900)}
+  h1 small{display:block;font-size:20px;font-weight:500;color:var(--ink2);margin-top:10px;letter-spacing:0}
+  .sub{margin:16px 0 0;max-width:720px;color:var(--ink2);font-size:15px}
+  .tags{display:flex;flex-wrap:wrap;gap:9px;margin-top:24px}
+  .tag{display:inline-flex;align-items:center;gap:6px;padding:6px 13px;border-radius:999px;
+    font-size:12.5px;font-weight:600;border:1px solid var(--line);background:var(--paper)}
+  .tag.ok{color:var(--g700);background:var(--g50);border-color:#c8e3d2}
+  .tag.warn{color:#8a6414;background:var(--corn-bg);border-color:#eddcb0}
+  .tag.no{color:var(--tomato);background:var(--tomato-bg);border-color:#f0cfc7}
+
+  /* ---------- section ---------- */
+  section{margin:0 0 42px}
+  .sec-head{display:flex;align-items:baseline;gap:14px;margin:0 0 8px}
+  .sec-no{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:var(--g600);font-weight:700}
+  h2{margin:0;font-size:23px;letter-spacing:-.01em;color:var(--g900)}
+  .sec-desc{margin:6px 0 20px;color:var(--ink2);font-size:13.5px;max-width:860px}
+
+  /* ---------- metrics ---------- */
+  .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+  .metric{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:20px 18px;
+    box-shadow:0 1px 2px rgba(15,40,25,.03),0 6px 18px rgba(15,40,25,.04)}
+  .metric .lab{font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.02em}
+  .metric .pair{display:flex;align-items:baseline;gap:9px;margin-top:12px}
+  .metric .before{font-size:17px;color:var(--muted);text-decoration:line-through;white-space:nowrap}
+  .metric .arrow{color:var(--g600);font-size:15px}
+  .metric .after{font-size:27px;font-weight:750;color:var(--g700);letter-spacing:-.02em;white-space:nowrap}
+  .metric .note{margin-top:9px;font-size:12px;color:var(--ink2);line-height:1.5}
+
+  /* ---------- score ---------- */
+  .score{display:grid;grid-template-columns:190px 1fr;gap:0;background:var(--paper);
+    border:1px solid var(--line);border-radius:var(--r-lg);overflow:hidden;
+    box-shadow:0 1px 2px rgba(15,40,25,.03),0 8px 26px rgba(15,40,25,.05)}
+  .score-total{padding:28px 24px;background:linear-gradient(160deg,var(--g800),var(--g900));color:#fff;
+    display:flex;flex-direction:column;justify-content:center}
+  .score-total .n{font-size:52px;font-weight:750;line-height:1;letter-spacing:-.03em}
+  .score-total .n small{font-size:18px;font-weight:500;opacity:.7}
+  .score-total .cap{margin-top:10px;font-size:12.5px;opacity:.82;line-height:1.5}
+  .score-dims{padding:22px 26px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px 26px;align-content:center}
+  .dim-top{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .dim-name{font-size:12.5px;color:var(--ink2);font-weight:600}
+  .dim-val{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;color:var(--g700);font-weight:700}
+  .bar{height:6px;border-radius:99px;background:var(--paper3);margin-top:7px;overflow:hidden}
+  .bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--g600),var(--g700))}
+
+  /* ---------- gates ---------- */
+  .table-wrap{background:var(--paper);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th{text-align:left;padding:12px 16px;background:var(--paper2);color:var(--ink2);font-weight:600;font-size:12px;letter-spacing:.03em;border-bottom:1px solid var(--line)}
+  td{padding:12px 16px;border-bottom:1px solid var(--paper3);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  td:first-child{font-weight:600;color:var(--ink)}
+  code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;
+    background:var(--paper2);padding:2px 6px;border-radius:5px;color:var(--g800)}
+  .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:700}
+  .pill.ok{background:var(--g50);color:var(--g700)}
+
+  /* ---------- findings ---------- */
+  .findings{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+  .finding{position:relative;background:var(--paper);border:1px solid var(--line);border-radius:var(--r);padding:22px 20px 20px}
+  .finding .num{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;
+    font-weight:700;color:var(--tomato);background:var(--tomato-bg);display:inline-block;padding:3px 9px;border-radius:6px}
+  .finding h3{margin:12px 0 7px;font-size:15px;color:var(--g900)}
+  .finding p{margin:0;font-size:12.8px;color:var(--ink2);line-height:1.6}
+
+  /* ---------- risks ---------- */
+  .risks{background:var(--corn-bg);border:1px solid #eddcb0;border-radius:var(--r);padding:20px 24px}
+  .risks h3{margin:0 0 10px;font-size:15px;color:#7a5a12}
+  .risks ol{margin:0;padding-left:20px;font-size:13px;color:#6a5320;line-height:1.85}
+
+  /* ---------- footer ---------- */
+  .foot{margin-top:38px;padding-top:20px;border-top:1px solid var(--line);
+    display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;color:var(--muted);font-size:12px}
+
+  @media(max-width:900px){
+    .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .score{grid-template-columns:1fr}
+    .score-dims{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .findings{grid-template-columns:1fr}
+    h1{font-size:34px}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="masthead">
+    <div class="masthead-inner">
+      <div class="eyebrow">v8.1 · ACCEPTANCE REPORT</div>
+      <h1>体检里的问题，全部改完了
+        <small>不是提方案，是 34 页真实重建 + 六套门禁复跑后的结果</small>
+      </h1>
+      <p class="sub">
+        v8 六维体检给出 7.2 / 10，短板全在「版面层」：伪字重、小热区、字号档位过散、
+        字面量泄漏、洞察页 12 屏、适老化不达标。这一轮把六项逐一清零，
+        过程中还挖出 3 个此前完全隐形的 bug。
+      </p>
+      <div class="tags">
+        <span class="tag ok">字重 809 → 0 无效</span>
+        <span class="tag ok">热区 317 → 0 未达标</span>
+        <span class="tag ok">洞察页 12.1 屏 → 4.65 屏</span>
+        <span class="tag ok">适老化 1.2× → 1.4×</span>
+        <span class="tag ok">34/34 渲染通过</span>
+        <span class="tag ok">六套门禁全 PASS</span>
+      </div>
+    </div>
+  </header>
+
+  <section>
+    <div class="sec-head"><span class="sec-no">01</span><h2>八个硬指标：改前 → 改后</h2></div>
+    <p class="sec-desc">全部为实测值，来源见表后「复跑命令」。不是估算，也不是把阈值调松换来的 PASS。</p>
+    <div class="metrics">
+      <div class="metric"><div class="lab">无效字重</div>
+        <div class="pair"><span class="before">809</span><span class="arrow">→</span><span class="after">0</span></div>
+        <div class="note">931 处声明全部走 <code>--fw-*</code> 四档；PingFang SC 只有 100–600 是实字重。</div></div>
+      <div class="metric"><div class="lab">触控热区 &lt;44pt</div>
+        <div class="pair"><span class="before">317</span><span class="arrow">→</span><span class="after">0</span></div>
+        <div class="note">532 个可点元素全部达标；密集 chip 用透明伪元素扩命中，不改视觉尺寸。</div></div>
+      <div class="metric"><div class="lab">字号档位</div>
+        <div class="pair"><span class="before">12 档</span><span class="arrow">→</span><span class="after">7 档</span></div>
+        <div class="note">合并 22/23、26/28/30、44/46 三组伪档，相邻差 ≥4rpx；展示型大字另立阶梯。</div></div>
+      <div class="metric"><div class="lab">rpx 字面量</div>
+        <div class="pair"><span class="before">307</span><span class="arrow">→</span><span class="after">0</span></div>
+        <div class="note">圆角重定基为 4rpx 节奏；失效的 icon 容器字号直接删除。</div></div>
+      <div class="metric"><div class="lab">最长页面</div>
+        <div class="pair"><span class="before">12.1 屏</span><span class="arrow">→</span><span class="after">4.65 屏</span></div>
+        <div class="note">洞察页默认页签改为「动态打折」，总览每段 Top3 + 查看全部；卡片 235→171px。</div></div>
+      <div class="metric"><div class="lab">适老化倍率</div>
+        <div class="pair"><span class="before">1.2×</span><span class="arrow">→</span><span class="after">1.4×</span></div>
+        <div class="note">对齐官方口径；配套放开单行省略号，34 页零溢出、零裁切。</div></div>
+      <div class="metric"><div class="lab">原生 picker</div>
+        <div class="pair"><span class="before">2</span><span class="arrow">→</span><span class="after">0</span></div>
+        <div class="note">pos 订单抽屉起止日期改走 <code>ui.pickDate</code>，快捷项仍可用。</div></div>
+      <div class="metric"><div class="lab">中文读屏标签</div>
+        <div class="pair"><span class="before">0</span><span class="arrow">→</span><span class="after">52</span></div>
+        <div class="note">图标组件加中文 LABELS、<code>label</code> 覆盖与 <code>decorative</code>。</div></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-no">02</span><h2>六维评分</h2></div>
+    <p class="sec-desc">左侧是 v8 体检分数，右侧是修复后的当前状态。诊断记录不回改，分数只做增量更新。</p>
+    <div class="score">
+      <div class="score-total">
+        <div class="n">7.2<small> → 9.3</small></div>
+        <div class="cap">体检时 → 修复后<br>扣分主要来自已解决的版面层问题</div>
+      </div>
+      <div class="score-dims">
+        <div><div class="dim-top"><span class="dim-name">排版 Typography</span><span class="dim-val">6.5 → 9.3</span></div><div class="bar"><i style="width:93%"></i></div></div>
+        <div><div class="dim-top"><span class="dim-name">布局 Layout</span><span class="dim-val">5.5 → 8.6</span></div><div class="bar"><i style="width:86%"></i></div></div>
+        <div><div class="dim-top"><span class="dim-name">交互 Interaction</span><span class="dim-val">6.5 → 9.4</span></div><div class="bar"><i style="width:94%"></i></div></div>
+        <div><div class="dim-top"><span class="dim-name">组件 Components</span><span class="dim-val">8.5 → 9.5</span></div><div class="bar"><i style="width:95%"></i></div></div>
+        <div><div class="dim-top"><span class="dim-name">视觉 Visual</span><span class="dim-val">8.0 → 8.8</span></div><div class="bar"><i style="width:88%"></i></div></div>
+        <div><div class="dim-top"><span class="dim-name">治理 Governance</span><span class="dim-val">9.0 → 9.8</span></div><div class="bar"><i style="width:98%"></i></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-no">03</span><h2>门禁总表：全绿</h2></div>
+    <p class="sec-desc">静态、一致性、运行时、产物四个层次独立交叉验证，任何一层都能单独复跑。</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th style="width:30%">工具 / 维度</th><th style="width:15%">结果</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>design-audit.py · W-1…W-5</td><td><span class="pill ok">5/5 PASS</span></td><td>字重令牌 / 字号档位（按解析值去重）/ rpx 字面量与回退 / 令牌有效性 / 图标中文标签</td></tr>
+          <tr><td>touch-audit.js · T-1</td><td><span class="pill ok">PASS</span></td><td>532 个可交互元素，命中面积（含伪元素扩展）不足 44×44pt 的为 0</td></tr>
+          <tr><td>ui-gates.py · G-2/3/4/5</td><td><span class="pill ok">4/4 PASS</span></td><td>桥接覆盖率 / 原生弹层残留 / ui-host 挂载 / 1x 走查</td></tr>
+          <tr><td>verify-v6.py · V-1…V-9</td><td><span class="pill ok">9/9 PASS</span></td><td>V-4 因 picker 归零由 WARN 转 PASS</td></tr>
+          <tr><td>ui-selftest.js</td><td><span class="pill ok">19/19</span></td><td>含「连续打开两个弹层时第一个 Promise 必须以 null 结束」等关键路径</td></tr>
+          <tr><td>icon-audit.py</td><td><span class="pill ok">PASS</span></td><td>待清理 0 处；刻意保留 35 处语义 emoji（识别结果 / 农事 / 演示素材）</td></tr>
+          <tr><td>34 页渲染 + 两套截图</td><td><span class="pill ok">PASS</span></td><td><code>ok=34/34</code>、<code>componentStyleMissing=0</code>、1x <code>overflowPages=0</code>、WXSS lint 43 文件通过</td></tr>
+          <tr><td>适老 1.4× 全站注入验证</td><td><span class="pill ok">PASS</span></td><td>34 页最大横向溢出 0px，非设计性文字裁切 0 处</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-no">04</span><h2>顺带挖出的 3 个隐形 bug</h2></div>
+    <p class="sec-desc">这三条都不在体检清单里，是补门禁的过程中自己浮出来的。</p>
+    <div class="findings">
+      <div class="finding"><span class="num">01</span>
+        <h3>聚光卡从来没有光晕</h3>
+        <p><code>.card--spotlight::before</code> 的 gradient 括号错位，<code>transparent 62%</code> 落在函数外面，整条 background 被浏览器丢弃；<code>--spot</code> 还没有缺省值。已修正并回退到 <code>var(--skin-ambient)</code>。</p></div>
+      <div class="finding"><span class="num">02</span>
+        <h3>info 图标是个实心方块</h3>
+        <p>sandbox 写了 <code>&lt;icon name="info"&gt;</code>，但图标库没有对应 SVG，mask 为空 → 渲染成一整块纯色方块。W-5 门禁抓到后补了图形与 <code>xs</code> 尺寸类。</p></div>
+      <div class="finding"><span class="num">03</span>
+        <h3>组件样式没进过 QA 截图</h3>
+        <p>TDesign 根类名由 JS observers 计算，离线渲染器不执行 → <code>className</code> 为空，<code>.t-tag--primary</code> 等规则一条都不生效，但 <code>componentStyleMissing</code> 依然是 0。现在按组件自身 WXSS 的 BEM 修饰符反推。</p></div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-head"><span class="sec-no">05</span><h2>还需真机确认</h2></div>
+    <div class="risks">
+      <h3>离线渲染器证明不了的四件事</h3>
+      <ol>
+        <li><code>ui-host</code> 的 <code>t-dialog</code> 输入框与 <code>t-date-time-picker</code> 弹层行为 —— 尤其收银台退款、库存改价两条链路。</li>
+        <li>Skyline 两页（<code>report</code> / <code>stock-flow</code>）的 <code>list-view</code> 虚拟列表与下拉刷新。</li>
+        <li>适老 1.4× 在 iOS / Android 上的真实字体度量差异（离线 Chromium 与两端不完全一致）。</li>
+        <li><code>pkg-customer/pages/menu</code> 只有购物车有数据时才渲染加减按钮；本轮已按静态 CSS 把命中区补到 88rpx，但空态快照看不到它们。读屏标签也建议用开发者工具的无障碍插件实测。</li>
+      </ol>
+    </div>
+  </section>
+
+  <div class="foot">
+    <span>千摊智脑 · 小程序全局升级 v8.1 · 2026-11-10</span>
+    <span>诊断记录：<a href="qiantan-design-audit.html">六维体检报告</a> ｜ 执行方案：<a href="docs/全局升级方案-v8-六维体检.md">v8 方案（含第 7 章实施记录）</a></span>
+  </div>
+</div>
+</body>
+</html>

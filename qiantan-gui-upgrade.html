@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>千摊 · GUI 升级评估 v7</title>
+<style>
+  :root{
+    --paper:#ffffff; --paper2:#f7f8f5; --canvas:#f3f5f1;
+    --ink:#17201a; --ink2:#4a554e; --muted:#5e6862;
+    --line:#e2e6df; --line-soft:#eef1ea; --ring:rgba(23,32,26,.08);
+    --green-950:#0a2317; --green-900:#0f3320; --green-800:#14502e; --green-700:#1b7a44;
+    --green-600:#24914f; --green-500:#34a85e; --green-200:#cfdcd4; --green-100:#dcece2; --green-50:#eff9f1;
+    --tomato:#d93a2b; --tomato-soft:#fdeae7; --corn:#d99a26; --corn-soft:#fbf0d7;
+    --r-sm:10px; --r-md:14px; --r-lg:20px; --r-xl:28px;
+    --shadow-sm:0 1px 2px rgba(23,32,26,.04),0 3px 10px rgba(23,32,26,.05);
+    --shadow:0 2px 6px rgba(23,32,26,.05),0 12px 28px rgba(23,32,26,.07);
+    --serif:"Songti SC","STSong","Noto Serif SC",serif;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0; padding:0 0 96px;
+    background:
+      radial-gradient(120% 40% at 50% -8%, rgba(52,168,94,.10), transparent 68%),
+      var(--canvas);
+    color:var(--ink);
+    font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+    font-size:15px; line-height:1.62;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1120px;margin:0 auto;padding:0 28px}
+
+  /* ---------- 页头 ---------- */
+  header{position:relative;padding:76px 0 52px;overflow:hidden}
+  header::after{
+    content:"";position:absolute;inset:0;pointer-events:none;
+    background-image:radial-gradient(rgba(23,32,26,.05) 1px, transparent 1px);
+    background-size:22px 22px;
+    -webkit-mask-image:radial-gradient(120% 70% at 50% 0%, #000 20%, transparent 78%);
+            mask-image:radial-gradient(120% 70% at 50% 0%, #000 20%, transparent 78%);
+  }
+  .kick{
+    display:inline-flex;align-items:center;gap:8px;
+    font-size:12px;letter-spacing:.16em;text-transform:uppercase;
+    color:var(--green-700);font-weight:700;position:relative;z-index:1;
+  }
+  .kick i{display:block;width:6px;height:6px;border-radius:50%;background:var(--green-600)}
+  h1{
+    position:relative;z-index:1;
+    margin:18px 0 0;font-size:clamp(30px,3.6vw,46px);line-height:1.18;
+    letter-spacing:-.5px;font-weight:800;
+  }
+  h1 em{font-style:normal;font-family:var(--serif);color:var(--green-700)}
+  .sub{position:relative;z-index:1;margin:16px 0 0;max-width:640px;color:var(--ink2);font-size:15.5px}
+  .meta{position:relative;z-index:1;margin-top:26px;display:flex;flex-wrap:wrap;gap:10px}
+  .tag{
+    display:inline-flex;align-items:center;gap:6px;
+    padding:6px 13px;border-radius:999px;font-size:12.5px;font-weight:600;
+    background:var(--paper);border:1px solid var(--ring);color:var(--ink2);
+  }
+  .tag.ok{background:var(--green-50);border-color:var(--green-200);color:var(--green-800)}
+  .tag.no{background:var(--tomato-soft);border-color:#f3cec6;color:#a82b1f}
+  .tag.warn{background:var(--corn-soft);border-color:#efd9ac;color:#7a5410}
+
+  /* ---------- 通用区块 ---------- */
+  section{margin-top:56px;position:relative;z-index:1}
+  .sec-head{display:flex;align-items:baseline;gap:14px;margin-bottom:8px}
+  .sec-no{
+    font-family:var(--serif);font-size:13px;font-weight:700;color:var(--green-700);
+    letter-spacing:.08em;padding-top:4px;
+  }
+  h2{margin:0;font-size:22px;letter-spacing:-.2px;font-weight:800}
+  .sec-desc{margin:0 0 22px 34px;color:var(--muted);font-size:14px;max-width:760px}
+
+  .card{
+    background:var(--paper);border:1px solid var(--ring);border-radius:var(--r-lg);
+    box-shadow:var(--shadow-sm);
+  }
+
+  /* ---------- 结论三档 ---------- */
+  .verdict{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+  .v-card{padding:24px 22px 22px;position:relative;overflow:hidden}
+  .v-card::before{
+    content:"";position:absolute;left:0;top:0;bottom:0;width:5px;
+    background:var(--green-600);
+  }
+  .v-card.no::before{background:var(--tomato)}
+  .v-card.opt::before{background:var(--corn)}
+  .v-top{display:flex;align-items:center;justify-content:space-between;gap:10px}
+  .v-name{font-size:16px;font-weight:800}
+  .v-badge{font-size:11.5px;font-weight:700;padding:3px 10px;border-radius:999px;background:var(--green-50);color:var(--green-800)}
+  .v-card.no .v-badge{background:var(--tomato-soft);color:#a82b1f}
+  .v-card.opt .v-badge{background:var(--corn-soft);color:#7a5410}
+  .v-card p{margin:12px 0 0;font-size:13.5px;color:var(--ink2);line-height:1.66}
+  .v-metric{margin-top:16px;padding-top:14px;border-top:1px dashed var(--line);display:flex;gap:22px}
+  .v-metric div span{display:block;font-size:11.5px;color:var(--muted);letter-spacing:.04em}
+  .v-metric div b{font-family:var(--serif);font-size:19px;font-weight:800}
+
+  /* ---------- 前后对比 ---------- */
+  .compare{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}
+  .phone-col{display:flex;flex-direction:column;gap:12px}
+  .phone-label{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:700;color:var(--ink2)}
+  .phone-label span{
+    font-size:11px;font-weight:700;letter-spacing:.06em;padding:3px 9px;border-radius:999px;
+    background:var(--paper2);border:1px solid var(--ring);color:var(--muted);
+  }
+  .phone-label.now span{background:var(--tomato-soft);border-color:#f3cec6;color:#a82b1f}
+  .phone-label.new span{background:var(--green-50);border-color:var(--green-200);color:var(--green-800)}
+  .phone{
+    border-radius:var(--r-xl);overflow:hidden;border:1px solid var(--ring);
+    box-shadow:var(--shadow);background:var(--paper);
+  }
+  .phone img{display:block;width:100%;height:auto}
+
+  /* ---------- 图标对照 ---------- */
+  .icon-grid{
+    display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:12px;
+  }
+  .icon-cell{
+    padding:16px 14px;display:flex;align-items:center;gap:12px;
+    background:var(--paper);border:1px solid var(--ring);border-radius:var(--r-md);
+  }
+  .emoji{font-size:24px;line-height:1;width:30px;text-align:center;filter:saturate(.9)}
+  .arrow{color:var(--line);font-size:15px;flex:0 0 auto}
+  .ic{
+    display:inline-block;width:26px;height:26px;flex:0 0 auto;background:var(--green-700);
+    -webkit-mask-repeat:no-repeat;-webkit-mask-position:center;-webkit-mask-size:contain;
+            mask-repeat:no-repeat;mask-position:center;mask-size:contain;
+  }
+  .ic-name{font-size:12px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+
+  /* ---------- 清单表 ---------- */
+  .table-wrap{overflow-x:auto;border-radius:var(--r-lg)}
+  table{width:100%;border-collapse:collapse;font-size:13.5px;background:var(--paper)}
+  thead th{
+    text-align:left;padding:13px 16px;font-size:12px;letter-spacing:.05em;
+    color:var(--muted);font-weight:700;background:var(--paper2);
+    border-bottom:1px solid var(--line);white-space:nowrap;
+  }
+  tbody td{padding:13px 16px;border-bottom:1px solid var(--line-soft);vertical-align:top}
+  tbody tr:last-child td{border-bottom:0}
+  td.num{font-family:var(--serif);font-weight:800;font-size:15px;text-align:right;white-space:nowrap}
+  .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:700;white-space:nowrap}
+  .pill.do{background:var(--green-50);color:var(--green-800)}
+  .pill.keep{background:var(--paper2);color:var(--muted);border:1px solid var(--line)}
+
+  /* ---------- 路线 ---------- */
+  .road{position:relative;padding-left:30px}
+  .road::before{content:"";position:absolute;left:9px;top:8px;bottom:8px;width:2px;background:var(--line)}
+  .step{position:relative;padding:0 0 26px}
+  .step:last-child{padding-bottom:0}
+  .step::before{
+    content:"";position:absolute;left:-26px;top:6px;width:10px;height:10px;border-radius:50%;
+    background:var(--paper);border:2.5px solid var(--green-600);
+  }
+  .step.dim::before{border-color:var(--line)}
+  .step-h{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .step-h b{font-size:15px}
+  .step-h em{font-style:normal;font-size:12px;color:var(--muted)}
+  .step p{margin:6px 0 0;font-size:13.5px;color:var(--ink2)}
+
+  /* ---------- 尾注 ---------- */
+  footer{margin-top:72px;padding-top:26px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px}
+  code{
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;
+    background:var(--paper2);border:1px solid var(--line-soft);border-radius:5px;padding:1px 5px;
+  }
+  @media (max-width:760px){
+    .compare{grid-template-columns:1fr}
+    .sec-desc{margin-left:0}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap">
+    <div class="kick"><i></i>GUI 评估 · 2026-11-10</div>
+    <h1>视觉层还能升级吗？<br>能，但只剩<em>最后一公里</em>，而且不在配色上。</h1>
+    <p class="sub">
+      v5.8 已把色彩、字号、圆角、阴影、动效做到相当完整：宋体金额、小票撕边、红印章、hero 灯箱都已落地。
+      这轮我把两台设计 skill 的规则逐条对照了当前截图，结论是——<b>真正拉低品质感的只有一件事：彩色 emoji 混在线描图标体系里。</b>
+    </p>
+    <div class="meta">
+      <span class="tag ok">线描图标 21 → 51 个</span>
+      <span class="tag ok">首页 emoji 7 → 0</span>
+      <span class="tag ok">业务页待清理 0 处</span>
+      <span class="tag no">纸纹方案：实测不可见，不做</span>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <!-- 1. 三档判断 -->
+  <section>
+    <div class="sec-head"><span class="sec-no">01</span><h2>能升级的三层，只有一层值得做</h2></div>
+    <p class="sec-desc">按「感知增益 ÷ 成本」排序。判定依据是真实截图对照，不是主观偏好。</p>
+    <div class="verdict">
+
+      <div class="card v-card">
+        <div class="v-top"><span class="v-name">L1 图标系统收口</span><span class="v-badge">值得做</span></div>
+        <p>业务页 116 处彩色 emoji 与线描图标并存。emoji 自带彩色、字重、透视，与「白瓷纸面 + 单色线描」的语言直接冲突，且跨机型渲染不一致（iOS/Android/PC 三套字形）。</p>
+        <div class="v-metric">
+          <div><span>感知增益</span><b>高</b></div>
+          <div><span>成本</span><b>1 天</b></div>
+          <div><span>风险</span><b>低</b></div>
+        </div>
+      </div>
+
+      <div class="card v-card no">
+        <div class="v-top"><span class="v-name">L2 纸感纹理叠加</span><span class="v-badge">不做</span></div>
+        <p>用 45° 纤维 / 网点给画布加质感。实测三档强度截图：<b>在 375px 真实视口下几乎不可见</b>，加浓到可见就显脏、且会在真机产生摩尔纹。投入产出比不成立。</p>
+        <div class="v-metric">
+          <div><span>感知增益</span><b>≈0</b></div>
+          <div><span>成本</span><b>0.5 天</b></div>
+          <div><span>风险</span><b>中（摩尔纹）</b></div>
+        </div>
+      </div>
+
+      <div class="card v-card opt">
+        <div class="v-top"><span class="v-name">L3 空间构图破格</span><span class="v-badge">可选</span></div>
+        <p>不对称、重叠、斜切能制造记忆点，但摊主场景的核心诉求是「稳、快、不出错」。破格会牺牲扫视效率，与「40-50 岁摊主工具」的定位相悖，建议只在分享海报/营销页使用。</p>
+        <div class="v-metric">
+          <div><span>感知增益</span><b>中</b></div>
+          <div><span>成本</span><b>3 天+</b></div>
+          <div><span>风险</span><b>高</b></div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- 2. 前后对比 -->
+  <section>
+    <div class="sec-head"><span class="sec-no">02</span><h2>拿首页做的实证</h2></div>
+    <p class="sec-desc">同一页、同一区域、同一 3× 像素密度。左侧是改造前，右侧是替换后。</p>
+    <div class="compare">
+      <div class="phone-col">
+        <div class="phone-label now"><span>BEFORE</span>彩色 emoji 混排</div>
+        <div class="phone"><img src="qa/gui-v7/before-index.png" alt="改造前首页"></div>
+      </div>
+      <div class="phone-col">
+        <div class="phone-label new"><span>AFTER</span>统一线描图标</div>
+        <div class="phone"><img src="qa/gui-v7/after-index.png" alt="改造后首页"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. 图标对照 -->
+  <section>
+    <div class="sec-head"><span class="sec-no">03</span><h2>替换不是删 emoji，是补图标</h2></div>
+    <p class="sec-desc">
+      <code>components/icon</code> 本来就是 CSS mask + base64 SVG，加图标只需追加一条类。本轮补了 30 个，全部沿用 24×24 / stroke 2 / round 的 Lucide 口径。零网络请求、跟随主题换色。
+    </p>
+    <div class="icon-grid" id="iconGrid"></div>
+  </section>
+
+  <!-- 4. 清单 -->
+  <section>
+    <div class="sec-head"><span class="sec-no">04</span><h2>哪些该换、哪些必须留</h2></div>
+    <p class="sec-desc">
+      116 处不能一刀切。识别结果、农事节气、演示样例里的 emoji 承载的是<b>语义内容</b>，换成线描图标反而丢失信息。
+    </p>
+    <div class="table-wrap card">
+      <table>
+        <thead>
+          <tr><th>文件</th><th>数量</th><th>典型 emoji</th><th>处置</th><th>理由</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>pages/ops</code></td><td class="num">14</td><td>🍄 💥 🍂 🤏 🍌</td><td><span class="pill do">替换</span></td><td>操作卡图标位，纯装饰</td></tr>
+          <tr><td><code>pages/finance</code></td><td class="num">25</td><td>📋 🏠 👷 💳 📦</td><td><span class="pill do">替换</span></td><td>费用分类图标，应语义化</td></tr>
+          <tr><td><code>pages/pos</code></td><td class="num">8</td><td>🔥 🔍 💵 🛒</td><td><span class="pill do">替换</span></td><td>按钮与快捷入口图标位</td></tr>
+          <tr><td><code>pkg-settings/devices</code></td><td class="num">6</td><td>🛡 📡 🏷 💡</td><td><span class="pill do">替换</span></td><td>设备状态图标</td></tr>
+          <tr><td><code>pages/trace</code></td><td class="num">6</td><td>🛡 📜 🚨</td><td><span class="pill do">替换</span></td><td>溯源环节图标</td></tr>
+          <tr><td><code>pkg-insight/report</code></td><td class="num">9</td><td>💰 📈 🏆 🤖</td><td><span class="pill do">替换</span></td><td>结论区图标（JS + WXML）</td></tr>
+          <tr><td><code>pages/vision</code></td><td class="num">5</td><td>🥬 🍅 🍎 🥔</td><td><span class="pill keep">保留</span></td><td><b>这是识别结果本身</b>，换成线描会丢失「认出了什么菜」</td></tr>
+          <tr><td><code>pages/calendar</code></td><td class="num">4</td><td>🌾 🌱 🌻</td><td><span class="pill keep">保留</span></td><td>农事节气内容，属业务语义</td></tr>
+          <tr><td><code>pages/styleguide</code></td><td class="num">14</td><td>🌅 🚫 🔍</td><td><span class="pill keep">保留</span></td><td>组件演示页，emoji 是演示素材</td></tr>
+          <tr><td>其余 10 个文件</td><td class="num">23</td><td>📡 🧾 💬 🖼</td><td><span class="pill do">替换</span></td><td>逐页核对图标位</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 5. 路线 -->
+  <section>
+    <div class="sec-head"><span class="sec-no">05</span><h2>落地路线</h2></div>
+    <p class="sec-desc">每步独立可回退，改完立即跑三套核验。</p>
+    <div class="road">
+      <div class="step">
+        <div class="step-h"><b>P6-1 · 图标库补齐</b><em>已完成</em></div>
+        <p>新增 30 个（truck/clipboard/coin/broadcast/shield/receipt/alert/close/star/wifi-off/home/users/card/download/lock/ruler/image/phone/eye/eye-off/fire/trend/bot/bolt/settings/tag/scale/clock/heart/thumb），图标总数 21 → 51。</p>
+      </div>
+      <div class="step">
+        <div class="step-h"><b>P6-2 · 首页试点</b><em>已完成</em></div>
+        <p>7 处 emoji 清零：播报图标换 broadcast、4 个筛选 chip 换 coin/truck/leaf/clipboard、时段胶囊前缀删除、时间线 glyph 退役为纯色点。</p>
+      </div>
+      <div class="step">
+        <div class="step-h"><b>P6-3 · 账务与经营页</b><em>已完成</em></div>
+        <p>finance 25 处、ops 14 处、report 9 处全部清零。分享文案（剪贴板交割单）里的 emoji 改为纯文本，因为复制出去没有图标概念。</p>
+      </div>
+      <div class="step">
+        <div class="step-h"><b>P6-4 · 交易与设置页</b><em>已完成</em></div>
+        <p>pos 8、devices 8、trace 9、catalog 4、promo-board 4、credit 3、preorders 2、stocktake 2、supplier/staff/catalog-units/inventory 各 1，全部处理完。</p>
+      </div>
+      <div class="step dim">
+        <div class="step-h"><b>P7 · 空态插画</b><em>可选</em></div>
+        <p><code>t-empty</code> 现在用图标顶替，可升级为 3-4 张定制线描插画（空库存 / 无流水 / 无订单）。成本 1 天，收益中。</p>
+      </div>
+      <div class="step dim">
+        <div class="step-h"><b>P8 · 标题字体</b><em>可选</em></div>
+        <p>用 <code>wx.loadFontFace</code> 引入得意黑做标题（需 https 源 + 离线降级）。宋体金额已落地，不缺主角。</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    判定依据：微信官方《小程序适老化设计指南》、ui-ux-pro-max「No emoji icons」规则、frontend-design「背景要有氛围」方法论；
+    数据来自 <code>miniprogram_npm</code> 实测与 34 页渲染产物。
+    复跑：<code>python qa/tools/verify-v6.py</code> · <code>node qa/tools/ui-selftest.js</code> · <code>python qiantan-brain/scripts/ui-gates.py</code>
+  </footer>
+
+</div>
+
+<script>
+  // 图标对照：emoji → 线描（mask 引用与 icon.wxss 同源口径）
+  const ICONS = {
+    broadcast: "M12 12m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0|M16.24 7.76a6 6 0 0 1 0 8.49m-8.48 0a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14",
+  };
+  const PAIRS = [
+    ["📻","broadcast","播报"],
+    ["💰","coin","收银"],
+    ["🚛","truck","进货"],
+    ["🍂","leaf","报损"],
+    ["📋","clipboard","记欠 / 清单"],
+    ["🧾","receipt","票据 / 账单"],
+    ["🛡","shield","保障 / 合规"],
+    ["⚠","alert","预警"],
+    ["💡","bulb","提示"],
+    ["📦","box","库存"],
+    ["🔍","search","检索"],
+    ["📅","calendar","日期"],
+  ];
+  const PATHS = {
+    coin: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v9M9.8 10h3.4a2 2 0 0 1 0 4H9.8"/>',
+    truck: '<rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>',
+    leaf: '<path d="M5 19c0-7 5-13 14-14 0 9-5 14-14 14z"/><path d="M5 19c3-5 7-8 12-10"/>',
+    clipboard: '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/>',
+    receipt: '<path d="M5 2v20l2-1.2 2 1.2 2-1.2 2 1.2 2-1.2 2 1.2V2l-2 1.2L13 2l-2 1.2L9 2 7 3.2z"/><path d="M8.5 7.5h7M8.5 11.5h7M8.5 15.5h4"/>',
+    shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+    alert: '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+    bulb: '<path d="M10 21h4"/><path d="M12 3a6 6 0 0 0-4 10c1 1 1 2 1 3h6c0-1 0-2 1-3a6 6 0 0 0-4-10z"/>',
+    box: '<path d="M3 7l9-4 9 4-9 4z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/>',
+    search: '<circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/>',
+    calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M8 3v4M16 3v4"/>',
+    broadcast: '<circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48 0a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/>',
+  };
+  function svgUrl(body){
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>';
+    return "url('data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg) + "')";
+  }
+  const grid = document.getElementById('iconGrid');
+  PAIRS.forEach(([emoji, name, label]) => {
+    const body = PATHS[name] || PATHS.bulb;
+    const cell = document.createElement('div');
+    cell.className = 'icon-cell';
+    cell.innerHTML = '<span class="emoji">' + emoji + '</span>'
+      + '<span class="arrow">→</span>'
+      + '<span class="ic" style="-webkit-mask-image:' + svgUrl(body) + ';mask-image:' + svgUrl(body) + '"></span>'
+      + '<span style="font-size:12.5px;color:var(--ink2)">' + label + '</span>';
+    grid.appendChild(cell);
+  });
+</script>
+</body>
+</html>

@@ -288,7 +288,12 @@ if (this._timerId && typeof this._timerId.cancel === 'function') {
 this._timerId = null;
 ```
 
-### 4.2 utils/chart.js — Canvas 图表
+### 4.2 utils/chart.js — Canvas 图表（已退役，仅存档参考）
+
+> **2026-11 现状**：小程序已全量退役原生 canvas（真机同层渲染事故后根治），
+> 图表改为纯 CSS 条 / 柱 / 环（`stock-chart` / `.trend-bars` / `.fin-bars` /
+> `.scheme-bars`）。`utils/chart.js` 文件保留但**无页面引用**，本节示例仅作历史存档，
+> 新代码禁止再引入 canvas 图表。见 `docs/设计系统-v5.0-鲜晨光菜市.md` v5.6 附录。
 
 ```javascript
 var Chart = require('../../utils/chart');

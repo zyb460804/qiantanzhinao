@@ -4,13 +4,14 @@
 > 本文档基于 2026-08-14 对 `fix/security-correctness-systemic-audit` 分支的全量源码审计整理，
 > 所有结论均有源码出处（`文件:行号`）。CI/pre-commit 的 YAML 内文未逐行核验处已标注。
 > 2026-08-16 删减收口后同步：voice_parser_v2 / experience_cloud / HACCP food_safety 等服务已删除，数字按当前代码实测更新。
+> 数据口径：2026-11-08 实测，端点以运行时 /docs 为准。
 
 ## 1. 总览
 
 ```
 ┌─ 客户端层 ──────────────────────────────────────────────────┐
-│ 微信小程序（24页，双身份，读写分级重试，离线队列 UI）              │
-│ admin-web 平台后台（React 19 + antd，13 页，租户/套餐/设备运营） │
+│ 微信小程序（34页，双身份，读写分级重试，离线队列 UI）              │
+│ admin-web 平台后台（React 19 + antd，17 个 .jsx 页面文件，租户/套餐/设备运营） │
 ├─ 接入层 ────────────────────────────────────────────────────┤
 │ 商户 JWT + 员工权限（require_permission）                      │
 │ 设备签名防重放（X-Api-Key/Timestamp/Nonce + scope）            │
@@ -32,11 +33,11 @@
 
 | 目录 | 内容 |
 |---|---|
-| `backend/app/` | FastAPI 主应用：`main.py`（API 入口）、`worker.py`（定时任务）、`routers/`（36 个）、`services/`（26 个）、`models/`、`schemas/`、`core/`（安全/租户/时区/配额） |
+| `backend/app/` | FastAPI 主应用：`main.py`（API 入口）、`worker.py`（定时任务）、`routers/`（42 个）、`services/`（32 个）、`models/`、`schemas/`、`core/`（安全/租户/时区/配额） |
 | `backend/admin-web/` | React 管理后台 |
 | `backend/migrations/` | Alembic（`env.py` 通配导入 `models/__init__.__all__`，防新增表漏迁移） |
-| `backend/tests/` | 72 个测试文件，872 用例（API + 算法 + 对抗性 + 幂等/锁专项） |
-| `miniprogram/` | 微信小程序：`app.js`（运行时中枢）、24 页面、6 组件、utils 工具层 |
+| `backend/tests/` | 全量 **1735 个用例**（文件清单以 `tests/` 为准；API + 算法 + 对抗性 + 幂等/锁专项；口径：2026-11-08 实测） |
+| `miniprogram/` | 微信小程序：`app.js`（运行时中枢）、34 个注册页面、6 组件、utils 工具层 |
 | `edge/` | 树莓派边缘控制器（vision/ + weighing/ + 离线 SQLite 队列） |
 | `ml/` | YOLO 训练/评估、Prophet 预测、合成数据生成 |
 | `reference/offline-sync/` | 离线同步教学参考实现（与生产版协议不同，见 §5） |
@@ -176,12 +177,13 @@ APScheduler AsyncIOScheduler，每 Job 独立 session，可选 Redis 分布式�
   `retrySafe:true` 才重试并自动挂 `Idempotency-Key` 头；读请求 5xx/429 指数退避
   （≤2 次）；登录单飞、请求去重。
 - **离线触发点**：启动登录后 / 网络恢复监听 / 页面主动 sync。
-- 设计系统 v4.2「市井账本风」，与 admin-web 通过 `theme/tokens.js` CSS 变量同源。
+- 设计系统 **v5.8「鲜·晨光菜市」**（v5.0 主体 + v5.1–v5.8 附录，见
+  `docs/设计系统-v5.0-鲜晨光菜市.md`），与 admin-web 通过 `theme/tokens.js` CSS 变量同源。
 
 ## 11. admin-web（`backend/admin-web/`）
 
 React 19 + antd v5（`@ant-design/v5-patch-for-react-19`）+ react-router +
-AuthContext（对接 `/api/v1/admin/auth`）。13 页：Login/Dashboard/Monitoring/
+AuthContext（对接 `/api/v1/admin/auth`）。17 个 `.jsx` 页面文件（清单以 `src/pages` 为准，口径：2026-11-08 实测；以下为部分列举）：Login/Dashboard/Monitoring/
 Tenants/TenantDetail/Onboarding/Plans/Subscriptions/Invoices/Usage/AuditLog/
 AiOps/Admins（设备监控与死信队列已并入 Monitoring，租户新建跳转 Onboarding
 接入向导）。品牌 CSS 变量运行时注入 `:root`，
@@ -194,7 +196,7 @@ AiOps/Admins（设备监控与死信队列已并入 Monitoring，租户新建跳
   - `scripts/check_large_files.py`：>1 MiB 拒绝；`.env/.pem/.key` 视为秘密拦截。
   - `scripts/wxss_lint.py`：WXSS 兼容性——禁 `@media`/`:root`/通配符/`vh vw rem`/
     本地 `url()`。
-- 后端 72 个测试文件，872 用例；docker-compose 三层（base/dev/prod）。
+- 后端全量 **1735 个用例**（口径：2026-11-08 实测）；docker-compose 三层（base/dev/prod）。
 - ⚠️ 证据边界：ci.yml 具体 job 编排、pre-commit 完整 hook 清单、compose 服务
   拓扑未逐行核验（本文件生成会话无文件读取工具），如需补充请核对后更新本节。
 

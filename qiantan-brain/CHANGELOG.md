@@ -5,6 +5,21 @@
 
 ## 未发布
 
+### 2026-11-08（第三轮循环打磨 · 功能与后端加固批）
+
+- feat: G1 供应商证照结构化台账 + 到期红条——新增 `GET /api/v1/insights/expiring-certificates`；`GET/PUT /catalog/suppliers/{id}` 的 `certificates` 升级为受校验的 JSON 数组，历史自由文本读时兼容为 `[]`（零迁移）
+- feat: G2 历史进价行情——新增 `GET /api/v1/reports/purchase-price-trend` 与 `pkg-insight/price-trend/price-trend` 新页（注册页 33 → 34）；纯 CSS 柱图、SQL 聚合下推、纯读不接入 COGS/毛利/日结
+- feat: G3 生鲜称重计价码 POS 扫码加购——`GET /catalog/skus` 新增可选 `barcode` 参数 + `utils/weight-barcode.js`；只提交 SKU + 重量/数量，金额一律服务端重算、忽略码内金额位（零新增端点）
+- feat: G4 摊位分区与按区盘点——`GET/PUT /api/v1/auth/me/preferences` 追加可选 `zones` / `zone_assignments`（零表零迁移）；库存分区筛选、按区盘点、摊位设置分区管理卡
+- feat: N7 新增 `POST /api/v1/purchase/{list_id}/transition`、`POST /api/v1/ops/preorders/expire-overdue`；采购状态机接线、`partial_arrival`/`cancelled`/`returned` 可达、预订单 `expired` 人工可达
+- fix(权限): N2 `/reports/stock-flow` 与 `/product-ranking` 补 `view_profit`；顾客端 `pos_router` 角色门禁；幂等作用域并入 `merchant_id`；顾客查单第二因子 `source_stall_code`
+- fix(权限): N7 B-02 admin/operations 写端点补 `DEAD_LETTER_MANAGE` / `MARKET_OPS_WRITE` 端点级门禁（auditor → 403）
+- fix(后端): N7 顾客自助单 `pending` 死角回滚、发票 `draft→sent→overdue` 生命周期闭合、召回→销毁双扣流水修正、CST 口径与分页 cap、POS/结算 N+1 批量预取；N9 进价聚合 SQL 下推
+- perf: 新迁移 `n2r3s4t5u6v7` 补 9 个复合索引 + `sale_orders.source_stall_code` 可空列（单 head、双库兼容、可回滚）
+- refactor(ui): 设计系统追加 v5.8 附录——N3 内容层级与窄屏修复、N4 WCAG 对比度与深色状态色、R1 深色对比度 8 项修复、N9 四个新功能页面；确立纯 CSS 图表约束与演示样例保留原则
+- test: 全量 pytest **1722 passed**（0 失败）；小程序 `node --test` **103 passed**；`ruff check` **0 错误**；门禁 **9 pass / 0 fail / 0 unavailable**（34 页真实渲染回归）
+- docs: 校准文档宣称计数（34 注册页 / 259 端点 / 42 路由模块 / 35 模型模块 / 1722 pytest），api-spec 模块地图补 6 个缺失模块与第三轮新增端点，user-manual 补 G1–G4 摊主视角用法，db-schema 追加迁移索引附录（本轮报告 `qa/workflow-20261107/rounds/R4.md`）
+
 ### 2026-10-02（性能与体验批）
 
 - perf: 列表分页统一收口 `core/pagination`（page<1 归 1 / limit clamp [1,100] / RA-12 limit≤0 空列表）

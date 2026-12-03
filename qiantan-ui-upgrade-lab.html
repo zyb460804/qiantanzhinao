@@ -1,0 +1,1095 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>千摊智脑 × TDesign · UI 升级实验室</title>
+<style>
+/* ============================================================
+ * 千摊智脑 · 设计审计台
+ * 视觉语言沿用产品自身的「鲜 · 晨光菜市」v5.x：
+ *   鲜青菜绿 / 价签红 / 麦穗金 / 白瓷纸面 / 宋体数字 / 小票撕边
+ * ============================================================ */
+:root{
+  --canvas:#f3f5f1; --paper:#ffffff; --paper-2:#f7f8f5; --paper-3:#eaede6;
+  --ink:#17201a; --ink-2:#4a554e; --muted:#5e6862;
+  --line:#e2e6df; --ring:rgba(23,32,26,.08);
+  --green-950:#0a2317; --green-900:#0f3320; --green-800:#14502e;
+  --green-700:#1b7a44; --green-600:#24914f; --green-500:#34a85e;
+  --green-400:#57c17c; --green-300:#8ad8a5; --green-100:#ddf4e3; --green-50:#eff9f1;
+  --tomato:#cb3122; --tomato-soft:#fdeae7; --tomato-ink:#96261b;
+  --corn:#d99a26; --corn-soft:#fbf0d7; --corn-ink:#7a5410;
+  --r-sm:10px; --r-md:14px; --r-lg:20px; --r-xl:28px;
+  --shadow-sm:0 1px 2px rgba(23,32,26,.04),0 4px 12px rgba(23,32,26,.04);
+  --shadow:0 2px 4px rgba(23,32,26,.03),0 12px 32px rgba(23,32,26,.07);
+  --shadow-lg:0 4px 8px rgba(23,32,26,.04),0 24px 60px rgba(23,32,26,.10);
+  --font-num:"Songti SC","Noto Serif SC","Source Han Serif SC","SimSun",serif;
+  --ease:cubic-bezier(.16,1,.3,1);
+}
+*{box-sizing:border-box;}
+html,body{margin:0;padding:0;}
+body{
+  background:var(--canvas); color:var(--ink);
+  font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;
+  font-size:15px; line-height:1.65; -webkit-font-smoothing:antialiased;
+  background-image:
+    linear-gradient(to right, rgba(23,32,26,.028) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(23,32,26,.028) 1px, transparent 1px);
+  background-size:56px 56px;
+  background-attachment:fixed;
+}
+.wrap{max-width:1160px;margin:0 auto;padding:0 32px 120px;}
+a{color:inherit;}
+
+/* ---------- 顶部 ---------- */
+.masthead{
+  position:relative; padding:72px 0 56px; overflow:hidden;
+}
+.masthead::before{
+  content:""; position:absolute; inset:-40% -10% auto -10%; height:520px;
+  background:
+    radial-gradient(60% 70% at 22% 30%, rgba(27,122,68,.16), transparent 62%),
+    radial-gradient(50% 60% at 82% 12%, rgba(217,154,38,.14), transparent 60%);
+  filter:blur(6px); pointer-events:none;
+}
+.masthead-inner{position:relative;}
+.brandline{display:flex;align-items:center;gap:12px;margin-bottom:28px;}
+.mark{
+  width:34px;height:34px;border-radius:11px;flex:none;
+  background:linear-gradient(150deg,var(--green-600),var(--green-800));
+  box-shadow:0 6px 16px rgba(27,122,68,.28), inset 0 1px 0 rgba(255,255,255,.28);
+  display:grid;place-items:center;color:#fff;font-size:15px;font-weight:700;letter-spacing:-.5px;
+}
+.brandline b{font-size:14px;letter-spacing:.14em;color:var(--ink-2);font-weight:600;}
+.brandline span{font-size:13px;color:var(--muted);letter-spacing:.04em;}
+.brandline .dot{width:3px;height:3px;border-radius:50%;background:var(--muted);opacity:.5;}
+
+h1{
+  font-size:clamp(38px,5.2vw,64px); line-height:1.1; letter-spacing:-.035em;
+  margin:0 0 20px; font-weight:800; max-width:15em;
+}
+h1 em{font-style:normal;color:var(--green-700);}
+h1 em.neg{color:var(--tomato);}
+.lede{font-size:17px;line-height:1.75;color:var(--ink-2);max-width:44em;margin:0 0 36px;}
+.lede b{color:var(--ink);font-weight:600;}
+
+.kpis{display:flex;flex-wrap:wrap;gap:0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);}
+.kpi{flex:1 1 170px;padding:22px 26px 22px 0;}
+.kpi + .kpi{padding-left:26px;border-left:1px solid var(--line);}
+.kpi .n{
+  font-family:var(--font-num); font-size:38px; line-height:1; font-weight:600;
+  letter-spacing:-.02em; display:block; margin-bottom:8px;
+}
+.kpi .n small{font-size:17px;font-family:inherit;margin-left:2px;opacity:.6;font-weight:400;}
+.kpi .l{font-size:12.5px;letter-spacing:.06em;color:var(--muted);}
+.kpi.bad .n{color:var(--tomato);}
+.kpi.good .n{color:var(--green-700);}
+.kpi.warn .n{color:var(--corn-ink);}
+
+/* ---------- 区块 ---------- */
+section{margin-top:88px;position:relative;}
+.sec-head{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin-bottom:32px;}
+.eyebrow{
+  font-size:11.5px;letter-spacing:.22em;text-transform:uppercase;
+  color:var(--green-700);font-weight:700;margin-bottom:10px;display:flex;align-items:center;gap:10px;
+}
+.eyebrow::before{content:"";width:22px;height:1px;background:var(--green-700);opacity:.5;}
+h2{font-size:clamp(24px,2.9vw,32px);line-height:1.25;letter-spacing:-.025em;margin:0;font-weight:750;}
+.sec-note{font-size:13.5px;color:var(--muted);max-width:26em;text-align:right;line-height:1.6;}
+
+/* ---------- 体检卡 ---------- */
+.findings{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;}
+.finding{
+  background:var(--paper);border:1px solid var(--ring);border-radius:var(--r-lg);
+  padding:24px 24px 22px;box-shadow:var(--shadow-sm);position:relative;overflow:hidden;
+  border-left:5px solid var(--green-600);transition:transform .35s var(--ease),box-shadow .35s var(--ease);
+}
+.finding:hover{transform:translateY(-2px);box-shadow:var(--shadow);}
+.finding.crit{border-left-color:var(--tomato);}
+.finding.warnf{border-left-color:var(--corn);}
+.finding h3{margin:0 0 10px;font-size:15.5px;font-weight:700;letter-spacing:-.01em;}
+.finding p{margin:0;font-size:13.8px;line-height:1.72;color:var(--ink-2);}
+.finding .num{
+  font-family:var(--font-num);font-size:26px;font-weight:600;letter-spacing:-.02em;
+  float:right;margin:-4px 0 8px 14px;
+}
+.finding.crit .num{color:var(--tomato);}
+.finding.warnf .num{color:var(--corn-ink);}
+.finding:not(.crit):not(.warnf) .num{color:var(--green-700);}
+.finding code{
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.4px;
+  background:var(--paper-2);border:1px solid var(--line);border-radius:5px;padding:1px 5px;color:var(--ink);
+}
+
+/* ---------- 对照台 ---------- */
+.compare{display:grid;grid-template-columns:1fr 1fr;gap:44px;align-items:start;}
+@media (max-width:900px){.compare{grid-template-columns:1fr;gap:56px;}}
+.side-head{display:flex;align-items:center;gap:12px;margin-bottom:18px;}
+.side-head .tag{
+  font-size:11px;letter-spacing:.1em;font-weight:700;padding:5px 11px;border-radius:999px;
+}
+.side-head .tag.now{background:var(--paper-3);color:var(--ink-2);}
+.side-head .tag.next{background:var(--green-700);color:#fff;box-shadow:0 4px 12px rgba(27,122,68,.25);}
+.side-head .cap{font-size:13px;color:var(--muted);}
+
+/* 手机壳 */
+.phone{
+  width:375px;max-width:100%;height:760px;border-radius:40px;padding:9px;
+  background:linear-gradient(160deg,#20302a,#0d1712 55%,#24352c);
+  box-shadow:var(--shadow-lg), inset 0 0 0 1px rgba(255,255,255,.1);
+  position:relative;margin:0 auto;
+}
+.phone::after{
+  content:"";position:absolute;left:50%;transform:translateX(-50%);top:15px;
+  width:104px;height:26px;border-radius:0 0 16px 16px;background:#0d1712;z-index:5;
+}
+.screen.px{display:flex;flex-direction:column;}
+.screen{
+  width:100%;height:100%;border-radius:32px;overflow-y:auto;overflow-x:hidden;
+  background:var(--canvas);position:relative;scrollbar-width:thin;
+}
+.screen::-webkit-scrollbar{width:0;}
+.screen img{width:100%;display:block;}
+.stamp-corner{
+  position:absolute;right:16px;bottom:-14px;z-index:6;
+  font-size:11px;letter-spacing:.16em;font-weight:700;color:var(--tomato-ink);
+  border:1.6px solid rgba(203,49,34,.5);border-radius:4px;padding:4px 9px;
+  transform:rotate(-6deg);background:rgba(253,234,231,.9);backdrop-filter:blur(4px);
+}
+.stamp-corner.ok{color:var(--green-700);border-color:rgba(27,122,68,.45);background:rgba(239,249,241,.9);}
+
+/* 升级版页面（手写复刻） */
+.px{font-size:14px;line-height:1.5;color:var(--ink);}
+.px .hero{
+  background:linear-gradient(165deg,#186b3c,#0f3d24 72%);color:#fff;
+  padding:50px 20px 32px;position:relative;overflow:hidden;
+}
+.px .hero::before{
+  content:"";position:absolute;left:-20%;right:-20%;top:-70%;height:180%;
+  background:radial-gradient(50% 50% at 50% 50%,rgba(255,255,255,.22),transparent 70%);
+}
+.px .hero::after{
+  content:"";position:absolute;inset:0;
+  background-image:radial-gradient(rgba(255,255,255,.16) 1px,transparent 1px);
+  background-size:16px 16px;opacity:.28;
+}
+.px .hero>*{position:relative;z-index:2;}
+.px .hero-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:22px;}
+.px .hero-kick{font-size:10.5px;letter-spacing:.2em;opacity:.72;font-weight:600;}
+.px .hero-acts{display:flex;gap:8px;}
+.px .pill{
+  font-size:11px;padding:5px 10px;border-radius:999px;
+  background:rgba(255,255,255,.14);color:rgba(255,255,255,.92);
+  display:flex;align-items:center;gap:5px;border:1px solid rgba(255,255,255,.14);
+}
+.px .pill.on{background:rgba(255,255,255,.92);color:var(--green-800);font-weight:700;}
+.px .pill .bdg{background:var(--tomato);color:#fff;border-radius:999px;font-size:9.5px;padding:0 5px;line-height:14px;}
+.px .amt-label{font-size:11px;letter-spacing:.14em;opacity:.66;margin-bottom:4px;}
+.px .amt{
+  font-family:var(--font-num);font-size:44px;line-height:1.05;font-weight:600;
+  letter-spacing:-.02em;display:flex;align-items:baseline;gap:3px;
+}
+.px .amt span{font-size:22px;opacity:.85;font-weight:400;}
+.px .amt-sub{font-size:11.5px;opacity:.66;margin-top:6px;}
+
+.px .sticky-search{
+  position:static;z-index:4;background:rgba(243,245,241,.94);
+  backdrop-filter:blur(12px);padding:12px 16px 10px;border-bottom:1px solid var(--ring);
+}
+.px .sbar{
+  display:flex;align-items:center;gap:8px;background:var(--paper);border:1px solid var(--ring);
+  border-radius:12px;padding:9px 12px;box-shadow:var(--shadow-sm);
+}
+.px .sbar .ic{width:15px;height:15px;border-radius:50%;border:1.6px solid var(--muted);position:relative;flex:none;}
+.px .sbar .ic::after{content:"";position:absolute;right:-4px;bottom:-3px;width:6px;height:1.6px;background:var(--muted);transform:rotate(45deg);}
+.px .sbar .ph{font-size:12.5px;color:var(--muted);flex:1;}
+.px .sbar .scan{font-size:11px;color:var(--green-700);font-weight:600;border-left:1px solid var(--line);padding-left:10px;}
+
+.px .filters{display:flex;gap:7px;padding:0 16px 12px;overflow-x:auto;scrollbar-width:none;}
+.px .filters::-webkit-scrollbar{display:none;}
+.px .chip{
+  flex:none;font-size:12px;padding:6px 13px;border-radius:999px;background:var(--paper);
+  border:1px solid var(--ring);color:var(--ink-2);white-space:nowrap;
+}
+.px .chip.on{background:var(--green-700);border-color:var(--green-700);color:#fff;font-weight:600;box-shadow:0 4px 10px rgba(27,122,68,.22);}
+
+.px .grid{display:grid;grid-template-columns:1fr 1fr;gap:9px;padding:0 16px 14px;}
+.px .prod{
+  background:var(--paper);border:1px solid var(--ring);border-radius:14px;padding:11px 11px 9px;
+  box-shadow:var(--shadow-sm);position:relative;overflow:hidden;
+}
+.px .prod .nm{font-size:13.5px;font-weight:650;letter-spacing:-.01em;display:flex;align-items:center;gap:5px;}
+.px .prod .stock{font-size:10.5px;color:var(--muted);margin-top:3px;}
+.px .prod .pr{
+  font-family:var(--font-num);font-size:19px;font-weight:600;color:var(--tomato);
+  margin-top:8px;display:flex;align-items:baseline;gap:2px;letter-spacing:-.02em;
+}
+.px .prod .pr span{font-size:11px;}
+.px .prod .pr i{font-style:normal;font-size:10px;color:var(--muted);margin-left:2px;font-family:inherit;}
+.px .prod .add{
+  position:absolute;right:9px;bottom:9px;width:26px;height:26px;border-radius:9px;
+  background:var(--green-700);color:#fff;display:grid;place-items:center;font-size:16px;font-weight:400;
+  box-shadow:0 4px 10px rgba(27,122,68,.28);
+}
+.px .prod.low .pr{color:var(--corn-ink);}
+.px .prod .flag{
+  position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--green-600);opacity:.8;
+}
+.px .prod.low .flag{background:var(--corn);}
+
+.px .cartbar{
+  position:static;margin-top:auto;z-index:6;
+  background:rgba(255,255,255,.96);backdrop-filter:blur(14px);
+  border-top:1px solid var(--ring);padding:10px 16px 14px;
+  box-shadow:0 -8px 24px rgba(23,32,26,.06);
+}
+.px .cartline{display:flex;align-items:center;justify-content:space-between;margin-bottom:9px;}
+.px .cartline .l{font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:6px;}
+.px .cartline .l b{color:var(--ink);font-size:12.5px;}
+.px .cartline .r{font-family:var(--font-num);font-size:19px;font-weight:600;color:var(--ink);letter-spacing:-.02em;}
+.px .pay{
+  height:48px;border-radius:14px;background:linear-gradient(160deg,var(--green-600),var(--green-800));
+  color:#fff;display:flex;align-items:center;justify-content:center;gap:8px;
+  font-size:15px;font-weight:700;letter-spacing:.02em;
+  box-shadow:0 8px 22px rgba(27,122,68,.3), inset 0 1px 0 rgba(255,255,255,.22);
+}
+.px .pay small{font-size:11px;opacity:.72;font-weight:400;}
+
+/* ---------- 组件解剖 ---------- */
+.labs{display:grid;grid-template-columns:repeat(auto-fit,minmax(520px,1fr));gap:18px;}
+@media (max-width:760px){.labs{grid-template-columns:1fr;}}
+.lab{
+  background:var(--paper);border:1px solid var(--ring);border-radius:var(--r-lg);
+  box-shadow:var(--shadow-sm);overflow:hidden;display:flex;flex-direction:column;
+}
+.lab-head{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:16px 20px;border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,var(--paper-2),var(--paper));
+}
+.lab-head b{font-size:14px;font-weight:700;letter-spacing:-.01em;}
+.lab-head span{font-size:11px;color:var(--muted);letter-spacing:.06em;}
+.lab-body{display:grid;grid-template-columns:1fr 1fr;flex:1;}
+.lab-cell{padding:18px 16px;display:flex;flex-direction:column;gap:10px;min-height:206px;}
+.lab-cell + .lab-cell{border-left:1px dashed var(--line);}
+.cell-tag{
+  font-size:10px;letter-spacing:.14em;font-weight:700;color:var(--muted);
+}
+.cell-tag.next{color:var(--green-700);}
+.demo{margin:auto 0;}
+/* 组件仿真内的短标签一律不折行——折了就像真机窄屏事故 */
+.m-sys .t, .m-dialog .hd b, .m-dialog .btn, .m-sheet .hd b, .m-sheet .hd em,
+.m-swipe .row .nm, .m-date .top b, .m-date .top em, .m-date .quick i,
+.m-chips i, .m-picker-sys span, .m-dd .h div, .m-empty b{white-space:nowrap;}
+.m-sheet .hd{flex-wrap:nowrap;gap:8px;}
+.m-sheet .hd em{flex:none;}
+
+/* 原生 vs 升级 的组件仿真 */
+.m-sys{
+  border-radius:12px;background:#f7f7f8;border:1px solid #e3e3e6;overflow:hidden;
+  font-size:12px;color:#111;text-align:center;
+}
+.m-sys .t{padding:16px 12px 10px;font-size:14px;font-weight:600;}
+.m-sys .d{padding:0 14px 16px;font-size:12px;color:#666;line-height:1.5;}
+.m-sys .btns{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid #e3e3e6;}
+.m-sys .btns div{padding:11px 0;font-size:14px;color:#007aff;}
+.m-sys .btns div + div{border-left:1px solid #e3e3e6;}
+
+.m-dialog{
+  border-radius:16px;background:var(--paper);border:1px solid var(--ring);
+  box-shadow:0 12px 30px rgba(23,32,26,.12);overflow:hidden;
+}
+.m-dialog .hd{padding:18px 18px 6px;display:flex;align-items:center;gap:8px;}
+.m-dialog .hd .ic{
+  width:26px;height:26px;border-radius:9px;background:var(--tomato-soft);
+  display:grid;place-items:center;font-size:13px;color:var(--tomato);flex:none;
+}
+.m-dialog .hd b{font-size:14.5px;letter-spacing:-.01em;}
+.m-dialog .bd{padding:2px 18px 16px;font-size:12.5px;color:var(--ink-2);line-height:1.6;}
+.m-dialog .bd em{font-style:normal;color:var(--ink);font-weight:600;}
+.m-dialog .ft{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 14px 14px;}
+.m-dialog .btn{
+  height:38px;border-radius:11px;display:grid;place-items:center;font-size:13.5px;font-weight:600;
+}
+.m-dialog .btn.ghost{background:var(--paper-2);color:var(--ink-2);border:1px solid var(--ring);}
+.m-dialog .btn.danger{background:var(--tomato);color:#fff;box-shadow:0 6px 16px rgba(203,49,34,.26);}
+
+.m-picker-sys{
+  border-radius:10px;background:#fff;border:1px solid #e3e3e6;padding:0 12px;
+  height:38px;display:flex;align-items:center;justify-content:space-between;font-size:13px;
+}
+.m-picker-sys span{color:#111;}
+.m-picker-sys i{color:#c4c4c6;font-style:normal;}
+
+.m-date{
+  border-radius:14px;background:var(--paper);border:1px solid var(--ring);padding:14px;
+  box-shadow:var(--shadow-sm);
+}
+.m-date .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:11px;}
+.m-date .top b{font-size:13.5px;}
+.m-date .top em{font-style:normal;font-size:11px;color:var(--green-700);font-weight:600;}
+.m-date .quick{display:flex;gap:6px;margin-bottom:11px;}
+.m-date .quick i{
+  font-style:normal;font-size:11px;padding:4px 9px;border-radius:999px;
+  background:var(--green-50);color:var(--green-700);border:1px solid rgba(27,122,68,.16);
+}
+.m-date .wk{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;}
+.m-date .wk s{
+  text-decoration:none;font-size:9.5px;color:var(--muted);text-align:center;padding:2px 0;
+}
+.m-date .days{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;margin-top:2px;}
+.m-date .days u{
+  text-decoration:none;font-size:11px;height:26px;display:grid;place-items:center;
+  border-radius:7px;color:var(--ink-2);font-family:var(--font-num);
+}
+.m-date .days u.on{background:var(--green-700);color:#fff;font-weight:600;}
+.m-date .days u.today{box-shadow:inset 0 0 0 1px var(--green-700);color:var(--green-700);}
+
+.m-chips{display:flex;gap:6px;flex-wrap:wrap;}
+.m-chips i{
+  font-style:normal;font-size:11.5px;padding:5px 11px;border-radius:8px;
+  background:var(--paper);border:1px solid var(--ring);color:var(--ink-2);
+}
+.m-chips i.on{background:var(--green-50);border-color:rgba(27,122,68,.3);color:var(--green-700);font-weight:600;}
+
+.m-dd{
+  border-radius:13px;background:var(--paper);border:1px solid var(--ring);
+  box-shadow:var(--shadow);overflow:hidden;font-size:12.5px;
+}
+.m-dd .h{
+  display:flex;padding:0;border-bottom:1px solid var(--line);
+}
+.m-dd .h div{
+  flex:1;text-align:center;padding:11px 0;color:var(--ink-2);font-size:12px;position:relative;
+}
+.m-dd .h div.on{color:var(--green-700);font-weight:700;}
+.m-dd .h div.on::after{content:"";position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:18px;height:2px;background:var(--green-700);border-radius:2px;}
+.m-dd .list{padding:6px 0;}
+.m-dd .list div{
+  padding:9px 14px;display:flex;justify-content:space-between;align-items:center;color:var(--ink-2);
+}
+.m-dd .list div.on{color:var(--green-700);font-weight:700;background:var(--green-50);}
+
+.m-swipe{
+  border-radius:13px;overflow:hidden;display:flex;border:1px solid var(--ring);background:var(--paper);
+}
+.m-swipe .row{
+  flex:1;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px;
+}
+.m-swipe .row .nm{font-size:13px;font-weight:600;}
+.m-swipe .row .sub{font-size:10.5px;color:var(--muted);margin-top:2px;}
+.m-swipe .row .pr{font-family:var(--font-num);font-size:14px;color:var(--tomato);font-weight:600;}
+.m-swipe .acts{display:flex;}
+.m-swipe .acts div{
+  width:52px;display:grid;place-items:center;font-size:11px;color:#fff;font-weight:600;line-height:1.25;text-align:center;
+}
+.m-swipe .acts .a1{background:var(--corn);}
+.m-swipe .acts .a2{background:var(--tomato);}
+
+.m-empty{
+  border-radius:14px;border:1px dashed var(--line);padding:22px 14px;text-align:center;background:var(--paper-2);
+}
+.m-empty .ico{
+  width:44px;height:44px;margin:0 auto 10px;border-radius:14px;background:var(--green-50);
+  display:grid;place-items:center;font-size:19px;
+}
+.m-empty b{display:block;font-size:13px;margin-bottom:5px;}
+.m-empty p{margin:0 0 12px;font-size:11.5px;color:var(--muted);line-height:1.55;}
+.m-empty .cta{
+  display:inline-block;font-size:12px;padding:7px 16px;border-radius:999px;
+  background:var(--green-700);color:#fff;font-weight:600;box-shadow:0 4px 12px rgba(27,122,68,.22);
+}
+
+.m-sheet{
+  border-radius:18px 18px 0 0;background:var(--paper);border:1px solid var(--ring);
+  box-shadow:0 -12px 32px rgba(23,32,26,.14);overflow:hidden;
+}
+.m-sheet .grab{width:34px;height:4px;border-radius:99px;background:var(--paper-3);margin:8px auto 0;}
+.m-sheet .hd{padding:12px 16px 10px;display:flex;justify-content:space-between;align-items:center;}
+.m-sheet .hd b{font-size:13.5px;}
+.m-sheet .hd em{font-style:normal;font-size:11px;color:var(--muted);}
+.m-sheet .it{
+  display:flex;justify-content:space-between;align-items:center;padding:10px 16px;border-top:1px solid var(--line-soft);
+}
+.m-sheet .it .l{font-size:12.5px;}
+.m-sheet .it .l s{text-decoration:none;color:var(--muted);font-size:10.5px;display:block;margin-top:1px;}
+.m-sheet .it .r{font-family:var(--font-num);font-size:13px;color:var(--ink);font-weight:600;}
+.m-sheet .it .badge{
+  font-family:inherit;font-size:9.5px;background:var(--corn-soft);color:var(--corn-ink);
+  padding:1px 6px;border-radius:99px;margin-left:6px;font-weight:600;
+}
+
+/* ---------- Token 桥 ---------- */
+.bridge{
+  display:grid;grid-template-columns:1fr 1fr;gap:34px;align-items:start;
+}
+@media (max-width:900px){.bridge{grid-template-columns:1fr;}}
+.layer{
+  background:var(--paper);border:1px solid var(--ring);border-radius:var(--r-md);
+  padding:16px 18px;margin-bottom:10px;position:relative;box-shadow:var(--shadow-sm);
+}
+.layer h4{margin:0 0 4px;font-size:13.5px;display:flex;align-items:center;gap:8px;}
+.layer h4 em{
+  font-style:normal;font-size:10px;letter-spacing:.1em;color:#fff;background:var(--green-700);
+  padding:2px 7px;border-radius:5px;font-weight:700;
+}
+.layer p{margin:0;font-size:12.5px;color:var(--ink-2);line-height:1.62;}
+.layer code{font-family:ui-monospace,Menlo,monospace;font-size:11.6px;color:var(--green-800);}
+.arrow{
+  height:22px;display:grid;place-items:center;color:var(--muted);font-size:12px;letter-spacing:.1em;
+}
+pre.code{
+  margin:0;background:#0f1a14;color:#d7e6dc;border-radius:var(--r-md);padding:20px 22px;
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.2px;line-height:1.85;
+  overflow-x:auto;border:1px solid rgba(255,255,255,.06);
+  box-shadow:0 18px 40px rgba(15,26,20,.18);
+}
+pre.code .c{color:#6f8b7b;}
+pre.code .k{color:#8ad8a5;}
+pre.code .v{color:#f0c879;}
+pre.code .s{color:#ffb4a8;}
+
+/* ---------- 对比表 ---------- */
+.table-wrap{overflow-x:auto;border-radius:var(--r-md);border:1px solid var(--ring);background:var(--paper);box-shadow:var(--shadow-sm);}
+table{border-collapse:collapse;width:100%;font-size:13.2px;min-width:760px;}
+th,td{padding:14px 18px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line);}
+th{font-size:11.5px;letter-spacing:.1em;color:var(--muted);font-weight:700;background:var(--paper-2);}
+tr:last-child td{border-bottom:0;}
+td b{font-weight:650;}
+td .yes{color:var(--green-700);font-weight:600;}
+td .no{color:var(--tomato);font-weight:600;}
+td .mid{color:var(--corn-ink);font-weight:600;}
+
+/* ---------- 路线图 ---------- */
+.road{position:relative;padding-left:34px;}
+.road::before{
+  content:"";position:absolute;left:9px;top:8px;bottom:8px;width:2px;
+  background:linear-gradient(180deg,var(--green-700),var(--green-300) 55%,var(--line));
+}
+.ph{position:relative;margin-bottom:16px;}
+.ph::before{
+  content:"";position:absolute;left:-30px;top:22px;width:10px;height:10px;border-radius:50%;
+  background:var(--paper);border:2.5px solid var(--green-700);box-shadow:0 0 0 4px var(--canvas);
+}
+.ph.p0::before{background:var(--green-700);}
+.ph-card{
+  background:var(--paper);border:1px solid var(--ring);border-radius:var(--r-md);
+  padding:18px 22px;box-shadow:var(--shadow-sm);border-left:4px solid var(--green-600);
+}
+.ph-card .h{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:8px;}
+.ph-card .h b{font-size:15px;}
+.ph-card .h .id{
+  font-size:10.5px;letter-spacing:.12em;font-weight:700;color:#fff;background:var(--green-700);
+  padding:2px 8px;border-radius:5px;
+}
+.ph-card .h .meta{font-size:11.5px;color:var(--muted);margin-left:auto;letter-spacing:.04em;}
+.ph-card p{margin:0 0 10px;font-size:13.4px;color:var(--ink-2);line-height:1.7;}
+.ph-card ul{margin:0;padding-left:18px;font-size:13px;color:var(--ink-2);line-height:1.8;}
+.ph-card li b{color:var(--ink);}
+.ph-card .risk{
+  margin-top:12px;font-size:12.2px;color:var(--tomato-ink);background:var(--tomato-soft);
+  border-radius:8px;padding:8px 12px;line-height:1.6;
+}
+.ph-card .gain{
+  margin-top:12px;font-size:12.2px;color:var(--green-800);background:var(--green-50);
+  border-radius:8px;padding:8px 12px;line-height:1.6;
+}
+
+/* ---------- 页脚 ---------- */
+footer{margin-top:96px;padding-top:28px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);}
+
+/* ---------- 入场 ---------- */
+.rise{opacity:0;transform:translateY(16px);animation:rise .8s var(--ease) forwards;}
+@keyframes rise{to{opacity:1;transform:none;}}
+.d1{animation-delay:.05s}.d2{animation-delay:.12s}.d3{animation-delay:.2s}
+.d4{animation-delay:.28s}.d5{animation-delay:.36s}.d6{animation-delay:.44s}
+@media (prefers-reduced-motion:reduce){
+  .rise{animation:none;opacity:1;transform:none;}
+  *{transition:none!important;}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="masthead">
+    <div class="masthead-inner">
+      <div class="brandline rise">
+        <div class="mark">千</div>
+        <b>千摊智脑</b>
+        <i class="dot"></i>
+        <span>TDesign 融合评估 · 2026-11-10</span>
+      </div>
+      <h1 class="rise d1">你的界面已经很有<em>人味</em>，<br>但交互层还停在<em class="neg">系统默认</em>。</h1>
+      <p class="lede rise d2">
+        34 个页面、8656 行 WXSS、一套自洽的「鲜 · 晨光菜市」设计系统——视觉层做得比多数商业小程序都好。
+        但把镜头推到手指真正碰到的地方：<b>90 处系统弹窗、33 个原生滚轮选择器、26 页手写空态</b>。
+        TDesign 装了 103 个组件，真正上场的只有 <b>9 类、30 处</b>。
+        这份评估不是让你换皮肤，而是把<strong>骨架</strong>换掉。
+      </p>
+      <div class="kpis rise d3">
+        <div class="kpi good"><span class="n">34</span><span class="l">页面 · 全部渲染通过</span></div>
+        <div class="kpi bad"><span class="n">90</span><span class="l">处 wx.showModal</span></div>
+        <div class="kpi warn"><span class="n">30<small>/103</small></span><span class="l">TDesign 组件实际调用</span></div>
+        <div class="kpi"><span class="n">0<small>/4</small></span><span class="l">修复前 t-* 页面渲染通过数</span></div>
+      </div>
+    </div>
+  </header>
+
+  <!-- ================= 体检 ================= -->
+  <section>
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">Diagnosis</div>
+        <h2>先体检：五个真实存在的缺口</h2>
+      </div>
+      <div class="sec-note">结论来自 <code style="font-size:12px">miniprogram/</code> 只读扫描与 34 页渲染复跑。</div>
+    </div>
+    <div class="findings">
+      <div class="finding crit">
+        <div class="num">30<small style="font-size:14px">/34</small></div>
+        <h3>注册组件当天，门禁掉了 4 页</h3>
+        <p>app.json 今天新注册 21 个 <code>t-*</code> 全局组件后，渲染管线按「页面目录」拼组件路径，
+        <code>tdesign-miniprogram/…</code> 必然落空。4 个真正用到 t-* 的页面（经营台 / 收银台 / 商品 / 洞察）全部 ENOENT。
+        已修路径解析（加 <code>miniprogram_npm</code> 回退），恢复 34/34。</p>
+      </div>
+      <div class="finding crit">
+        <div class="num">0</div>
+        <h3>组件库样式从未进过截图</h3>
+        <p>修复前组件 WXSS 被静默跳过 —— 34 页产物里连一条 <code>.t-*</code> 规则都没有，<code>t-tag</code> 只是裸元素。
+        修复后有 8 个组件 JS 是 ESM，渲染器无法执行 → 组件「空壳化」，首页顶部 notice-bar 变成一行裸文本。
+        这才是最危险的一条：<b>门禁绿，但没人真的看过组件。</b></p>
+      </div>
+      <div class="finding warnf">
+        <div class="num">19</div>
+        <h3>主题桥只搭了一半</h3>
+        <p>已桥接 <code>--td-brand-color</code> 等 19 个，但 21 个组件共引用 <b>394 个</b>去重变量，
+        其中基础级还缺 <b>85 个</b>：<code>--td-primary-color-1…10</code>、<code>--td-gray-color-1…10</code>、
+        <code>--td-success-color-5</code>、<code>--td-component-border</code> 全部走腾讯默认回退值。同一个绿色，两套来源。</p>
+      </div>
+      <div class="finding">
+        <div class="num">90</div>
+        <h3>交互层还是「系统脸」</h3>
+        <p>90 处 <code>wx.showModal</code>（不可换肤、无 loading 态、双端样式不一致）、14 处
+        <code>showActionSheet</code>（不能标红危险项）、33 个原生 <code>picker</code>。视觉是品牌的，弹窗不是。</p>
+      </div>
+      <div class="finding warnf">
+        <div class="num">4</div>
+        <h3>375 宽度下 hero 顶栏全部折行</h3>
+        <p>收银台抬头四个元素（眉标 / 云端在线 / 应急收款码 / 大字关怀）在 375px 真机宽度下挤成两行，
+        「收银台 · 毫秒开单」的「单」单独掉行。走查截图按 2 倍像素输出、在窄屏里缩到一半看，<b>这类折行恰好被缩没了</b>——
+        本页左图是 1 倍原始像素，问题一眼可见。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 对照台 ================= -->
+  <section>
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">Before / After</div>
+        <h2>同一张收银台，两种骨架</h2>
+      </div>
+      <div class="sec-note">左为当前真机渲染（2528px 长页），右为按 TDesign 结构重排后的 812px 单屏。</div>
+    </div>
+
+    <div class="compare">
+      <div>
+        <div class="side-head">
+          <span class="tag now">现版 · 2528px</span>
+          <span class="cap">13 条订单默认全展开，压住主流程</span>
+        </div>
+        <div class="phone">
+          <div class="screen">
+            <img src="qiantan-ui-assets/pos-now.png" alt="当前收银台页面">
+          </div>
+          <div class="stamp-corner">待改造</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="side-head">
+          <span class="tag next">升级版 · 812px</span>
+          <span class="cap">挂单收进抽屉，金额与收款各归其位</span>
+        </div>
+        <div class="phone">
+          <div class="screen px">
+            <div class="hero">
+              <div class="hero-top">
+                <div class="hero-kick">收银台 · 毫秒开单</div>
+                <div class="hero-acts">
+                  <div class="pill">挂单 <span class="bdg">3</span></div>
+                  <div class="pill on">Aa</div>
+                </div>
+              </div>
+              <div class="amt-label">本单应收</div>
+              <div class="amt"><span>¥</span>128.40</div>
+              <div class="amt-sub">3 件商品 · 已占用批次库存 · 云端在线</div>
+            </div>
+
+            <div class="sticky-search">
+              <div class="sbar">
+                <div class="ic"></div>
+                <div class="ph">搜商品名 / 拼音首字母</div>
+                <div class="scan">扫码</div>
+              </div>
+            </div>
+
+            <div class="filters">
+              <div class="chip on">全部</div>
+              <div class="chip">叶菜</div>
+              <div class="chip">根茎</div>
+              <div class="chip">菌菇</div>
+              <div class="chip">水果</div>
+              <div class="chip">蛋品</div>
+            </div>
+
+            <div class="grid">
+              <div class="prod"><div class="flag"></div><div class="nm">白萝卜</div><div class="stock">库存 10.9 斤 · 批次 2</div><div class="pr"><span>¥</span>1.50<i>/斤</i></div><div class="add">+</div></div>
+              <div class="prod"><div class="flag"></div><div class="nm">土豆</div><div class="stock">库存 56.3 斤 · 批次 1</div><div class="pr"><span>¥</span>2.80<i>/斤</i></div><div class="add">+</div></div>
+              <div class="prod"><div class="flag"></div><div class="nm">番茄</div><div class="stock">库存 21.8 斤 · 批次 3</div><div class="pr"><span>¥</span>3.50<i>/斤</i></div><div class="add">+</div></div>
+              <div class="prod low"><div class="flag"></div><div class="nm">香菜</div><div class="stock">仅剩 1.2 斤</div><div class="pr"><span>¥</span>6.00<i>/斤</i></div><div class="add">+</div></div>
+              <div class="prod"><div class="flag"></div><div class="nm">黄瓜</div><div class="stock">库存 35.8 斤 · 批次 1</div><div class="pr"><span>¥</span>2.60<i>/斤</i></div><div class="add">+</div></div>
+              <div class="prod"><div class="flag"></div><div class="nm">山药</div><div class="stock">库存 46.5 斤 · 批次 2</div><div class="pr"><span>¥</span>4.80<i>/斤</i></div><div class="add">+</div></div>
+            </div>
+
+            <div class="cartbar">
+              <div class="cartline">
+                <div class="l">已选 <b>3 件</b> · 挂单可稍后结</div>
+                <div class="r">¥128.40</div>
+              </div>
+              <div class="pay">收款 <small>微信 / 现金 / 赊账</small></div>
+            </div>
+          </div>
+          <div class="stamp-corner ok">已重排</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 组件解剖 ================= -->
+  <section>
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">Component Lab</div>
+        <h2>六个手指真正碰到的地方</h2>
+      </div>
+      <div class="sec-note">左边是现在（系统默认或手写），右边是接入 TDesign 后 + 品牌 token 后的样子。</div>
+    </div>
+
+    <div class="labs">
+
+      <!-- 1 弹窗 -->
+      <div class="lab">
+        <div class="lab-head"><b>危险操作确认</b><span>90 处 · wx.showModal → t-dialog</span></div>
+        <div class="lab-body">
+          <div class="lab-cell">
+            <div class="cell-tag">现在</div>
+            <div class="demo">
+              <div class="m-sys">
+                <div class="t">删除这条赊账？</div>
+                <div class="d">删除后不可恢复，客户欠款将不再统计</div>
+                <div class="btns"><div>取消</div><div style="color:#ff3b30;font-weight:600">删除</div></div>
+              </div>
+            </div>
+          </div>
+          <div class="lab-cell">
+            <div class="cell-tag next">升级后</div>
+            <div class="demo">
+              <div class="m-dialog">
+                <div class="hd"><div class="ic">!</div><b>删除这条赊账？</b></div>
+                <div class="bd">客户 <em>李阿姨</em> 的 ¥48.00 记录将被移除，<br>月底对账会少这一笔。</div>
+                <div class="ft">
+                  <div class="btn ghost">再想想</div>
+                  <div class="btn danger">确认删除</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2 日期 -->
+      <div class="lab">
+        <div class="lab-head"><b>选日期查账</b><span>33 个 · picker → t-date-time-picker</span></div>
+        <div class="lab-body">
+          <div class="lab-cell">
+            <div class="cell-tag">现在</div>
+            <div class="demo">
+              <div class="m-picker-sys"><span>2026-11-10</span><i>›</i></div>
+              <div style="margin-top:12px;display:flex;flex-direction:column;gap:6px">
+                <div class="m-picker-sys" style="height:34px;font-size:12px"><span>开始日期</span><i>›</i></div>
+                <div class="m-picker-sys" style="height:34px;font-size:12px"><span>结束日期</span><i>›</i></div>
+              </div>
+              <p style="font-size:11px;color:var(--muted);margin:10px 0 0;line-height:1.5">滚轮选择，改区间要点两次，没有「昨天/本周」</p>
+            </div>
+          </div>
+          <div class="lab-cell">
+            <div class="cell-tag next">升级后</div>
+            <div class="demo">
+              <div class="m-date">
+                <div class="top"><b>选择日期</b><em>近 30 天</em></div>
+                <div class="quick"><i>今天</i><i>昨天</i><i>本周</i><i>上月</i></div>
+                <div class="wk"><s>一</s><s>二</s><s>三</s><s>四</s><s>五</s><s>六</s><s>日</s></div>
+                <div class="days">
+                  <u></u><u></u><u></u><u>1</u><u>2</u><u>3</u><u>4</u>
+                  <u>5</u><u>6</u><u>7</u><u>8</u><u>9</u><u class="today">10</u><u>11</u>
+                  <u>12</u><u>13</u><u>14</u><u>15</u><u>16</u><u>17</u><u>18</u>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3 筛选 -->
+      <div class="lab">
+        <div class="lab-head"><b>品类筛选</b><span>横滑 chip → t-dropdown-menu</span></div>
+        <div class="lab-body">
+          <div class="lab-cell">
+            <div class="cell-tag">现在</div>
+            <div class="demo">
+              <div class="m-chips">
+                <i class="on">全部</i><i>叶菜</i><i>根茎</i><i>菌菇</i><i>水果</i><i>蛋品</i><i>豆制</i><i>干货</i>
+              </div>
+              <p style="font-size:11px;color:var(--muted);margin:12px 0 0;line-height:1.5">一屏放不下 12 个品类，只能横滑；选中态靠颜色，没有分组</p>
+            </div>
+          </div>
+          <div class="lab-cell">
+            <div class="cell-tag next">升级后</div>
+            <div class="demo">
+              <div class="m-dd">
+                <div class="h"><div class="on">品类</div><div>库存</div><div>排序</div></div>
+                <div class="list">
+                  <div class="on">蔬菜 <span>18</span></div>
+                  <div>水果 <span>6</span></div>
+                  <div>蛋品 <span>3</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4 左滑 -->
+      <div class="lab">
+        <div class="lab-head"><b>列表行操作</b><span>进详情改 → t-swipe-cell 就地改</span></div>
+        <div class="lab-body">
+          <div class="lab-cell">
+            <div class="cell-tag">现在</div>
+            <div class="demo">
+              <div class="m-swipe" style="border-style:dashed">
+                <div class="row">
+                  <div><div class="nm">白萝卜</div><div class="sub">库存 10.9 斤 · 均价 ¥1.50</div></div>
+                  <div class="pr">¥1.50</div>
+                </div>
+              </div>
+              <p style="font-size:11px;color:var(--muted);margin:12px 0 0;line-height:1.5">改价 / 售罄 必须点进详情页，回来列表就滚到顶了</p>
+            </div>
+          </div>
+          <div class="lab-cell">
+            <div class="cell-tag next">升级后</div>
+            <div class="demo">
+              <div class="m-swipe">
+                <div class="row">
+                  <div><div class="nm">白萝卜</div><div class="sub">库存 10.9 斤 · 均价 ¥1.50</div></div>
+                  <div class="pr">¥1.50</div>
+                </div>
+                <div class="acts">
+                  <div class="a1">改价</div>
+                  <div class="a2">售罄</div>
+                </div>
+              </div>
+              <p style="font-size:11px;color:var(--muted);margin:12px 0 0;line-height:1.5">左滑即改，位置不丢；危险动作红底、次要动作金底</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 5 空态 -->
+      <div class="lab">
+        <div class="lab-head"><b>空状态</b><span>26 页手写 → t-empty 统一</span></div>
+        <div class="lab-body">
+          <div class="lab-cell">
+            <div class="cell-tag">现在</div>
+            <div class="demo">
+              <div class="m-empty" style="border-style:solid">
+                <b style="margin-top:4px">暂无数据</b>
+                <p style="margin-bottom:0">26 个页面各写一版，字距、留白、图标全靠手感</p>
+              </div>
+            </div>
+          </div>
+          <div class="lab-cell">
+            <div class="cell-tag next">升级后</div>
+            <div class="demo">
+              <div class="m-empty">
+                <div class="ico">
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#1b7a44" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M3 9h18l-1.6 9.2a2 2 0 0 1-2 1.8H6.6a2 2 0 0 1-2-1.8L3 9Z"/>
+                    <path d="M8 9 10.5 4M16 9 13.5 4"/>
+                    <path d="M9.5 13v3.5M14.5 13v3.5"/>
+                  </svg>
+                </div>
+                <b>今天还没进货</b>
+                <p>记一笔采购，AI 才能帮你算明天的量</p>
+                <div class="cta">记一笔采购</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 6 抽屉 -->
+      <div class="lab">
+        <div class="lab-head"><b>挂单 / 历史订单</b><span>整块铺开 → t-drawer 抽屉</span></div>
+        <div class="lab-body">
+          <div class="lab-cell">
+            <div class="cell-tag">现在</div>
+            <div class="demo">
+              <div style="display:flex;flex-direction:column;gap:5px">
+                <div class="m-picker-sys" style="font-size:11.5px;height:32px"><span>POS20261104011221310</span><i>¥12.4</i></div>
+                <div class="m-picker-sys" style="font-size:11.5px;height:32px"><span>POS2026110408090658</span><i>¥4.3</i></div>
+                <div class="m-picker-sys" style="font-size:11.5px;height:32px"><span>POS20261104081231428</span><i>¥11</i></div>
+                <div class="m-picker-sys" style="font-size:11.5px;height:32px;opacity:.5"><span>还有 10 条…</span><i></i></div>
+              </div>
+              <p style="font-size:11px;color:var(--muted);margin:12px 0 0;line-height:1.5">13 条订单直接铺在收银台底部，把主流程推到 2500px 之外</p>
+            </div>
+          </div>
+          <div class="lab-cell">
+            <div class="cell-tag next">升级后</div>
+            <div class="demo" style="margin-top:auto">
+              <div class="m-sheet">
+                <div class="grab"></div>
+                <div class="hd"><b>今日挂单</b><em>3 笔 · 合计 ¥27.70</em></div>
+                <div class="it"><div class="l">POS…310 <s>13:04 · 微信</s></div><div class="r">¥12.40</div></div>
+                <div class="it"><div class="l">POS…658 <s>13:04 · 现金</s></div><div class="r">¥4.30</div></div>
+                <div class="it"><div class="l">POS…428 <s>11:04 · 赊账</s><span class="badge">待回款</span></div><div class="r">¥11.00</div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ================= Token 桥 ================= -->
+  <section>
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">Token Bridge</div>
+        <h2>别改组件，改它们读的变量</h2>
+      </div>
+      <div class="sec-note">TDesign 的每个组件都用 CSS 变量取色。把变量指向你的令牌，103 个组件一次性穿上品牌皮——零源码改动。</div>
+    </div>
+
+    <div class="bridge">
+      <div>
+        <div class="layer">
+          <h4><em>L1</em>品牌层 · 已有</h4>
+          <p><code>--green-700 #1b7a44</code> · <code>--tomato #cb3122</code> · <code>--corn #d99a26</code><br>
+          来自 app.wxss 的 <code>page{}</code>，五级品牌色阶 + 语义别名，v5.8 已完成对比度治理。</p>
+        </div>
+        <div class="arrow">↓ 映射</div>
+        <div class="layer" style="border-color:rgba(27,122,68,.35);box-shadow:0 8px 24px rgba(27,122,68,.08)">
+          <h4><em>L2</em>桥接层 · 本次要补的</h4>
+          <p>把 <code>--td-*</code> 全量指向 L1。已桥 19 个，需补齐<b>派生色阶</b>：
+          <code>--td-primary-color-1…10</code>、<code>--td-gray-color-1…4</code>、
+          <code>--td-success/warning/error-color-1…10</code>，以及字体、圆角、间距。</p>
+        </div>
+        <div class="arrow">↓ 被读取</div>
+        <div class="layer">
+          <h4><em>L3</em>组件层 · TDesign</h4>
+          <p>103 个组件全部只认 L2 的变量，不认硬编码色值。桥接补全后，
+          <b>t-dialog 的红就是你的价签红</b>，t-tag 的绿就是你的青菜绿。</p>
+        </div>
+        <div class="gain" style="margin-top:14px">
+          代价：约 60 行 WXSS · 一次提交 · 零组件源码改动 · 可回滚。<br>
+          收益：后续所有 TDesign 组件默认就是品牌皮肤。
+        </div>
+      </div>
+
+      <div>
+<pre class="code"><span class="c">/* app.wxss · page{} 内追加，与现有令牌同层 */</span>
+<span class="c">/* —— 品牌色 10 阶：TDesign 组件的浅底/描边/悬停全靠它 —— */</span>
+<span class="k">--td-primary-color-1</span>:  <span class="v">var(--green-50)</span>;
+<span class="k">--td-primary-color-2</span>:  <span class="v">var(--green-100)</span>;
+<span class="k">--td-primary-color-3</span>:  <span class="v">var(--green-200)</span>;
+<span class="k">--td-primary-color-6</span>:  <span class="v">var(--green-600)</span>;
+<span class="k">--td-primary-color-7</span>:  <span class="v">var(--green-700)</span>;  <span class="c">/* 主色 */</span>
+<span class="k">--td-primary-color-8</span>:  <span class="v">var(--green-800)</span>;
+<span class="k">--td-success-color-5</span>:  <span class="v">var(--green-600)</span>;
+<span class="k">--td-warning-color-5</span>:  <span class="v">var(--corn)</span>;
+<span class="k">--td-error-color-6</span>:    <span class="v">var(--tomato)</span>;
+
+<span class="c">/* —— 中性层：不用腾讯灰，用你的白瓷纸面 —— */</span>
+<span class="k">--td-gray-color-1</span>: <span class="v">var(--paper-2)</span>;
+<span class="k">--td-gray-color-3</span>: <span class="v">var(--paper-3)</span>;
+<span class="k">--td-gray-color-4</span>: <span class="v">var(--line)</span>;
+<span class="k">--td-component-border</span>: <span class="v">1rpx solid var(--ring)</span>;
+<span class="k">--td-text-color-anti</span>: <span class="v">var(--white)</span>;
+
+<span class="c">/* —— 形状与节奏：白瓷器，不是圆角糖 —— */</span>
+<span class="k">--td-radius-small</span>:  <span class="v">var(--r-sm)</span>;
+<span class="k">--td-radius-default</span>: <span class="v">var(--r-md)</span>;
+<span class="k">--td-radius-large</span>:  <span class="v">var(--r-lg)</span>;
+<span class="k">--td-spacer</span>:        <span class="v">16rpx</span>;
+<span class="k">--td-font-family</span>:    <span class="v">"PingFang SC"</span>, system-ui;
+</pre>
+        <p style="font-size:12.5px;color:var(--muted);margin:14px 0 0;line-height:1.7">
+          注意：<code style="font-family:ui-monospace">--td-*</code> 必须定义在 <code style="font-family:ui-monospace">page{}</code> 里——
+          和项目现有 <code style="font-family:ui-monospace">wxss_lint</code> 的「变量只在 page 定义」规则天然一致，不会触发门禁。
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= 五家取经 ================= -->
+  <section>
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">Benchmark</div>
+        <h2>五家开源方案，各取一件东西</h2>
+      </div>
+      <div class="sec-note">结论：不换库。TDesign 已是本机唯一装好的、且与腾讯生态同源的方案，换库成本远大于收益。</div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th style="width:15%">方案</th><th style="width:22%">它最强的地方</th><th style="width:24%">值得学的一件</th><th style="width:22%">不该学</th><th style="width:17%">本项目结论</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><b>TDesign 小程序</b><br><span style="font-size:11.5px;color:var(--muted)">腾讯 · 103 组件</span></td>
+            <td>组件最全、表单/表格/日历/级联一应俱全；token 三层体系最完整</td>
+            <td><span class="yes">全量 --td-* 派生色阶</span>：让组件浅底/描边/悬停统一到品牌色阶</td>
+            <td>不套它的 Layout/Grid 重写页面，会把小票撕边、红印章洗掉</td>
+            <td><span class="yes">◉ 主干</span><br><span style="font-size:11.5px;color:var(--muted)">只做行为层</span></td>
+          </tr>
+          <tr>
+            <td><b>Vant Weapp</b><br><span style="font-size:11.5px;color:var(--muted)">有赞 · 70+ 组件</span></td>
+            <td>电商业务组件（SKU 选择、提交栏、地址）开箱即用，社区最大</td>
+            <td><span class="yes">Sku 选择器的信息结构</span>：规格 → 数量 → 价格三段式，正好映射「散称/整件」</td>
+            <td>不引入其主题体系，与现有令牌会打架</td>
+            <td><span class="mid">◎ 抄结构</span><br><span style="font-size:11.5px;color:var(--muted)">不装包</span></td>
+          </tr>
+          <tr>
+            <td><b>WeUI</b><br><span style="font-size:11.5px;color:var(--muted)">微信官方</span></td>
+            <td>与微信原生视觉零差异，用户认知成本最低</td>
+            <td><span class="yes">半屏弹层与操作条的尺度</span>（安全区、拖拽把手、遮罩层级）</td>
+            <td>不学它的克制灰调——摊主场景需要色彩编码（红=钱出、绿=钱进）</td>
+            <td><span class="mid">◐ 只借手势</span></td>
+          </tr>
+          <tr>
+            <td><b>Ant Design Mini</b><br><span style="font-size:11.5px;color:var(--muted)">支付宝 · 50+</span></td>
+            <td>CSS 变量覆盖到组件内部，深色两套主题并置；适老化做得细</td>
+            <td><span class="yes">ConfigProvider + 双主题并置</span>：亮/暗两套变量同源，不用反色</td>
+            <td>不引入它的 Less 编译链，小程序端徒增构建复杂度</td>
+            <td><span class="mid">◎ 抄主题开关</span></td>
+          </tr>
+          <tr>
+            <td><b>Skyline 渲染引擎</b><br><span style="font-size:11.5px;color:var(--muted)">微信原生 · 1.4.24</span></td>
+            <td>list-view 虚拟列表、sticky-section 吸顶、worklet 手势动画，长列表性能数量级提升</td>
+            <td><span class="yes">list-view + sticky-section</span>：库存 18 行、订单 13 行这类长列表的根治手段</td>
+            <td>不整站切换——Skyline 不支持的组件与自绘能力仍有盲区</td>
+            <td><span class="mid">◐ P3 灰度</span><br><span style="font-size:11.5px;color:var(--muted)">仅子包试点</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ================= 路线图 ================= -->
+  <section>
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">Roadmap</div>
+        <h2>四个阶段，按「风险从低到高」排</h2>
+      </div>
+      <div class="sec-note">P0 是止血，P1 是换骨架，P2 是信息架构，P3 才是引擎。前两阶段不碰任何业务逻辑。</div>
+    </div>
+
+    <div class="road">
+
+      <div class="ph p0">
+        <div class="ph-card">
+          <div class="h"><span class="id">P0</span><b>止血：让门禁重新看得见组件</b><span class="meta">1–2 天</span></div>
+          <p>当前工作树里 app.json 已注册 22 个 t-*，但渲染管线解析不到 npm 组件路径，34 页全挂。这条不修，后面所有视觉改动都没有护栏。</p>
+          <ul>
+            <li><b>已修</b>：组件路径加 <code style="font-family:ui-monospace;font-size:11.5px">miniprogram_npm/</code> 回退，恢复 34/34</li>
+            <li><b>待做</b>：组件 JS 是 ESM，渲染器需加一道转译（esbuild 或 import→require）才能执行 setup</li>
+            <li><b>待做</b>：把 <code style="font-family:ui-monospace;font-size:11.5px">.t-*</code> 规则纳入产物断言——产物里没有组件样式就判失败</li>
+          </ul>
+          <div class="gain">收益：视觉走查第一次真的看到组件库的样子；后续改动有可信护栏。</div>
+        </div>
+      </div>
+
+      <div class="ph p0">
+        <div class="ph-card">
+          <div class="h"><span class="id">P1</span><b>换骨架：桥接层 + 弹层收口</b><span class="meta">1 周</span></div>
+          <p>补全 60 行 <code style="font-family:ui-monospace;font-size:11.5px">--td-*</code> 桥接，然后把 90 处 wx.showModal 收口成一个 <code style="font-family:ui-monospace;font-size:11.5px">confirm()</code> 封装。</p>
+          <ul>
+            <li>新增 <code style="font-family:ui-monospace;font-size:11.5px">utils/ui.js</code>：<b>confirm / danger / pickDate / pickFrom</b> 四个语义 API，内部走 t-dialog / t-action-sheet / t-date-time-picker</li>
+            <li>调用方零改动：<code style="font-family:ui-monospace;font-size:11.5px">wx.showModal({...})</code> → <code style="font-family:ui-monospace;font-size:11.5px">ui.confirm({...})</code>，签名保持 Promise</li>
+            <li>危险项统一价签红，二次确认文案带业务后果（「月底对账会少这一笔」）</li>
+          </ul>
+          <div class="risk">风险：90 处调用点分散在 20 个页面，建议按页面批量改并逐页回归，不要一把梭。</div>
+          <div class="gain">收益：弹层品牌一致性一次到位；以后新增页面不会再有「系统脸」。</div>
+        </div>
+      </div>
+
+      <div class="ph">
+        <div class="ph-card" style="border-left-color:var(--corn)">
+          <div class="h"><span class="id" style="background:var(--corn-ink)">P2</span><b>信息架构：长列表与选择器</b><span class="meta">2 周</span></div>
+          <p>31 页里最痛的不是样式，是「一屏塞不下」。收银台 2528px、库存 18 行全展开、订单 13 条铺底。</p>
+          <ul>
+            <li><b>收银台</b>：挂单 / 历史订单收进 t-drawer，默认收起；商品宫格 2 列放大热区</li>
+            <li><b>库存</b>：t-swipe-cell 就地改价/售罄；t-dropdown-menu 替横滑 chip；t-sticky 分组吸顶</li>
+            <li><b>表单页</b>：33 个原生 picker → t-picker / t-date-time-picker，加「今天/昨天/本周」快捷</li>
+            <li><b>空态与骨架</b>：26 页 empty-state、18 页 skeleton 收敛到两个共享组件</li>
+          </ul>
+          <div class="gain">收益：核心路径屏数下降约 40%；首次交互（找商品→加购→收款）少两次滚动。</div>
+        </div>
+      </div>
+
+      <div class="ph">
+        <div class="ph-card" style="border-left-color:var(--paper-3)">
+          <div class="h"><span class="id" style="background:var(--muted)">P3</span><b>引擎：Skyline 子包灰度</b><span class="meta">评估后再定</span></div>
+          <p>只在 pkg-insight（报表/洞察，列表最重、交互最少）试点 <b>list-view + sticky-section</b>，验证收益后再谈全站。</p>
+          <ul>
+            <li>试点页：<code style="font-family:ui-monospace;font-size:11.5px">pkg-insight/report</code>、<code style="font-family:ui-monospace;font-size:11.5px">stock-flow</code> — 长列表 + 纯展示，回退成本最低</li>
+            <li>量化指标：首屏渲染耗时、滚动掉帧率、内存峰值，三项都要比 WebView 好 30% 以上才继续</li>
+          </ul>
+          <div class="risk">风险最高：Skyline 下自定义导航、部分组件不可用；一旦试点不达标就整包回退，不留半截。</div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ================= 不做 ================= -->
+  <section>
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">Non-goals</div>
+        <h2>明确不做的五件事</h2>
+      </div>
+    </div>
+    <div class="findings">
+      <div class="finding crit"><h3>不整体换 Vant / NutUI</h3><p>换库意味着 34 页重排 + 全部令牌重映射，收益是「组件更多」，而你的问题不是组件不够，是用得不对。</p></div>
+      <div class="finding crit"><h3>不让 TDesign 决定版式</h3><p>小票撕边、红印章、宋体数字、hero 灯箱是产品的记忆点。TDesign 只负责弹层、表单、手势、反馈这些「行为」。</p></div>
+      <div class="finding warnf"><h3>不做全站暗色反色</h3><p>现有 <code>.ui-dark</code> 是逐档调过的，反色会毁掉对比度治理成果。深色只跟随 <code>--td-*</code> 桥接层走。</p></div>
+      <div class="finding warnf"><h3>不上第三方图表库</h3><p>canvas 已于 v5.6 全量退役，纯 CSS 图表是本项目的正确路线，不因引入组件库而回退。</p></div>
+      <div class="finding"><h3>不一次性重写 34 页</h3><p>按「弹层 → 选择器 → 列表 → 引擎」分四批，每批独立可回滚、独立过门禁。</p></div>
+    </div>
+  </section>
+
+  <footer>
+    <div>千摊智脑 · UI 升级评估 · 基于 miniprogram/ 只读扫描 + 34 页渲染复跑</div>
+    <div>设计语言：鲜 · 晨光菜市 v5.8　|　组件底座：TDesign MiniProgram 1.18.0</div>
+  </footer>
+
+</div>
+</body>
+</html>
