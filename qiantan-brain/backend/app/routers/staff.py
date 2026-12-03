@@ -42,7 +42,7 @@ def _hash_pin(pin: str) -> str:
 
 
 def _is_hashed(stored: str | None) -> bool:
-    return bool(stored) and stored.startswith("$2")  # bcrypt 前缀
+    return stored is not None and stored.startswith("$2")  # bcrypt 前缀
 
 
 def _normalize_and_validate_pin(pin: str | None) -> str | None:
@@ -119,34 +119,50 @@ async def _resolve_operator_role(
     role = getattr(merchant, "_token_role", None) or "owner"
     staff_id: uuid.UUID | None = None
 
-    # 优先从 token 的 staff_id claim 取员工身份
+    # 优先从 token 的 staff_id claim 取员工身份（fail-closed：畸形/停用/不存在一律拒绝，
+    # 绝不退回 X-Staff-Id）
     token_staff_id = getattr(merchant, "_token_staff_id", None)
-    if token_staff_id:
+    if token_staff_id is not None:
+        if token_staff_id == "":
+            raise BizHTTPException(
+                status_code=401,
+                biz_code=ErrorCode.CREDENTIAL_INVALID,
+                detail="员工令牌身份标识无效",
+            )
         try:
             sid = uuid.UUID(str(token_staff_id))
-            staff = await db.get(StaffMember, sid)
-            if staff and staff.merchant_id == merchant.id and staff.is_active:
-                role = staff.role
-                staff_id = sid
-            else:
-                # 修复（F1）：token 携带 staff_id 但员工已停用/不存在/不属于此商户 → 拒绝。
-                # 原实现仅不进入 if 分支，role 仍保持 token 中的角色，权限残留。
-                raise BizHTTPException(
-                    status_code=403,
-                    biz_code=ErrorCode.PERMISSION_DENIED,
-                    detail="员工账号已停用或不存在",
-                )
-        except (ValueError, TypeError):
-            pass
-
-    # 兼容：X-Staff-Id 头（过渡方案，优先级低于 token claim）
-    if staff_id is None and request is not None:
+        except (ValueError, TypeError) as err:
+            raise BizHTTPException(
+                status_code=401,
+                biz_code=ErrorCode.CREDENTIAL_INVALID,
+                detail="员工令牌身份标识无效",
+            ) from err
+        staff = await db.get(StaffMember, sid)
+        if staff and staff.merchant_id == merchant.id and staff.is_active:
+            role = staff.role
+            staff_id = sid
+        else:
+            # 修复（F1）：token 携带 staff_id 但员工已停用/不存在/不属于此商户 → 拒绝。
+            # 原实现仅不进入 if 分支，role 仍保持 token 中的角色，权限残留。
+            raise BizHTTPException(
+                status_code=403,
+                biz_code=ErrorCode.PERMISSION_DENIED,
+                detail="员工账号已停用或不存在",
+            )
+    elif role == "owner" and request is not None:
+        # 兼容：仅当 token 无 staff_id 且本身为 owner 令牌时允许 X-Staff-Id 降权模拟普通员工，
+        # 禁止低权限 token 借助 X-Staff-Id 提权，亦禁止通过该头提权为管理员角色。
         staff_header = request.headers.get("X-Staff-Id")
         if staff_header:
             try:
                 sid = uuid.UUID(staff_header)
                 staff = await db.get(StaffMember, sid)
-                if staff and staff.merchant_id == merchant.id and staff.is_active:
+                if (
+                    staff
+                    and staff.merchant_id == merchant.id
+                    and staff.is_active
+                    and staff.role not in ("market_admin", "tenant_admin", "platform_admin")
+                ):
                     role = staff.role
                     staff_id = sid
             except ValueError:

@@ -244,6 +244,11 @@ async def test_confirm_purchase(client, db_session):
     )
     list_id = create_resp.json()["data"]["list_id"]
 
+    # B-06：legacy /confirm 已收紧为仅 confirmed/accepted/partial_arrival，
+    # draft 跳步 409；先走正规「确认下单」再验 legacy 直接入库能力。
+    ordered = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+    assert ordered.status_code == 200, ordered.text
+
     resp = await client.post(f"/api/v1/purchase/{list_id}/confirm", json={})
     assert resp.status_code == 200
     data = resp.json()
@@ -301,6 +306,10 @@ async def test_confirm_purchase_idempotent(client, db_session):
         json={"actual_qty": 15, "actual_unit_cost": 0.8},
     )
     assert put.status_code == 200
+
+    # B-06：先「确认下单」补齐状态，再验 legacy /confirm 的重复确认防护。
+    ordered = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+    assert ordered.status_code == 200, ordered.text
 
     # First confirm
     resp1 = await client.post(f"/api/v1/purchase/{list_id}/confirm", json={})

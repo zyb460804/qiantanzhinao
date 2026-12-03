@@ -343,6 +343,8 @@ def _normalize_money(text: str) -> str:
     # R2a: X块[汉字单数字] → X.Y 元（一块二 = 1.2；后随单位则不吞，见 R7）
     def _kuai_cn_single(m: re.Match) -> str:
         a = _token_value(m.group(1))
+        if a is None:
+            return m.group(0)
         b = float(CN_NUM_MAP.get(m.group(2), 0))
         return f"{_fmt_num(a + b * 0.1)}元"
 
@@ -355,6 +357,8 @@ def _normalize_money(text: str) -> str:
     # R2b: X块[阿拉伯单数字] → 仅当后面不是 数量单位/其他数字 才视作毛
     def _kuai_digit_single(m: re.Match) -> str:
         a = _token_value(m.group(1))
+        if a is None:
+            return m.group(0)
         return f"{_fmt_num(a + int(m.group(2)) * 0.1)}元"
 
     text = re.sub(
@@ -816,6 +820,8 @@ def _parse_single(text_in: str, product_names: list[str]) -> dict | None:
     # QA-19：第三位为模糊命中提示（非 None 时置信度打折并透传 warning）
     product, product_pos, fuzzy_hint = _extract_product(text, product_names)
     unit_cost, unit_price, neutral_price, price_spans = _extract_prices(text)
+    quantity: float | None
+    unit: str | None
     quantity, unit = _extract_quantity(text, product_pos, price_spans)
     # 「赚了50」是毛利不是收入（P0 西瓜话术实测）：利润短语不参与总额抽取，
     # 否则销售笔会被利润金额污染（销售 15 斤记成 50 元）。

@@ -51,6 +51,11 @@ from app.schemas.auth import (
     WechatLoginRequest,
 )
 from app.schemas.common import AnyResponse
+from app.schemas.preferences import (
+    prune_assignments,
+    validate_assignments,
+    validate_zones,
+)
 
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
@@ -446,8 +451,19 @@ async def logout(
 async def get_preferences(
     merchant: Merchant = Depends(get_current_merchant),
 ):
-    """获取当前商户的经营偏好设置（方言、营业时段、城市、风险偏好等）。"""
+    """获取当前商户的经营偏好设置（方言、营业时段、城市、风险偏好等）。
+
+    R2 G4：追加分区字典 zones 与 SKU 归属 zone_assignments。旧数据无这两个
+    键时给空值，前端分区筛选不生效；脏类型也降级为空值，绝不把非 list/dict
+    回显给客户端。
+    """
     prefs = merchant.preferences or {}
+    zones = prefs.get("zones")
+    if not isinstance(zones, list):
+        zones = []
+    zone_assignments = prefs.get("zone_assignments")
+    if not isinstance(zone_assignments, dict):
+        zone_assignments = {}
     return {
         "code": 0,
         "data": {
@@ -463,6 +479,9 @@ async def get_preferences(
             "merchant_city": prefs.get("merchant_city", "上海"),
             # 每日营收目标（0 = 未设置）。存 preferences JSON，无需单独建表。
             "daily_revenue_target": prefs.get("daily_revenue_target", 0),
+            # R2 G4：分区字典与 SKU 归属（preferences JSON 内，零新增表）。
+            "zones": zones,
+            "zone_assignments": zone_assignments,
         },
     }
 
@@ -474,7 +493,11 @@ async def update_preferences(
     db: AsyncSession = Depends(get_db),
     _role=Depends(require_role("owner", "manager")),
 ):
-    """更新当前商户的经营偏好设置。存入 merchant.preferences JSON 字段。"""
+    """更新当前商户的经营偏好设置。存入 merchant.preferences JSON 字段。
+
+    P-01（R5）：先在本事务内对商户行加 FOR UPDATE 行锁并重新加载最新
+    preferences，再基于锁内值做白名单增量合并，消除并发 PUT 丢更新。
+    """
     allowed_keys = {
         "voice_dialect",
         "business_hours",
@@ -483,17 +506,51 @@ async def update_preferences(
         "risk_profile",
         "merchant_city",
         "daily_revenue_target",
+        # R2 G4：分区字典 / SKU 归属（追加可选字段，旧请求零影响）。
+        "zones",
+        "zone_assignments",
     }
+    # ── P-01（R5）：事务内先锁商户行，再基于「锁内读到的最新 preferences」
+    # 做增量合并，消除并发 PUT 的 read-modify-write 丢更新 ──────────────────
+    # 商户 id 只取 get_current_merchant 已认证对象 merchant.id，
+    # 绝不信任请求体 / 请求头里的任何 merchant/tenant id。
+    #
+    # 双库行为（如实说明，不伪称两库都有锁）：
+    #   - PostgreSQL 生产库：SELECT ... FOR UPDATE 真实加行锁，把同一商户的
+    #     并发 PUT 串行化；锁等待结束后这条 SELECT 读到前一事务已提交的
+    #     最新 preferences，增写才不会覆盖对方刚保存的字段（PG 生效）。
+    #   - SQLite 开发/测试库：方言静默忽略 FOR UPDATE（无行锁），靠单连接
+    #     事务串行化；并发正确性由 PG 行锁保证，测试用顺序 / 事务交错的
+    #     read-modify-write 模拟验证语义，不伪造真实并发。
+    #
+    # execution_options(populate_existing=True)：强制用锁内 SELECT 的结果刷新
+    # identity map 中已由鉴权依赖 db.get 加载的 merchant 实例；否则即便 SQL
+    # 读到最新值，ORM 仍返回注入时的旧快照，合并照样丢更新。
+    locked = await db.scalar(
+        select(Merchant)
+        .where(Merchant.id == merchant.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if locked is None:
+        # 鉴权依赖已保证商户存在；无行可锁时须显式失败，不静默放行。
+        raise HTTPException(status_code=404, detail="商户不存在")
+
     # 必须拷贝：直接原地修改再赋回同一对象，SQLAlchemy 不会把 JSON 列标记为脏，
     # 导致「第二次修改偏好不落库」（daily target 用例已复现）。
-    current = dict(merchant.preferences or {})
+    current = dict(locked.preferences or {})
     # push_enabled 与 notification_enabled 互为别名，同时写入，兼容新旧客户端。
     if "push_enabled" in body or "notification_enabled" in body:
         enabled = bool(body.get("push_enabled", body.get("notification_enabled")))
         current["push_enabled"] = enabled
         current["notification_enabled"] = enabled
     for key in allowed_keys:
-        if key not in body or key in ("push_enabled", "notification_enabled"):
+        if key not in body or key in (
+            "push_enabled",
+            "notification_enabled",
+            "zones",
+            "zone_assignments",
+        ):
             continue
         if key == "daily_revenue_target":
             # 0 = 清除目标；上限与前端/金额口径一致（1000 万）
@@ -506,7 +563,38 @@ async def update_preferences(
             current[key] = target
         else:
             current[key] = body[key]
-    merchant.preferences = current
+
+    # R2 G4：分区字典 / SKU 归属校验。只在本请求显式提交这两个键时才触发，
+    # 旧请求（只含方言/城市/目标等）完全走原有路径，零回归。
+    # 租户隔离：数据只写 get_current_merchant 返回的 merchant.preferences，
+    # 绝不信任请求体里的任何 merchant/tenant id；写操作沿用原有
+    # require_role("owner", "manager") 门禁，未放宽。
+    if "zones" in body or "zone_assignments" in body:
+        effective_zones = body["zones"] if "zones" in body else current.get("zones", [])
+        effective_assignments = (
+            body["zone_assignments"]
+            if "zone_assignments" in body
+            else current.get("zone_assignments", {})
+        )
+        try:
+            zones_clean = validate_zones(effective_zones)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        valid_ids = {z["id"] for z in zones_clean}
+        try:
+            if "zone_assignments" in body:
+                # 客户端显式提交的指派：悬空引用一律 422。
+                assignments_clean = validate_assignments(effective_assignments, valid_ids)
+            else:
+                # 只改了 zones（如删分区）：旧指派里指向已删分区的项自动剔除，
+                # 保持库内数据自洽，不因历史悬空引用误报 422。
+                assignments_clean = prune_assignments(effective_assignments, valid_ids)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        current["zones"] = zones_clean
+        current["zone_assignments"] = assignments_clean
+
+    locked.preferences = current
     await db.commit()
     return {"code": 0, "data": current}
 

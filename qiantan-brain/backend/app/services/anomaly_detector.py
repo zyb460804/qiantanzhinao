@@ -32,8 +32,9 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import date
 from enum import Enum
+
+from app.core.timezone import cst_today
 
 
 # ── 异常类型枚举 ──────────────────────────────────────────────────
@@ -133,7 +134,7 @@ class AnomalyDetector:
             异常信号列表 (可能多个检测器同时检测到)
         """
         if current_date is None:
-            current_date = date.today().isoformat()
+            current_date = cst_today().isoformat()
 
         n = len(history)
         if n < self.config.min_data_points:
@@ -641,7 +642,7 @@ class AnomalyDetector:
         )
 
         return AnomalySignal(
-            date=date.today().isoformat(),
+            date=cst_today().isoformat(),
             product_name="",
             anomaly_type=AnomalyType.STOCKOUT_RISK,
             severity=severity,
@@ -683,7 +684,7 @@ class AnomalyDetector:
         )
 
         return AnomalySignal(
-            date=date.today().isoformat(),
+            date=cst_today().isoformat(),
             product_name="",
             anomaly_type=AnomalyType.OVERSTOCK,
             severity=severity,
@@ -708,7 +709,7 @@ class AnomalyDetector:
         lead_time_days: float = 1.0,
     ) -> AnomalyReport:
         """生成完整异常检测报告 (包含库存专项检查)。"""
-        today_str = date.today().isoformat()
+        today_str = cst_today().isoformat()
         signals = self.detect(history, current_value, product_name, today_str)
 
         # 库存专项

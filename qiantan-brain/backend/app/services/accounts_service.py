@@ -188,23 +188,41 @@ async def record_supplier_payment(
             affected_lists.add(row.purchase_list_id)
 
     # 采购单付款状态与实际核销金额同步，避免仅依赖供应商总余额推断。
-    for list_id in affected_lists:
-        plist = await db.get(PurchaseList, list_id)
-        if not plist:
-            continue
-        list_rows = (
+    # A2-05：进入循环前按 id 集合一次性批量预取 PurchaseList 与该批应付流水，
+    # 消除逐单 db.get(PurchaseList) / select(SupplierPayable) 的 N+1 往返；
+    # 纯读优化，金额核销 / paid_amount / payment_status 计算逻辑一律不变。
+    plist_map: dict[uuid.UUID, PurchaseList] = {}
+    payable_by_list: dict[uuid.UUID, list[SupplierPayable]] = {}
+    if affected_lists:
+        plist_map = {
+            p.id: p
+            for p in (
+                await db.execute(select(PurchaseList).where(PurchaseList.id.in_(affected_lists)))
+            )
+            .scalars()
+            .all()
+        }
+        for row in (
             (
                 await db.execute(
                     select(SupplierPayable).where(
                         SupplierPayable.merchant_id == merchant_id,
-                        SupplierPayable.purchase_list_id == list_id,
+                        SupplierPayable.purchase_list_id.in_(affected_lists),
                         SupplierPayable.direction == "purchase",
                     )
                 )
             )
             .scalars()
             .all()
-        )
+        ):
+            if row.purchase_list_id is not None:
+                payable_by_list.setdefault(row.purchase_list_id, []).append(row)
+
+    for list_id in affected_lists:
+        plist = plist_map.get(list_id)
+        if not plist:
+            continue
+        list_rows = payable_by_list.get(list_id, [])
         remaining = sum(
             (r.amount - (r.settled_amount or Decimal("0")) for r in list_rows), Decimal("0")
         )

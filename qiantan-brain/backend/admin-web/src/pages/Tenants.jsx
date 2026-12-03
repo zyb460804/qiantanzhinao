@@ -242,7 +242,8 @@ export default function Tenants() {
             style={{
               marginBottom: 12,
               padding: '8px 12px',
-              background: '#D8F7E9',
+              background: 'var(--ant-color-primary-bg)',
+              border: '1px solid var(--ant-color-primary-border)',
               borderRadius: 8,
               display: 'flex',
               alignItems: 'center',

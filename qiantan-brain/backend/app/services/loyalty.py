@@ -18,7 +18,8 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.error_codes import BizHTTPException, ErrorCode
@@ -48,10 +49,12 @@ def normalize_loyalty_settings(merchant: Merchant | None) -> dict:
     preferences["loyalty"] 缺失/字段缺失/类型漂移时逐字段回退默认值，
     保证收款累点主链路永不因坏配置中断。
     """
-    raw = {}
+    raw: dict = {}
     if merchant is not None:
         prefs = merchant.preferences or {}
-        raw = prefs.get("loyalty") if isinstance(prefs.get("loyalty"), dict) else {}
+        loyalty_cfg = prefs.get("loyalty")
+        if isinstance(loyalty_cfg, dict):
+            raw = loyalty_cfg
     merged = dict(DEFAULT_LOYALTY_SETTINGS)
     if raw:
         merged["enabled"] = bool(raw.get("enabled", DEFAULT_LOYALTY_SETTINGS["enabled"]))
@@ -73,18 +76,30 @@ async def get_or_create_ledger(
     db: AsyncSession, merchant_id: uuid.UUID, customer_name: str
 ) -> LoyaltyLedger:
     """取（或初始化）熟客点数余额行。调用方需要锁行时自行 with_for_update。"""
+    clean_name = customer_name.strip()
     ledger = (
         await db.execute(
             select(LoyaltyLedger).where(
                 LoyaltyLedger.merchant_id == merchant_id,
-                LoyaltyLedger.customer_name == customer_name,
+                LoyaltyLedger.customer_name == clean_name,
             )
         )
     ).scalar_one_or_none()
     if ledger is None:
-        ledger = LoyaltyLedger(merchant_id=merchant_id, customer_name=customer_name, points=0)
-        db.add(ledger)
-        await db.flush()
+        try:
+            async with db.begin_nested():
+                ledger = LoyaltyLedger(merchant_id=merchant_id, customer_name=clean_name, points=0)
+                db.add(ledger)
+                await db.flush()
+        except IntegrityError:
+            ledger = (
+                await db.execute(
+                    select(LoyaltyLedger).where(
+                        LoyaltyLedger.merchant_id == merchant_id,
+                        LoyaltyLedger.customer_name == clean_name,
+                    )
+                )
+            ).scalar_one()
     return ledger
 
 
@@ -92,7 +107,7 @@ async def earn_points_for_paid_order(
     db: AsyncSession,
     merchant_id: uuid.UUID,
     order_id: uuid.UUID,
-    customer_name: str,
+    customer_name: str | None,
     paid_amount: Decimal,
 ) -> dict | None:
     """收款成功后按实付累点（在订单同一事务内调用，随外层 commit 落库）。
@@ -100,8 +115,9 @@ async def earn_points_for_paid_order(
     返回 {"earned": int, "points": int}；功能关闭 / 无可累点 / 幂等命中时
     返回 None 或 earned=0，绝不抛异常阻断收款主链路。
     """
+    clean_name = (customer_name or "").strip()
     settings = await _get_settings(db, merchant_id)
-    if not settings["enabled"] or paid_amount <= 0 or not (customer_name or "").strip():
+    if not settings["enabled"] or paid_amount <= 0 or not clean_name:
         return None
     # 幂等预检：同订单已 earn 过（离线重放/重试）直接跳过
     existing = (
@@ -121,15 +137,15 @@ async def earn_points_for_paid_order(
         return None
 
     # 先 upsert 余额行再行锁（锁后累加，防并发双单少记）
-    await get_or_create_ledger(db, merchant_id, customer_name)
-    ledger = await _lock_ledger(db, merchant_id, customer_name)
+    await get_or_create_ledger(db, merchant_id, clean_name)
+    ledger = await _lock_ledger(db, merchant_id, clean_name)
     if ledger is None:  # pragma: no cover — 上一行刚 upsert 过，防御分支
-        ledger = await get_or_create_ledger(db, merchant_id, customer_name)
+        ledger = await get_or_create_ledger(db, merchant_id, clean_name)
     ledger.points = int(ledger.points) + earned
     db.add(
         LoyaltyEvent(
             merchant_id=merchant_id,
-            customer_name=customer_name,
+            customer_name=clean_name,
             order_id=order_id,
             delta=earned,
             balance_after=int(ledger.points),
@@ -138,6 +154,86 @@ async def earn_points_for_paid_order(
         )
     )
     return {"earned": earned, "points": int(ledger.points)}
+
+
+async def reverse_points_for_refund(
+    db: AsyncSession,
+    merchant_id: uuid.UUID,
+    order_id: uuid.UUID,
+    refund_amount: Decimal,
+    order_total: Decimal,
+    *,
+    is_full_refund: bool = False,
+) -> dict | None:
+    """订单退款时按比例扣回该笔订单已累计的集点（在退款同一事务内调用）。
+
+    - 使用 kind='expiry' + order_id=None + note 标记 `[order:<id>]` 避开
+      (merchant_id, order_id, kind) 唯一约束并满足 ck_loyalty_event_kind 校验；
+    - 支持多次部分退款累计扣回，总扣回不超过原 earn 点数且不将余额扣成负数。
+    """
+    if refund_amount <= 0 or order_total <= 0:
+        return None
+
+    earn_event = (
+        await db.execute(
+            select(LoyaltyEvent).where(
+                LoyaltyEvent.merchant_id == merchant_id,
+                LoyaltyEvent.order_id == order_id,
+                LoyaltyEvent.kind == "earn",
+            )
+        )
+    ).scalar_one_or_none()
+    if earn_event is None or int(earn_event.delta) <= 0:
+        return None
+
+    total_earned = int(earn_event.delta)
+    order_tag = f"[order:{order_id}]"
+    already_reversed_raw = (
+        await db.execute(
+            select(func.coalesce(func.sum(-LoyaltyEvent.delta), 0)).where(
+                LoyaltyEvent.merchant_id == merchant_id,
+                LoyaltyEvent.customer_name == earn_event.customer_name,
+                LoyaltyEvent.kind == "expiry",
+                LoyaltyEvent.note.contains(order_tag, autoescape=True),
+            )
+        )
+    ).scalar_one()
+    already_reversed = max(int(already_reversed_raw or 0), 0)
+    remaining_reversible = max(total_earned - already_reversed, 0)
+    if remaining_reversible <= 0:
+        return None
+
+    if is_full_refund or refund_amount >= order_total:
+        to_reverse = remaining_reversible
+    else:
+        proportional = int((Decimal(total_earned) * refund_amount) // order_total)
+        to_reverse = min(proportional, remaining_reversible)
+    if to_reverse <= 0:
+        return None
+
+    clean_name = earn_event.customer_name.strip()
+    ledger = await _lock_ledger(db, merchant_id, clean_name)
+    if ledger is None:
+        return None
+
+    current_points = max(int(ledger.points), 0)
+    actual_deduct = min(to_reverse, current_points)
+    if actual_deduct <= 0:
+        return None
+
+    ledger.points = int(ledger.points) - actual_deduct
+    db.add(
+        LoyaltyEvent(
+            merchant_id=merchant_id,
+            customer_name=clean_name,
+            order_id=None,
+            delta=-actual_deduct,
+            balance_after=int(ledger.points),
+            kind="expiry",
+            note=f"退款扣回积分 {order_tag}",
+        )
+    )
+    return {"reversed": actual_deduct, "points": int(ledger.points)}
 
 
 async def _lock_ledger(

@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Badge, Button, Card, Descriptions, Input, Modal, Table, Tabs, Tag } from 'antd'
 import { SafetyCertificateOutlined, FileProtectOutlined } from '@ant-design/icons'
 import PageHeader from '../components/PageHeader'
-import EmptyState from '../components/EmptyState'
+import EmptyState, { ErrorState } from '../components/EmptyState'
 import api from '../api/client'
 
 const resultTone = { pass: 'green', warn: 'orange', fail: 'red' }
@@ -11,15 +11,26 @@ const resultLabel = { pass: '合格', warn: '整改', fail: '不合格' }
 function InspectionsTable() {
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
-  const load = () =>
-    api
-      .get('/market-ops/inspections')
-      .then((res) => setItems(res?.data ?? res ?? []))
-      .catch(() => setItems([]))
-      .finally(() => setLoading(false))
-  useEffect(() => {
-    load()
+  // 错误态与空态分离：接口挂掉时如实显示「加载失败 + 重试」，不用「暂无巡检记录」
+  // 冒充（市场方会误判无巡检安排）
+  const [error, setError] = useState(null)
+  const fetchData = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await api.get('/market-ops/inspections')
+      setItems(res?.data ?? res ?? [])
+    } catch (err) {
+      setError(err?.response?.data?.detail || err?.message || '加载数据失败')
+    } finally {
+      setLoading(false)
+    }
   }, [])
+  useEffect(() => {
+    fetchData()
+  }, [fetchData])
+
+  if (error) return <ErrorState message={error} onRetry={fetchData} />
 
   return (
     <Table
@@ -45,7 +56,12 @@ function InspectionsTable() {
           render: (v) => <Tag color={resultTone[v] || 'default'}>{resultLabel[v] || v}</Tag>,
         },
         { title: '备注', dataIndex: 'notes', key: 'n', ellipsis: true },
-        { title: '时间', dataIndex: 'inspected_at', key: 'at', render: (v) => (v ? v.slice(0, 16).replace('T', ' ') : '—') },
+        {
+          title: '时间',
+          dataIndex: 'inspected_at',
+          key: 'at',
+          render: (v) => (v ? v.slice(0, 16).replace('T', ' ') : '—'),
+        },
       ]}
     />
   )
@@ -54,24 +70,27 @@ function InspectionsTable() {
 function ComplaintsTable() {
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
-  const [openCount, setOpenCount] = useState(0)
   const [resolving, setResolving] = useState(null)
   const [resolution, setResolution] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
-  const load = () =>
-    api
-      .get('/market-ops/complaints')
-      .then((res) => {
-        const list = res?.data ?? res ?? []
-        setItems(list)
-        setOpenCount(list.filter((x) => x.status === 'open').length)
-      })
-      .catch(() => setItems([]))
-      .finally(() => setLoading(false))
-  useEffect(() => {
-    load()
+  // 错误态与空态分离：接口挂掉时如实显示「加载失败 + 重试」，不用「暂无投诉工单」冒充
+  const [error, setError] = useState(null)
+  const fetchData = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await api.get('/market-ops/complaints')
+      setItems(res?.data ?? res ?? [])
+    } catch (err) {
+      setError(err?.response?.data?.detail || err?.message || '加载数据失败')
+    } finally {
+      setLoading(false)
+    }
   }, [])
+  useEffect(() => {
+    fetchData()
+  }, [fetchData])
 
   const submitResolve = async () => {
     if (!resolution.trim()) return
@@ -80,13 +99,15 @@ function ComplaintsTable() {
       await api.put(`/market-ops/complaints/${resolving.id}/resolve`, { resolution: resolution.trim() })
       setResolving(null)
       setResolution('')
-      load()
+      fetchData()
     } catch {
       /* 错误提示由 api client 统一处理 */
     } finally {
       setSubmitting(false)
     }
   }
+
+  if (error) return <ErrorState message={error} onRetry={fetchData} />
 
   return (
     <>
@@ -99,14 +120,21 @@ function ComplaintsTable() {
         locale={{ emptyText: <EmptyState description="暂无投诉工单" /> }}
         columns={[
           { title: '投诉人', dataIndex: 'complainant', key: 'who', width: 90 },
-          { title: '类型', dataIndex: 'complaint_type', key: 't', width: 100, render: (v) => <Tag color="blue">{v}</Tag> },
+          {
+            title: '类型',
+            dataIndex: 'complaint_type',
+            key: 't',
+            width: 100,
+            render: (v) => <Tag color="blue">{v}</Tag>,
+          },
           { title: '内容', dataIndex: 'description', key: 'd', ellipsis: true },
           {
             title: '状态',
             dataIndex: 'status',
             key: 's',
             width: 100,
-            render: (v) => (v === 'open' ? <Badge status="error" text="待处理" /> : <Badge status="success" text="已办结" />),
+            render: (v) =>
+              v === 'open' ? <Badge status="error" text="待处理" /> : <Badge status="success" text="已办结" />,
           },
           {
             title: '操作',
@@ -114,7 +142,15 @@ function ComplaintsTable() {
             width: 90,
             render: (_, r) =>
               r.status === 'open' ? (
-                <Button size="small" type="primary" ghost onClick={() => { setResolving(r); setResolution('') }}>
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  onClick={() => {
+                    setResolving(r)
+                    setResolution('')
+                  }}
+                >
                   处理
                 </Button>
               ) : null,

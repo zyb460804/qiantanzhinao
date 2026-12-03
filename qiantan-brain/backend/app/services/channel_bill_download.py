@@ -8,7 +8,7 @@ import json
 import secrets
 import time
 import zipfile
-from datetime import date, datetime
+from datetime import date
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlparse
@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 
 from app.config import Settings, settings
+from app.core.timezone import cst_now
 
 
 class ChannelBillDownloadError(RuntimeError):
@@ -159,7 +160,7 @@ async def download_alipay_bill(
         "format": "JSON",
         "charset": "utf-8",
         "sign_type": "RSA2",
-        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "timestamp": cst_now().strftime("%Y-%m-%d %H:%M:%S"),
         "version": "1.0",
         "biz_content": json.dumps(
             {"bill_type": "trade", "bill_date": bill_date.isoformat()},

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Query
@@ -11,6 +11,7 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.admin_permissions import DASHBOARD_READ, require_admin_permission
+from app.core.timezone import cst_day_bounds_utc, cst_month_bounds_utc, cst_today
 from app.database import get_db
 from app.models.merchant import Merchant
 from app.models.saas import Invoice, Plan, Subscription, Tenant, UsageRecord
@@ -81,8 +82,8 @@ async def get_dashboard_stats(db: AsyncSession = Depends(get_db)):
         select(func.count(Subscription.id)).where(Subscription.status == "active")
     )
 
-    # 今日用量
-    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    # 今日用量（按 CST 业务日与 UsageRecord.recorded_date 口径一致）
+    today = cst_today().isoformat()
     today_api_result = await db.execute(
         select(func.coalesce(func.sum(UsageRecord.value), 0)).where(
             UsageRecord.metric == "api_calls",
@@ -155,8 +156,7 @@ async def get_dashboard_analytics(
     db: AsyncSession = Depends(get_db),
 ):
     """Return platform usage and commercial trends for the admin dashboard."""
-    now = datetime.now(UTC)
-    today = now.date()
+    today = cst_today()
     start_date = today - timedelta(days=days - 1)
     month_start = today.replace(day=1).isoformat()
 
@@ -182,12 +182,21 @@ async def get_dashboard_analytics(
         for row in usage_result
     }
 
-    tenant_result = await db.execute(
-        select(func.date(Tenant.created_at), func.count(Tenant.id))
-        .where(Tenant.created_at >= datetime.combine(start_date, datetime.min.time()))
-        .group_by(func.date(Tenant.created_at))
+    day_keys = [(start_date + timedelta(days=offset)).isoformat() for offset in range(days)]
+    start_dt = cst_day_bounds_utc(start_date)[0]
+    day_ends = [
+        cst_day_bounds_utc(start_date + timedelta(days=offset))[1] for offset in range(days)
+    ]
+    tenant_bucket = case(
+        *[(Tenant.created_at < day_end, idx) for idx, day_end in enumerate(day_ends)],
+        else_=days - 1,
     )
-    tenants_by_date = {str(row[0]): int(row[1] or 0) for row in tenant_result}
+    tenant_result = await db.execute(
+        select(tenant_bucket.label("day_idx"), func.count(Tenant.id))
+        .where(Tenant.created_at >= start_dt, Tenant.created_at < day_ends[-1])
+        .group_by(tenant_bucket)
+    )
+    tenants_by_date = {day_keys[int(row[0])]: int(row[1] or 0) for row in tenant_result}
 
     trend = []
     for offset in range(days):
@@ -210,11 +219,12 @@ async def get_dashboard_analytics(
     )
     month_api_calls = month_usage.scalar()
 
+    month_start_utc, _ = cst_month_bounds_utc(today.year, today.month)
     month_paid_revenue = await db.scalar(
         select(func.coalesce(func.sum(Invoice.amount), 0)).where(
             Invoice.status == "paid",
             Invoice.paid_at.isnot(None),
-            Invoice.paid_at >= datetime.combine(today.replace(day=1), datetime.min.time()),
+            Invoice.paid_at >= month_start_utc,
         )
     )
     tenant_total = await db.scalar(select(func.count(Tenant.id))) or 0

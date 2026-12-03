@@ -52,6 +52,7 @@ from app.models.payment import (
 )
 from app.models.pos import DailySettlement, Payment, Reconciliation, SaleOrder, SaleOrderItem
 from app.models.preference import MerchantPreference
+from app.models.preorder import Preorder
 from app.models.product import ProductCategory
 from app.models.purchase import PurchaseItem, PurchaseList
 from app.models.push import NotificationLog, PushConsent
@@ -87,6 +88,7 @@ __all__ = [
     "SimulationRecord",
     "BatchLifecycle",
     "MerchantPreference",
+    "Preorder",
     "AuditLog",
     "AuthRevokedToken",
     "StocktakeSession",

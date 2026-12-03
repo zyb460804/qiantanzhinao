@@ -30,6 +30,9 @@ class SaleOrder(Base):
 
     __tablename__ = "sale_orders"
     __table_args__ = (
+        # A2-01：报表/日结按 merchant_id + created_at 时间窗过滤，复合索引
+        # 支撑范围扫描（与迁移 n2r3s4t5u6v7 同名，防模型/迁移漂移）。
+        sa.Index("ix_sale_orders_merchant_created_at", "merchant_id", "created_at"),
         sa.UniqueConstraint("merchant_id", "client_id", name="uq_sale_order_client_per_merchant"),
         # 顾客扫码自助单幂等：同商户同 client_request_id 只允许一张待确认/已确认单。
         # PG / SQLite 唯一约束均视 NULL 互不相等，POS 单该列为 NULL 不受影响。
@@ -64,6 +67,9 @@ class SaleOrder(Base):
     # 顾客侧下单幂等键（POST /customer/{stall_code}/orders 的 client_request_id）。
     # 仅自助单非空；唯一性见 uq_sale_order_customer_request_per_merchant。
     customer_request_id: Mapped[str | None] = mapped_column(sa.String(64), index=True)
+    # A3-02：顾客自助单签发时所用的摊位码（查单第二因子）。仅自助单写入；
+    # NULL 的历史订单保持旧查单行为（兼容存量，见迁移 n2r3s4t5u6v7）。
+    source_stall_code: Mapped[str | None] = mapped_column(sa.String(32), nullable=True)
     total_amount: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
     paid_amount: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
     refunded_amount: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=Decimal("0"))
@@ -87,7 +93,12 @@ class SaleOrderItem(Base):
     """销售订单行项目。"""
 
     __tablename__ = "sale_order_items"
-    __table_args__ = {"comment": "销售订单行项目：数量/单价/FIFO 成本，支持单品退款与回库"}
+    __table_args__ = (
+        # A2-01：按订单批量取行项目（订单详情/退款/日结明细）与商户+SKU 过滤。
+        sa.Index("ix_sale_order_items_order_id", "order_id"),
+        sa.Index("ix_sale_order_items_merchant_sku", "merchant_id", "sku_id"),
+        {"comment": "销售订单行项目：数量/单价/FIFO 成本，支持单品退款与回库"},
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
     order_id: Mapped[uuid.UUID] = mapped_column(
@@ -99,6 +110,11 @@ class SaleOrderItem(Base):
     sku_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, sa.ForeignKey("product_skus.id"))
     product_id: Mapped[int | None] = mapped_column(
         sa.Integer, sa.ForeignKey("product_categories.id")
+    )
+    # 规格收银（V6）：同 SKU 分级售卖（大果/精品）的成交规格。可空兼容历史行
+    # 与「按标准价直售」——为空即 SKU 默认价口径，报表与退款按原逻辑处理。
+    specification_id: Mapped[uuid.UUID | None] = mapped_column(
+        sa.Uuid, sa.ForeignKey("product_specifications.id")
     )
     quantity: Mapped[Decimal] = mapped_column(sa.Numeric(10, 2), nullable=False)
     unit: Mapped[str] = mapped_column(sa.String(20), nullable=False, default="斤")
@@ -118,6 +134,8 @@ class Payment(Base):
 
     __tablename__ = "payments"
     __table_args__ = (
+        # A2-01：日结按 merchant_id + created_at 窗口聚合收款流水。
+        sa.Index("ix_payments_merchant_created_at", "merchant_id", "created_at"),
         sa.CheckConstraint(
             "method IN ('cash','wechat','alipay','card','credit')",
             name="ck_payment_method",

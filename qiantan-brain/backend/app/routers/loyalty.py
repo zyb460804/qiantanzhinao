@@ -98,7 +98,7 @@ async def update_loyalty_settings(
 
 @router.get("", response_model=AnyResponse)
 async def list_loyalty(
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(50, ge=1, le=100),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):

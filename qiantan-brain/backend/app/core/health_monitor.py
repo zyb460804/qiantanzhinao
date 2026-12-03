@@ -12,17 +12,19 @@ from __future__ import annotations
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timezone import utc_now
 
 
 async def get_sync_dead_letter_count(db: AsyncSession, merchant_id: uuid.UUID | None = None) -> int:
-    """Count dead-letter events that are still pending, retrying, or permanently failed."""
+    """Count dead-letter events that are still pending, retrying, or failed."""
     from app.models.dead_letter import DeadLetterEvent
 
-    filters: list = [DeadLetterEvent.status.in_(["pending", "retrying", "permanent_failure"])]
+    filters: list = [
+        DeadLetterEvent.status.in_(["pending", "retrying", "failed", "permanent_failure"])
+    ]
     if merchant_id:
         filters.append(DeadLetterEvent.merchant_id == merchant_id)
     result = await db.execute(select(func.count(DeadLetterEvent.id)).where(*filters))
@@ -46,7 +48,7 @@ async def get_stale_devices(db: AsyncSession, threshold_hours: int = 1) -> int:
 async def get_db_connectivity(db: AsyncSession) -> bool:
     """Check database is reachable and responsive."""
     try:
-        await db.execute(select(func.count()).select_from(func.now()))
+        await db.execute(select(literal(1)))
         return True
     except Exception:
         return False

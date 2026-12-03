@@ -44,6 +44,8 @@ class SupplierPayable(Base):
             "direction IN ('purchase','payment')",
             name="ck_supplier_payable_direction",
         ),
+        # A2-01：日结 / 往来账按 merchant_id + created_at 窗口聚合。
+        sa.Index("ix_supplier_payables_merchant_created_at", "merchant_id", "created_at"),
         {"comment": "供应商应付账款流水：进货记应付、付款记核销，欠款余额由流水聚合得出"},
     )
 
@@ -89,6 +91,8 @@ class CustomerReceivable(Base):
             "direction IN ('charge','repay')",
             name="ck_customer_receivable_direction",
         ),
+        # A2-01：日结 / 客户流水按 merchant_id + created_at 窗口聚合。
+        sa.Index("ix_customer_receivables_merchant_created_at", "merchant_id", "created_at"),
         {"comment": "客户应收账款流水：赊账记应收、回款记核销（饭店/食堂等赊账客户）"},
     )
 

@@ -117,6 +117,7 @@ async def get_dashboard(
 @router.get("/inventory-mirror", response_model=AnyResponse)
 async def get_inventory_mirror(
     merchant_id: uuid.UUID = Depends(get_merchant_id),
+    _perm=Depends(require_permission("view_profit")),
     db: AsyncSession = Depends(get_db),
 ):
     """Inventory mirror: by-category bar chart + lifecycle heatmap data."""
@@ -251,6 +252,7 @@ async def get_inventory_mirror(
 @router.get("/business-mirror", response_model=AnyResponse)
 async def get_business_mirror(
     merchant_id: uuid.UUID = Depends(get_merchant_id),
+    _perm=Depends(require_permission("view_profit")),
     db: AsyncSession = Depends(get_db),
 ):
     """Business mirror: 7-day and 30-day daily sales/profit trends + customer price."""
@@ -287,6 +289,7 @@ async def get_business_mirror(
 @router.get("/risk-mirror", response_model=AnyResponse)
 async def get_risk_mirror(
     merchant_id: uuid.UUID = Depends(get_merchant_id),
+    _perm=Depends(require_permission("view_profit")),
     db: AsyncSession = Depends(get_db),
 ):
     """Risk radar chart data — all 6 dimensions calculated from real data."""

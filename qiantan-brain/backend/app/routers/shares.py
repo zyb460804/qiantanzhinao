@@ -133,11 +133,14 @@ async def list_helper_shares(
     # 过滤口径：?date= 单日；?from=&to= 区间（单边给另一边）；都缺省 → 今天。
     if day is not None:
         start = end = day
-    elif from_date is not None or to_date is not None:
-        start = from_date or to_date
-        end = to_date or from_date
+    elif from_date is not None and to_date is not None:
+        start, end = from_date, to_date
         if start > end:
             raise HTTPException(status_code=400, detail="起始日期不能晚于结束日期")
+    elif from_date is not None:
+        start = end = from_date
+    elif to_date is not None:
+        start = end = to_date
     else:
         start = end = cst_today()
 

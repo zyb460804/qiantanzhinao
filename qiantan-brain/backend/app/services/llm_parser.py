@@ -19,7 +19,7 @@ import math
 import re
 import time
 import uuid
-from collections import defaultdict
+from collections import OrderedDict
 
 import httpx
 
@@ -42,11 +42,17 @@ _MAX_TIME_HINT_CHARS = 20
 _MAX_TEXT_CHARS = 500
 _MAX_CATALOG_TERMS = 80
 
-_SYSTEM_PROMPT = """你是菜市场摊主记账口的解析器。把一段口语（可能带识别错字、方言、汉字数字）
+_SYSTEM_PROMPT = (
+    """你是菜市场摊主记账口的解析器。把一段口语（可能带识别错字、方言、汉字数字）
 拆成结构化流水，只输出 JSON，不要任何解释文字。
 
 输出格式（严格遵守，字段不得增删）：
-{"events":[{"event_type":"purchase|sale|waste|expense|credit","product":"商品标准名或null","product_word":"摊主原话里的商品词或null","quantity":数字或null,"unit":"斤|公斤|个|箱|袋|件|把|筐","unit_cost":进货单价或null,"unit_price":销售单价或null,"total_amount":该笔金额或null,"party_name":"客户或供应商名或null","is_credit":true|false,"is_repay":true|false,"time_hint":"昨天/上周等时间词原文或null"}]}
+{"events":[{"event_type":"purchase|sale|waste|expense|credit","product":"商品标准名或null","""
+    """"product_word":"摊主原话里的商品词或null","specification":"摊主提到的商品分级规格词"""
+    """（如 精品/大果/小份）或null","quantity":数字或null,"unit":"斤|公斤|个|箱|袋|件|把|筐","""
+    """"unit_cost":进货单价或null,"unit_price":销售单价或null,"total_amount":该笔金额或null,"""
+    """"party_name":"客户或供应商名或null","is_credit":true|false,"is_repay":true|false,"""
+    """"time_hint":"昨天/上周等时间词原文或null"}]}
 
 判定规则：
 1. 「进价/进货价/成本价/买价/拿货价」后面的数填 unit_cost；
@@ -61,7 +67,9 @@ _SYSTEM_PROMPT = """你是菜市场摊主记账口的解析器。把一段口语
 8. 「报损」不走这里；「坏了/扔了/烂了」记 waste，不要记成进货或销售。
 9. 数字照实抽取：原文没说的填 null。禁止编造数字，禁止为凑完整而猜测。
 10. 一次说多笔交易就输出多个 events，按说话顺序排列。
-11. 赊账/欠款/记账/挂账/月结等关键词命中（如「老王赊了20块」「赵老板赊了3斤白菜，15块」）
+11. 「精品」「大果」「小份」这类同一商品的分级词填 specification（照抄原词，
+    原文没有就填 null；不把规格词并进商品名）。
+12. 赊账/欠款/记账/挂账/月结等关键词命中（如「老王赊了20块」「赵老板赊了3斤白菜，15块」）
    或还钱（如「给老王还了50块」）时，event_type 用 credit：party_name 填客户名、
    total_amount 填金额、is_credit=true（欠款）或 is_repay=true（还款）。
    赊账句可以带商品：product/product_word/quantity/unit 照实填写，仅作描述
@@ -72,6 +80,7 @@ _SYSTEM_PROMPT = """你是菜市场摊主记账口的解析器。把一段口语
 输入：今天买了西瓜20斤，进价5毛一斤，卖了15斤，卖价1元一斤，剩余5斤，按照8毛一斤卖完了
 输出：{"events":[{"event_type":"purchase","product":"西瓜","product_word":"西瓜","quantity":20,"unit":"斤","unit_cost":0.5,"unit_price":null,"total_amount":null,"party_name":null,"is_credit":false,"is_repay":false,"time_hint":"今天"},{"event_type":"sale","product":"西瓜","product_word":"西瓜","quantity":15,"unit":"斤","unit_cost":null,"unit_price":1,"total_amount":null,"party_name":null,"is_credit":false,"is_repay":false,"time_hint":null},{"event_type":"sale","product":"西瓜","product_word":"西瓜","quantity":5,"unit":"斤","unit_cost":null,"unit_price":0.8,"total_amount":null,"party_name":null,"is_credit":false,"is_repay":false,"time_hint":null}]}
 """
+)
 
 
 def llm_ready() -> bool:
@@ -83,9 +92,11 @@ def llm_ready() -> bool:
 # 进程内存实现（定位与 core/rate_limiter.MemoryBackend 一致）：多 worker /
 # 多实例部署时各进程独立计数，实际放行量为 限额 × 进程数；需要全局精确
 # 限额时应改造为 Redis 集中式后端（参照 core/rate_limiter.py 的 RedisBackend）。
-_GUARD_CALLS: dict[str, list[float]] = defaultdict(list)  # 滑动窗口内的调用时间戳
-_GUARD_FAILS: dict[str, int] = defaultdict(int)  # 连续失败计数
-_GUARD_OPEN_UNTIL: dict[str, float] = {}  # 熔断打开的截止时刻（monotonic）
+_MAX_GUARD_ENTRIES = 10_000
+_GUARD_CALLS: OrderedDict[str, list[float]] = OrderedDict()  # 滑动窗口内的调用时间戳
+_GUARD_FAILS: OrderedDict[str, int] = OrderedDict()  # 连续失败计数
+_GUARD_FAIL_AT: dict[str, float] = {}  # 最近失败时刻（用于 TTL 清理）
+_GUARD_OPEN_UNTIL: OrderedDict[str, float] = OrderedDict()  # 熔断打开的截止时刻（monotonic）
 _RATE_WINDOW_SECONDS = 60.0
 
 
@@ -93,11 +104,48 @@ def _reset_guard() -> None:
     """清空频控/熔断状态。仅供测试隔离使用（生产无调用方）。"""
     _GUARD_CALLS.clear()
     _GUARD_FAILS.clear()
+    _GUARD_FAIL_AT.clear()
     _GUARD_OPEN_UNTIL.clear()
 
 
 def _guard_key(merchant_id) -> str:
     return str(merchant_id)
+
+
+def _purge_guard_entries(now: float) -> None:
+    """清理已过期的频控/熔断状态，防止多商户长尾运行内存无界增长。"""
+    for k, exp in list(_GUARD_OPEN_UNTIL.items()):
+        if now >= exp:
+            _GUARD_OPEN_UNTIL.pop(k, None)
+    for k in list(_GUARD_CALLS.keys()):
+        recent = [t for t in _GUARD_CALLS[k] if now - t < _RATE_WINDOW_SECONDS]
+        if recent:
+            _GUARD_CALLS[k] = recent
+        else:
+            _GUARD_CALLS.pop(k, None)
+    fail_ttl = max(_RATE_WINDOW_SECONDS, float(settings.llm_breaker_open_seconds))
+    for k in list(_GUARD_FAILS.keys()):
+        last_fail = _GUARD_FAIL_AT.get(k, 0.0)
+        if now - last_fail >= fail_ttl:
+            _GUARD_FAILS.pop(k, None)
+            _GUARD_FAIL_AT.pop(k, None)
+
+
+def _ensure_guard_capacity(
+    mapping: OrderedDict,
+    key: str,
+    now: float,
+    *,
+    on_evict=None,
+) -> None:
+    max_entries = max(1, _MAX_GUARD_ENTRIES)
+    if key in mapping or len(mapping) < max_entries:
+        return
+    _purge_guard_entries(now)
+    while len(mapping) >= max_entries:
+        evicted_key, _ = mapping.popitem(last=False)
+        if on_evict is not None:
+            on_evict(evicted_key)
 
 
 def _guard_allows(merchant_id) -> bool:
@@ -106,8 +154,11 @@ def _guard_allows(merchant_id) -> bool:
         return True
     key = _guard_key(merchant_id)
     now = time.monotonic()
-    if now < _GUARD_OPEN_UNTIL.get(key, 0.0):
-        return False
+    open_until = _GUARD_OPEN_UNTIL.get(key)
+    if open_until is not None:
+        if now < open_until:
+            return False
+        _GUARD_OPEN_UNTIL.pop(key, None)
     limit = settings.llm_rate_limit_per_minute
     if limit > 0:
         calls = [t for t in _GUARD_CALLS.get(key, []) if now - t < _RATE_WINDOW_SECONDS]
@@ -126,17 +177,21 @@ def _guard_admit(merchant_id) -> bool:
         return True
     key = _guard_key(merchant_id)
     now = time.monotonic()
-    open_until = _GUARD_OPEN_UNTIL.get(key, 0.0)
-    if now < open_until:
-        logger.warning(
-            "大模型兜底解析熔断打开中，跳过本次调用（merchant=%s，剩余 %.0f 秒）",
-            key,
-            open_until - now,
-        )
-        return False
+    open_until = _GUARD_OPEN_UNTIL.get(key)
+    if open_until is not None:
+        if now < open_until:
+            logger.warning(
+                "大模型兜底解析熔断打开中，跳过本次调用（merchant=%s，剩余 %.0f 秒）",
+                key,
+                open_until - now,
+            )
+            return False
+        _GUARD_OPEN_UNTIL.pop(key, None)
     limit = settings.llm_rate_limit_per_minute
     if limit > 0:
         calls = [t for t in _GUARD_CALLS.get(key, []) if now - t < _RATE_WINDOW_SECONDS]
+        if not calls:
+            _GUARD_CALLS.pop(key, None)
         if len(calls) >= limit:
             logger.warning(
                 "大模型兜底解析触发每商户频控，跳过本次调用（merchant=%s，限额 %d/分钟）",
@@ -145,7 +200,9 @@ def _guard_admit(merchant_id) -> bool:
             )
             return False
         calls.append(now)
+        _ensure_guard_capacity(_GUARD_CALLS, key, now)
         _GUARD_CALLS[key] = calls
+        _GUARD_CALLS.move_to_end(key)
     return True
 
 
@@ -155,23 +212,42 @@ def _guard_record_failure(merchant_id) -> None:
     if merchant_id is None:
         return
     key = _guard_key(merchant_id)
-    _GUARD_FAILS[key] += 1
+    now = time.monotonic()
+    fails = _GUARD_FAILS.get(key, 0) + 1
     threshold = settings.llm_breaker_fail_threshold
-    if threshold > 0 and _GUARD_FAILS[key] >= threshold:
-        _GUARD_OPEN_UNTIL[key] = time.monotonic() + settings.llm_breaker_open_seconds
-        _GUARD_FAILS[key] = 0
+    if threshold > 0 and fails >= threshold:
+        _ensure_guard_capacity(_GUARD_OPEN_UNTIL, key, now)
+        _GUARD_OPEN_UNTIL[key] = now + settings.llm_breaker_open_seconds
+        _GUARD_OPEN_UNTIL.move_to_end(key)
+        _GUARD_FAILS.pop(key, None)
+        _GUARD_FAIL_AT.pop(key, None)
         logger.warning(
             "大模型兜底解析连续失败达阈值，熔断打开 %d 秒（merchant=%s）",
             settings.llm_breaker_open_seconds,
             key,
         )
+    else:
+        _ensure_guard_capacity(
+            _GUARD_FAILS,
+            key,
+            now,
+            on_evict=lambda k: _GUARD_FAIL_AT.pop(k, None),
+        )
+        _GUARD_FAILS[key] = fails
+        _GUARD_FAILS.move_to_end(key)
+        _GUARD_FAIL_AT[key] = now
 
 
 def _guard_record_success(merchant_id) -> None:
     """成功一次即清零连续失败计数（半开恢复后首个成功即回到健康态）。"""
     if merchant_id is None:
         return
-    _GUARD_FAILS.pop(_guard_key(merchant_id), None)
+    key = _guard_key(merchant_id)
+    _GUARD_FAILS.pop(key, None)
+    _GUARD_FAIL_AT.pop(key, None)
+    open_until = _GUARD_OPEN_UNTIL.get(key)
+    if open_until is not None and time.monotonic() >= open_until:
+        _GUARD_OPEN_UNTIL.pop(key, None)
 
 
 def should_fallback(events: list[dict], merchant_id: str | uuid.UUID | None = None) -> bool:
@@ -251,6 +327,11 @@ def _coerce_event(raw: object, asr_text: str) -> dict | None:
     party_name = _sanitize_word(raw.get("party_name"), _MAX_PARTY_CHARS)
     product = _word(raw.get("product"), _MAX_PRODUCT_CHARS)
     product_word = _word(raw.get("product_word"), _MAX_PRODUCT_CHARS) or product
+    # 规格收银（V6）：模型报的分级词（精品/大果/小份）。反幻觉同商品口径：
+    # 原文找不到的规格词视为编造丢弃，规格映射交由 voice 层的规格索引完成。
+    spec_word = _sanitize_word(raw.get("specification"), 30)
+    if spec_word and spec_word not in asr_text:
+        spec_word = None
 
     # 反幻觉：模型给的商品名必须能在原文里找到（标准名或摊主原词任一命中），
     # 否则视为编造，丢回商品缺失由人补，绝不替摊主凭空记一个品项。
@@ -264,6 +345,7 @@ def _coerce_event(raw: object, asr_text: str) -> dict | None:
         # 费用不碰库存口径：商品/数量/单价一律清空，分类由本地词表决定
         quantity = unit = unit_cost = unit_price = None
         product = product_word = None
+        spec_word = None
         expense_category = detect_expense_category(asr_text)
         if total_amount is None:
             missing.append("amount")
@@ -278,6 +360,7 @@ def _coerce_event(raw: object, asr_text: str) -> dict | None:
         if bool(raw.get("is_repay")):
             quantity = unit = None
             product = product_word = None
+            spec_word = None
         if total_amount is None:
             missing.append("amount")
         if party_name is None:
@@ -320,6 +403,7 @@ def _coerce_event(raw: object, asr_text: str) -> dict | None:
         "event_type": event_type,
         "product": product,
         "product_word": product_word,
+        "specification_word": spec_word,
         "quantity": quantity,
         "unit": unit,
         "unit_cost": unit_cost,

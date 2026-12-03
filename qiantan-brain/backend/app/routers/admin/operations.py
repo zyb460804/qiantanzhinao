@@ -17,13 +17,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.admin_permissions import (
     AI_ACTION_READ,
     DASHBOARD_READ,
+    DEAD_LETTER_MANAGE,
     EXPORT_DATA,
+    MARKET_OPS_WRITE,
     TENANT_READ,
     require_admin_permission,
 )
 from app.core.admin_security import get_current_admin
 from app.core.audit import log_action
 from app.core.export import export_csv_response
+from app.core.timezone import cst_day_bounds_utc, cst_today, utc_now
 from app.database import get_db
 from app.models.admin_audit import AdminAuditLog
 from app.models.ai_action import AIAction
@@ -46,6 +49,11 @@ router = APIRouter(
 )
 
 DEVICE_HEARTBEAT_TIMEOUT = timedelta(hours=1)
+
+
+def _escape_like(value: str) -> str:
+    """转义 LIKE/ILIKE 通配符，避免 % / _ 被解释为通配匹配。"""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _device_status(device: Device, now: datetime) -> str:
@@ -181,11 +189,11 @@ async def get_aiops_stats(
     by_type = {row[0]: row[1] for row in type_result.fetchall()}
 
     # AI 问数计量（2026-10-24 新增）：advisor/ask 的 ai_ask 指标聚合
-    from datetime import date as _date
-
     from app.models.saas import UsageRecord
 
-    _today = _date.today().isoformat()
+    # R9：按 CST 业务日统计。服务器为 UTC 时 date.today() 会跨日错 8 小时，
+    # 与本项目统一 CST 口径（core/timezone.py）不一致。
+    _today = cst_today().isoformat()
     ai_ask_today = (
         await db.scalar(
             select(func.coalesce(func.sum(UsageRecord.value), 0)).where(
@@ -294,14 +302,14 @@ async def list_devices(
                 )
             )
     if search:
-        pattern = f"%{search}%"
+        pattern = f"%{_escape_like(search)}%"
         filters.append(
             or_(
-                Device.device_name.ilike(pattern),
-                Device.serial_number.ilike(pattern),
-                Device.firmware_version.ilike(pattern),
-                Merchant.name.ilike(pattern),
-                Tenant.name.ilike(pattern),
+                Device.device_name.ilike(pattern, escape="\\"),
+                Device.serial_number.ilike(pattern, escape="\\"),
+                Device.firmware_version.ilike(pattern, escape="\\"),
+                Merchant.name.ilike(pattern, escape="\\"),
+                Tenant.name.ilike(pattern, escape="\\"),
             )
         )
 
@@ -415,6 +423,7 @@ class TenantBatchExportRequest(BaseModel):
     ids: list[str] = Field(default_factory=list)
     search: str | None = None
     status: str | None = None
+    reason: str | None = None
 
 
 @router.post("/export/tenants/batch")
@@ -438,8 +447,13 @@ async def export_tenants_batch(
                 raise HTTPException(status_code=400, detail=f"无效的租户 ID: {raw_id}") from None
         filters.append(Tenant.id.in_(ids))
     if req.search:
-        pattern = f"%{req.search}%"
-        filters.append(or_(Tenant.name.ilike(pattern), Tenant.slug.ilike(pattern)))
+        pattern = f"%{_escape_like(req.search)}%"
+        filters.append(
+            or_(
+                Tenant.name.ilike(pattern, escape="\\"),
+                Tenant.slug.ilike(pattern, escape="\\"),
+            )
+        )
     if req.status:
         filters.append(Tenant.status == req.status)
 
@@ -458,6 +472,7 @@ async def export_tenants_batch(
             "ids_count": len(req.ids),
             "filter_search": req.search,
             "filter_status": req.status,
+            "reason": req.reason,
         },
         request=request,
     )
@@ -670,7 +685,7 @@ async def get_dashboard_activities(db: AsyncSession = Depends(get_db)):
         )
 
     # 本月 API 调用超过套餐 80% 的租户。
-    month_prefix = now.strftime("%Y-%m")
+    month_prefix = cst_today().strftime("%Y-%m")
     quota_result = await db.execute(
         select(
             Tenant,
@@ -800,9 +815,9 @@ async def get_monitoring_overview(
 
     now = datetime.now(UTC)
     now_naive = now.replace(tzinfo=None)
-    today = now.date()
+    today = cst_today()
     start_date = today - timedelta(days=days - 1)
-    start_datetime = datetime.combine(start_date, datetime.min.time())
+    start_datetime = cst_day_bounds_utc(start_date)[0]
     heartbeat_threshold = now_naive - DEVICE_HEARTBEAT_TIMEOUT
 
     db_ok = await get_db_connectivity(db)
@@ -853,17 +868,29 @@ async def get_monitoring_overview(
     device_stale = int(device_stale or 0)
     device_errors = int(device_errors or 0)
 
+    day_keys = [(start_date + timedelta(days=offset)).isoformat() for offset in range(days)]
+    day_ends = [
+        cst_day_bounds_utc(start_date + timedelta(days=offset))[1] for offset in range(days)
+    ]
+    ai_bucket = case(
+        *[(AIAction.created_at < day_end, idx) for idx, day_end in enumerate(day_ends)],
+        else_=days - 1,
+    )
     ai_result = await db.execute(
         select(
-            func.date(AIAction.created_at),
+            ai_bucket.label("day_idx"),
             func.count(AIAction.id),
             func.sum(case((AIAction.status == "failed", 1), else_=0)),
         )
-        .where(AIAction.created_at >= start_datetime)
-        .group_by(func.date(AIAction.created_at))
+        .where(
+            AIAction.created_at >= start_datetime,
+            AIAction.created_at < day_ends[-1],
+        )
+        .group_by(ai_bucket)
     )
     ai_by_date = {
-        str(row[0]): {"total": int(row[1] or 0), "failed": int(row[2] or 0)} for row in ai_result
+        day_keys[int(row[0])]: {"total": int(row[1] or 0), "failed": int(row[2] or 0)}
+        for row in ai_result
     }
     ai_action_total = sum(item["total"] for item in ai_by_date.values())
     ai_action_failed = sum(item["failed"] for item in ai_by_date.values())
@@ -1069,6 +1096,7 @@ async def list_dead_letters(
 async def retry_dead_letter(
     dead_letter_id: str,
     db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_admin_permission(DEAD_LETTER_MANAGE)),
 ) -> dict:
     """立即重放一条死信事件并返回真实结果（不再只是改状态等消费者）。
 
@@ -1097,6 +1125,7 @@ async def retry_dead_letter(
 async def resolve_dead_letter(
     dead_letter_id: str,
     db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_admin_permission(DEAD_LETTER_MANAGE)),
 ) -> dict:
     """将死信事件标记为已解决（人工豁免，不触发重放）。"""
     from uuid import UUID
@@ -1228,27 +1257,33 @@ async def list_stalls(
 
     市场方核心视角——按摊位管理，而非按租户。
     """
-    from datetime import date as _date
-
     from app.models.merchant import Merchant as _Merchant
     from app.models.saas import Plan as _Plan
     from app.models.saas import Subscription as _Sub
     from app.models.saas import Tenant as _Tenant
     from app.models.saas import UsageRecord as _Usage
 
-    _today = _date.today().isoformat()
+    # B-10：业务日口径统一为 CST（与 core/quota.py、operations.py 一致），
+    # 服务器为 UTC 时 _date.today() 与 CST 差 8 小时会跨日界错统 ai_ask_today。
+    _today = cst_today().isoformat()
     ai_today = (
         select(_Usage.tenant_id, func.sum(_Usage.value))
         .where(_Usage.metric == "ai_ask", _Usage.recorded_date == _today)
         .group_by(_Usage.tenant_id)
     )
-    ai_map = dict((await db.execute(ai_today)).all())
+    ai_map: dict[uuid.UUID, int] = {
+        row[0]: int(row[1] or 0) for row in (await db.execute(ai_today)).all()
+    }
 
     rows = (
         await db.execute(
             select(_Merchant, _Tenant.name, _Plan.name, _Sub.status)
             .outerjoin(_Tenant, _Merchant.tenant_id == _Tenant.id)
-            .outerjoin(_Sub, (_Sub.tenant_id == _Merchant.tenant_id) & (_Sub.status != "cancelled"))
+            .outerjoin(
+                _Sub,
+                (_Sub.tenant_id == _Merchant.tenant_id)
+                & (_Sub.status.in_(["trialing", "active", "past_due"])),
+            )
             .outerjoin(_Plan, _Sub.plan_id == _Plan.id)
             .order_by(_Merchant.created_at.desc())
             .limit(200)
@@ -1263,7 +1298,7 @@ async def list_stalls(
                 "tenant_name": tname,
                 "plan_name": pname,
                 "subscription_status": sstatus,
-                "ai_ask_today": int(ai_map.get(m.tenant_id, 0) or 0),
+                "ai_ask_today": ai_map.get(m.tenant_id, 0) if m.tenant_id else 0,
                 "is_active": m.is_active if hasattr(m, "is_active") else True,
             }
         )
@@ -1280,7 +1315,9 @@ async def admin_list_markets(
     from app.models.market import MarketMerchant as _MM
 
     stall_count = select(_MM.market_id, func.count(_MM.id)).group_by(_MM.market_id)
-    cnt_map = dict((await db.execute(stall_count)).all())
+    cnt_map: dict[uuid.UUID, int] = {
+        row[0]: int(row[1] or 0) for row in (await db.execute(stall_count)).all()
+    }
 
     rows = (await db.execute(select(_Market).order_by(_Market.created_at.desc()))).scalars().all()
     return {
@@ -1309,7 +1346,11 @@ async def admin_list_inspections(
 
     q = select(_MI).order_by(_MI.created_at.desc()).limit(100)
     if market_id:
-        q = select(_MI).where(_MI.market_id == market_id).order_by(_MI.created_at.desc()).limit(100)
+        try:
+            mid = uuid.UUID(market_id)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="无效的市场 ID") from None
+        q = select(_MI).where(_MI.market_id == mid).order_by(_MI.created_at.desc()).limit(100)
     rows = (await db.execute(q)).scalars().all()
     return {
         "code": 0,
@@ -1370,6 +1411,7 @@ async def admin_resolve_complaint(
     request: Request,
     admin=Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_admin_permission(MARKET_OPS_WRITE)),
 ):
     """处理投诉工单：status→resolved + 处理意见，写审计。"""
     from app.models.market import MarketComplaint as _MC
@@ -1384,7 +1426,6 @@ async def admin_resolve_complaint(
         raise HTTPException(status_code=404, detail="工单不存在")
     row.status = "resolved"
     row.resolution = body.resolution
-    await db.commit()
     await log_action(
         db,
         admin_id=admin.id,
@@ -1395,6 +1436,7 @@ async def admin_resolve_complaint(
         detail={"resolution": body.resolution},
         request=request,
     )
+    await db.commit()
     return {"code": 0, "data": {"id": str(cid), "status": "resolved"}}
 
 
@@ -1409,12 +1451,9 @@ async def notification_stats(
     db: AsyncSession = Depends(get_db),
 ):
     """推送下发健康度：近7日按状态/事件聚合 + 送达率。"""
-    from datetime import datetime as _dt
-    from datetime import timedelta as _td
-
     from app.models.push import NotificationLog as _NL
 
-    since = (_dt.utcnow() - _td(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+    since = utc_now() - timedelta(days=7)
     by_status_rows = (
         await db.execute(
             select(_NL.status, func.count(_NL.id))
@@ -1450,7 +1489,7 @@ async def notification_stats(
 @router.get("/notifications/logs")
 async def notification_logs(
     status: str | None = None,
-    limit: int = Query(50, ge=1, le=200),
+    limit: int = Query(50, ge=1, le=100),
     _perm=Depends(require_admin_permission(DASHBOARD_READ)),
     db: AsyncSession = Depends(get_db),
 ):

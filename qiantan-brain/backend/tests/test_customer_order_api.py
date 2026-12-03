@@ -18,13 +18,13 @@ from decimal import Decimal
 import pytest
 from tests.conftest import TEST_MERCHANT_ID
 
-
-OTHER_MERCHANT_ID = "00000000-0000-0000-0000-000000000002"
-
 from app.core.timezone import utc_now
 from app.models.catalog import ProductSKU
 from app.models.inventory import InventoryRecord
 from app.services.batch import create_batch
+
+
+OTHER_MERCHANT_ID = "00000000-0000-0000-0000-000000000002"
 
 
 async def _seed_stock(db_session, quantity: Decimal = Decimal("10")):

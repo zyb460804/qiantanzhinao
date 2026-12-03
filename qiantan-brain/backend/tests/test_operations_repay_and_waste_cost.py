@@ -255,3 +255,40 @@ class TestWasteCost:
             )
         assert record.unit_cost is None
         assert record.total_amount is None
+
+    async def test_waste_client_idempotency_key_replay(self, client, db_session):
+        """客户端带 idempotency_key：响应超时丢失后同键重发 → 预检重放原记录
+        （operations.py 幂等预检），不二次 FIFO 扣库存、不新增流水。
+        2026-11-14 ops 客户端接入幂等键（openWasteForm 生成、重试复用）的通路验证。"""
+        async with db_session() as session:
+            await create_batch(
+                session,
+                MID,
+                1,
+                "白菜",
+                "waste-idem-batch",
+                Decimal("10"),
+                unit_cost=Decimal("2.00"),
+            )
+            await session.commit()
+
+        payload = {"product_id": 1, "quantity": 5, "reason": "腐烂", "idempotency_key": "waste-client-001"}
+        res1 = await client.post("/api/v1/ops/waste", json=payload)
+        assert res1.status_code == 200, res1.text
+        res2 = await client.post("/api/v1/ops/waste", json=payload)
+        assert res2.status_code == 200, res2.text
+        assert "未重复扣库存" in res2.json()["message"]
+
+        async with db_session() as session:
+            records = (
+                (
+                    await session.execute(
+                        select(InventoryRecord).where(InventoryRecord.event_type == "waste")
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert len(records) == 1
+        assert records[0].idempotency_key == "waste-client-001"
+        assert float(abs(records[0].quantity)) == 5

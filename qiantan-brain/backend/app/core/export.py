@@ -4,23 +4,38 @@ from __future__ import annotations
 
 import csv
 import io
+import re
+from decimal import Decimal
 from typing import Any
 
 
 # 公式注入危险前缀（Excel/WPS 会解释这些开头的单元格为公式）
-_DANGEROUS_PREFIXES = ("=", "+", "-", "@")
+_DANGEROUS_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
 def _sanitize_cell(value: Any) -> str:
     """对单元格值进行公式注入防护。
 
-    以 =, +, -, @ 开头的单元格在 Excel/WPS 中可能被解释为公式。
+    以 =, +, -, @, \\t, \\r, \\n 开头（或前导空白后跟公式符号）的单元格
+    在 Excel/WPS 中可能被解释为公式。纯数值类型（含负数）豁免，其余
     在前导加单引号阻止公式解释，防止 CSV 注入攻击。
     """
-    s = str(value) if value is not None else ""
-    if s and s[0] in _DANGEROUS_PREFIXES:
+    if value is None:
+        return ""
+    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+        return str(value)
+    s = str(value)
+    if s and (s[0] in _DANGEROUS_PREFIXES or s.lstrip()[:1] in ("=", "+", "-", "@")):
         return "'" + s
     return s
+
+
+def _sanitize_filename(filename: str) -> str:
+    """清理导出文件名，防止响应头注入与路径穿越。"""
+    cleaned = re.sub(r'[\r\n"\\/]+', "_", str(filename or "")).strip()
+    if cleaned.lower().endswith(".csv"):
+        cleaned = cleaned[:-4]
+    return cleaned or "export"
 
 
 def export_csv(rows: list[dict[str, Any]], filename: str = "export") -> str:
@@ -64,11 +79,12 @@ def export_csv_response(
     """
     from fastapi.responses import StreamingResponse
 
-    csv_content = export_csv(rows, filename)
+    safe_filename = _sanitize_filename(filename)
+    csv_content = export_csv(rows, safe_filename)
     return StreamingResponse(
         iter([csv_content]),
         media_type="text/csv",
         headers={
-            "Content-Disposition": f"attachment; filename={filename}.csv",
+            "Content-Disposition": f'attachment; filename="{safe_filename}.csv"',
         },
     )

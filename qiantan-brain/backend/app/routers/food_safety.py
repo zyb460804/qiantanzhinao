@@ -12,7 +12,7 @@ import io
 import json
 import re
 import uuid
-from datetime import date, datetime, time, timedelta
+from datetime import timedelta
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
@@ -23,14 +23,15 @@ from app.config import settings
 from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.rate_limiter import check_trace_feedback_rate_limit
 from app.core.security import get_current_merchant
-from app.core.timezone import utc_now
+from app.core.timezone import cst_date_of_utc_naive, cst_day_bounds_utc, cst_today, utc_now
 from app.database import get_db
 from app.models.audit import AuditLog
 from app.models.batch import BatchLifecycle
 from app.models.catalog import ProductSKU
 from app.models.inventory import InventoryRecord
 from app.models.merchant import Merchant
-from app.routers.staff import require_permission
+from app.models.product import ProductCategory
+from app.routers.staff import _resolve_operator_role, require_permission
 from app.schemas.common import AnyResponse
 from app.services.batch import (
     destroy_batch,
@@ -42,6 +43,41 @@ from app.services.batch import (
 
 
 router = APIRouter(prefix="/api/v1/food-safety", tags=["food-safety"])
+
+
+async def _resolve_batch_product_name(db: AsyncSession, batch: BatchLifecycle) -> str | None:
+    """Resolve human-readable product name for a batch (SKU first, category fallback)."""
+    if batch.sku_id is not None:
+        sku = await db.get(ProductSKU, batch.sku_id)
+        if sku and sku.name:
+            return sku.name
+    if batch.product_id is not None:
+        product = await db.get(ProductCategory, batch.product_id)
+        if product and product.name:
+            return product.name
+    return None
+
+
+async def _find_batch_by_trace_code(
+    db: AsyncSession, trace_code: str
+) -> tuple[BatchLifecycle, dict] | None:
+    """精确匹配追溯码：先用 LIKE 缩小候选集，再解析 JSON 严格比对 trace_code 字段相等。
+
+    BE-012：避免 qr_data.contains(trace_code) 命中 JSON 结构子串（如 certificates / 2026-11-）。
+    """
+    result = await db.execute(
+        select(BatchLifecycle).where(BatchLifecycle.qr_data.contains(trace_code, autoescape=True))
+    )
+    for candidate in result.scalars().all():
+        if not candidate.qr_data:
+            continue
+        try:
+            parsed = json.loads(candidate.qr_data)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(parsed, dict) and parsed.get("trace_code") == trace_code:
+            return candidate, parsed
+    return None
 
 
 # ═══════════════════════════════════════════════════════════
@@ -66,7 +102,7 @@ async def list_batches(
                 select(BatchLifecycle)
                 .where(*filters)
                 .order_by(BatchLifecycle.purchase_date.desc())
-                .limit(min(limit, 200))
+                .limit(min(limit, 100))
             )
         )
         .scalars()
@@ -106,6 +142,10 @@ async def batch_trace(
     data = await get_batch_trace_data(db, batch_id, merchant.id)
     if not data:
         raise HTTPException(status_code=404, detail="批次不存在")
+    if not data.get("product_name"):
+        batch = await db.get(BatchLifecycle, batch_id)
+        if batch and batch.merchant_id == merchant.id:
+            data["product_name"] = await _resolve_batch_product_name(db, batch)
     return {"code": 0, "data": data}
 
 
@@ -114,6 +154,8 @@ async def generate_batch_qr(
     batch_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # BE-014：批次追溯二维码生成属写操作，与 record_inspection 同口径挂 record_waste 权限。
+    _perm=Depends(require_permission("record_waste")),
 ):
     """Generate and persist QR code data for a batch (section 4.13).
 
@@ -130,13 +172,19 @@ async def generate_batch_qr(
     if not trace_data:
         raise HTTPException(status_code=500, detail="无法生成追溯数据")
 
+    # BE-028：补齐真实 product_name 与 supplier_name，避免 qr_data 写入 None。
+    product_name = trace_data.get("product_name") or await _resolve_batch_product_name(db, batch)
+    supplier_name = (
+        trace_data.get("supplier_name") or trace_data.get("supplier") or batch.supplier_name
+    )
+
     # Build QR payload — public-safe subset (no cost data)
     trace_code = str(uuid.uuid4())
     qr_payload = {
         "trace_code": trace_code,
         "batch_label": batch.batch_label,
-        "product_name": trace_data.get("product_name"),
-        "supplier_name": trace_data.get("supplier_name"),
+        "product_name": product_name,
+        "supplier_name": supplier_name,
         "origin": trace_data.get("origin"),
         "purchase_date": trace_data.get("purchase_date"),
         "inspection_result": trace_data.get("inspection_result"),
@@ -192,20 +240,11 @@ async def lookup_trace(
     if not re.fullmatch(r"[A-Za-z0-9\-]{8,64}", trace_code):
         raise HTTPException(status_code=400, detail="追溯码格式无效")
 
-    # Search all batches for this trace_code in qr_data JSON（autoescape 转义 LIKE 通配符）
-    query = (
-        select(BatchLifecycle)
-        .where(BatchLifecycle.qr_data.contains(trace_code, autoescape=True))
-        .limit(1)
-    )
-    result = await db.execute(query)
-    batch = result.scalar_one_or_none()
-
-    if not batch:
+    # BE-012：先按 LIKE 缩小候选集，再解析 JSON 严格校验 data.get("trace_code") == trace_code
+    matched = await _find_batch_by_trace_code(db, trace_code)
+    if matched is None:
         raise HTTPException(status_code=404, detail="追溯码无效或已过期")
-
-    # Parse QR data
-    qr_data = json.loads(batch.qr_data) if batch.qr_data else {}
+    batch, qr_data = matched
 
     # Return public subset only — 诚实口径（对外虚假合规陈述修复）：
     # 检测/产地/冷链等字段只透传 qr_data 中真实记录的内容，缺失即返回 None，
@@ -256,16 +295,11 @@ async def trace_qr_image(
     if not re.fullmatch(r"[A-Za-z0-9\-]{8,64}", trace_code):
         raise HTTPException(status_code=400, detail="追溯码格式无效")
 
-    # 查找 batch（autoescape=True 转义 LIKE 通配符）
-    query = (
-        select(BatchLifecycle)
-        .where(BatchLifecycle.qr_data.contains(trace_code, autoescape=True))
-        .limit(1)
-    )
-    result = await db.execute(query)
-    batch = result.scalar_one_or_none()
-    if not batch:
+    # BE-012：解析 JSON 精确匹配 trace_code 字段，拒绝匹配 JSON 结构子串
+    matched = await _find_batch_by_trace_code(db, trace_code)
+    if matched is None:
         raise HTTPException(status_code=404, detail="追溯码无效")
+    batch, _qr_data = matched
 
     # 微信扫普通二维码打开小程序：二维码内容必须是已备案的 HTTPS URL，
     # 在 mp.weixin.qq.com「普通链接二维码」规则里指向本小程序 pages/trace/trace。
@@ -336,16 +370,11 @@ async def submit_consumer_trace_feedback(
     if not re.fullmatch(r"[A-Za-z0-9\-]{8,64}", trace_code):
         raise HTTPException(status_code=400, detail="追溯码格式无效")
 
-    # 反查批次 → 拿到批次归属商户（autoescape=True 转义 LIKE 通配符）
-    query = (
-        select(BatchLifecycle)
-        .where(BatchLifecycle.qr_data.contains(trace_code, autoescape=True))
-        .limit(1)
-    )
-    result = await db.execute(query)
-    batch = result.scalar_one_or_none()
-    if not batch:
+    # BE-012：反查批次时解析 JSON 精确匹配 trace_code 字段，避免命中 JSON 结构子串
+    matched = await _find_batch_by_trace_code(db, trace_code)
+    if matched is None:
         raise HTTPException(status_code=404, detail="追溯码无效，无法提交反馈")
+    batch, _qr_data = matched
 
     # 写入与商户反馈同一张表，便于商户在「我的-意见反馈」里统一查看。
     # 延迟导入避免循环依赖。
@@ -573,13 +602,14 @@ async def daily_checklist(
     db: AsyncSession = Depends(get_db),
 ):
     """Return daily food safety checklist with current status."""
-    # Expired batches
+    # Expired batches (BE-028: 排除已销毁/已召回/已报损批次)
     expired = (
         await db.execute(
             select(func.count(BatchLifecycle.id)).where(
                 BatchLifecycle.merchant_id == merchant.id,
                 BatchLifecycle.remaining_qty > 0,
                 BatchLifecycle.expiry_date < utc_now(),
+                BatchLifecycle.status.notin_(("destroyed", "recalled", "wasted")),
             )
         )
     ).scalar() or 0
@@ -690,60 +720,11 @@ async def affected_orders(
 # 市场办公室监管大屏 API
 # ═══════════════════════════════════════════════════════════
 
-# 演示序列：真实批次无快检记录的日期回退展示（挑战杯演示口径），
-# 有真实数据的日期一律以真实聚合为准（BUG-01：去硬编码假数据）。
-_DEMO_TREND_RATES = [99.1, 98.8, 99.5, 100.0, 99.2, 98.9, 99.6, 99.3, 100.0, 99.4, 98.7, 99.8, 99.5]
-_DEMO_CATEGORY = [
-    {
-        "category": "叶菜类",
-        "inspected": 420,
-        "pass_rate": 98.8,
-        "avg_inhibition": 8.2,
-        "risk_level": "正常",
-    },
-    {
-        "category": "茄果类",
-        "inspected": 286,
-        "pass_rate": 99.6,
-        "avg_inhibition": 4.1,
-        "risk_level": "极优",
-    },
-    {
-        "category": "根茎类",
-        "inspected": 215,
-        "pass_rate": 100.0,
-        "avg_inhibition": 2.3,
-        "risk_level": "极优",
-    },
-    {
-        "category": "瓜果类",
-        "inspected": 260,
-        "pass_rate": 99.8,
-        "avg_inhibition": 3.1,
-        "risk_level": "极优",
-    },
-    {
-        "category": "畜禽肉类",
-        "inspected": 165,
-        "pass_rate": 100.0,
-        "avg_inhibition": 0.5,
-        "risk_level": "极优",
-    },
-    {
-        "category": "水产豆制品",
-        "inspected": 142,
-        "pass_rate": 99.3,
-        "avg_inhibition": 4.8,
-        "risk_level": "正常",
-    },
-]
-_DEMO_ORIGIN = [
-    {"name": "寿光蔬菜合作社基地", "value": 42, "color": "#1b7a44"},
-    {"name": "洛川绿色果业基地", "value": 18, "color": "#d99a26"},
-    {"name": "崇明生态农业示范园", "value": 16, "color": "#2f6bc4"},
-    {"name": "本地菜农直采联合社", "value": 14, "color": "#7050b8"},
-    {"name": "其他现代农批集采", "value": 10, "color": "#64748b"},
-]
+# 监管大屏只出真实聚合。此前这里有一组「挑战杯演示口径」的回退数据
+# （_DEMO_TREND_RATES / _DEMO_CATEGORY / _DEMO_ORIGIN：98.8% 合格率、
+# 420 批抽检、「寿光蔬菜合作社基地」产地占比等），在没有真实批次的日期和维度
+# 被当作全市场快检态势展示给市场管理方；summary 里另有两项恒定写死的指标。
+# 这些都属于面向监管方的虚假合规统计，已全部移除：无数据如实留空（None / []）。
 _ORIGIN_COLORS = ["#1b7a44", "#d99a26", "#2f6bc4", "#7050b8", "#64748b"]
 
 
@@ -754,26 +735,32 @@ async def build_market_overview_data(db: AsyncSession, days: int) -> dict:
     worker），聚合为无租户过滤的全库口径。现在：
       - 路由层要求市场/租户/平台管理员角色（本函数不做鉴权，由调用方负责）；
       - days 由 Query(ge=1, le=90) 约束，range(days) 有界；
-      - 走势/分类/产地/告警改为真实批次聚合，无真实数据的日期才回退演示序列。
+      - 走势/分类/产地/告警一律为真实批次聚合；无数据的日期与维度如实留空
+        （pass_rate=None、列表为空），不回退任何演示序列。
     """
-    today = date.today()
-    window_start = datetime.combine(today - timedelta(days=days - 1), time.min)
+    # R9 / BE-028：走势窗口统一按 CST 业务日换算为 naive UTC（purchase_date 为 naive UTC）
+    today = cst_today()
+    window_start, _ = cst_day_bounds_utc(today - timedelta(days=days - 1))
 
-    # 真实聚合：窗口内按天统计批次总数与不合格数（参数绑定，无拼接 SQL）
-    real_by_day = {
-        str(d): (total or 0, fail or 0)
-        for d, total, fail in (
-            await db.execute(
-                select(
-                    func.date(BatchLifecycle.purchase_date).label("d"),
-                    func.count(BatchLifecycle.id),
-                    func.sum(case((BatchLifecycle.inspection_result == "fail", 1), else_=0)),
-                )
-                .where(BatchLifecycle.purchase_date >= window_start)
-                .group_by(func.date(BatchLifecycle.purchase_date))
-            )
-        ).all()
-    }
+    # 真实聚合：窗口内按 CST 业务日统计批次总数与不合格数（避免 UTC 日界偏移与方言差异）
+    batch_rows = (
+        await db.execute(
+            select(
+                BatchLifecycle.purchase_date,
+                BatchLifecycle.inspection_result,
+            ).where(BatchLifecycle.purchase_date >= window_start)
+        )
+    ).all()
+    real_by_day: dict[str, tuple[int, int]] = {}
+    for pdate, insp_res in batch_rows:
+        if pdate is None:
+            continue
+        day_key = cst_date_of_utc_naive(pdate).isoformat()
+        prev_total, prev_fail = real_by_day.get(day_key, (0, 0))
+        real_by_day[day_key] = (
+            prev_total + 1,
+            prev_fail + (1 if insp_res == "fail" else 0),
+        )
 
     trend = []
     real_total = real_fail = 0
@@ -782,39 +769,22 @@ async def build_market_overview_data(db: AsyncSession, days: int) -> dict:
         real_cnt, real_fail_cnt = real_by_day.get(day_date.isoformat(), (0, 0))
         real_total += real_cnt
         real_fail += real_fail_cnt
-        if real_cnt > 0:
-            rate = round((real_cnt - real_fail_cnt) / real_cnt * 100, 1)
-            trend.append(
-                {
-                    "date": day_date.strftime("%m-%d"),
-                    "full_date": day_date.isoformat(),
-                    "inspected_count": real_cnt,
-                    "pass_count": real_cnt - real_fail_cnt,
-                    "fail_count": real_fail_cnt,
-                    "pass_rate": rate,
-                    "avg_inhibition": None,  # 批次未录入抑制率，不伪造数值
-                }
-            )
-        else:
-            # 演示回退：该日无真实抽检记录
-            r = _DEMO_TREND_RATES[i % len(_DEMO_TREND_RATES)]
-            sc = max(1, int(real_total)) if real_total else 0
-            pass_cnt = int(sc * (r / 100.0))
-            trend.append(
-                {
-                    "date": day_date.strftime("%m-%d"),
-                    "full_date": day_date.isoformat(),
-                    "inspected_count": sc,
-                    "pass_count": pass_cnt,
-                    "fail_count": sc - pass_cnt,
-                    "pass_rate": r,
-                    "avg_inhibition": round(6.5 + (100.0 - r) * 3.2, 1),
-                }
-            )
+        trend.append(
+            {
+                "date": day_date.strftime("%m-%d"),
+                "full_date": day_date.isoformat(),
+                "inspected_count": real_cnt,
+                "pass_count": real_cnt - real_fail_cnt,
+                "fail_count": real_fail_cnt,
+                # 该日无抽检记录时合格率留空，不用演示序列填
+                "pass_rate": round((real_cnt - real_fail_cnt) / real_cnt * 100, 1)
+                if real_cnt
+                else None,
+                "avg_inhibition": None,  # 批次未录入抑制率，不伪造数值
+            }
+        )
 
-    base_pass_rate = (
-        99.4 if real_total == 0 else round((real_total - real_fail) / real_total * 100, 1)
-    )
+    base_pass_rate = round((real_total - real_fail) / real_total * 100, 1) if real_total else None
 
     # 分类拆解：批次 → SKU 品类分组真实聚合
     cat_rows = (
@@ -838,7 +808,7 @@ async def build_market_overview_data(db: AsyncSession, days: int) -> dict:
             "risk_level": "正常",
         }
         for cg, cnt, fl in cat_rows
-    ] or _DEMO_CATEGORY
+    ]
 
     # 产地分布：按批次产地真实聚合（TOP5）
     origin_rows = (
@@ -856,7 +826,7 @@ async def build_market_overview_data(db: AsyncSession, days: int) -> dict:
     origin_distribution = [
         {"name": name, "value": cnt, "color": _ORIGIN_COLORS[idx % len(_ORIGIN_COLORS)]}
         for idx, (name, cnt) in enumerate(origin_rows)
-    ] or _DEMO_ORIGIN
+    ]
 
     # 近期处置告警：真实不合格/锁定/销毁批次（TOP3）
     alert_rows = (
@@ -894,12 +864,32 @@ async def build_market_overview_data(db: AsyncSession, days: int) -> dict:
         for b, merchant_name in alert_rows
     ]
 
+    # 闭环处置率：窗口内快检不合格批次中，已锁定 / 召回 / 销毁的占比。
+    # 没有不合格批次时留空（此前恒定返回 100.0，与真实数据无关）。
+    fail_status_rows = (
+        (
+            await db.execute(
+                select(BatchLifecycle.status).where(
+                    BatchLifecycle.purchase_date >= window_start,
+                    BatchLifecycle.inspection_result == "fail",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    disposed_count = sum(1 for s in fail_status_rows if s in ("locked", "recalled", "destroyed"))
+    closed_loop_rate = (
+        round(disposed_count / len(fail_status_rows) * 100, 1) if fail_status_rows else None
+    )
+
     return {
         "summary": {
             "total_inspections": sum(item["inspected_count"] for item in trend),
             "overall_pass_rate": base_pass_rate,
-            "excellent_inhibition_rate": 94.8,
-            "closed_loop_disposal_rate": 100.0,
+            # 批次表未登记酶抑制率，没有真实数据来源：留空而不写死 94.8
+            "excellent_inhibition_rate": None,
+            "closed_loop_disposal_rate": closed_loop_rate,
             "active_stalls_covered": (
                 await db.execute(
                     select(func.count(func.distinct(BatchLifecycle.merchant_id))).where(
@@ -919,18 +909,19 @@ async def build_market_overview_data(db: AsyncSession, days: int) -> dict:
 
 @router.get("/market-overview", response_model=AnyResponse)
 async def market_food_safety_overview(
+    request: Request,
     days: int = Query(14, ge=1, le=90),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
     """农贸市场管理办公室大屏：全市场食品安全与农残快检合格率监管态势。
 
-    修复（BUG-01）：原实现完全无鉴权（匿名可拉全库跨租户聚合）且 days 无界
+    修复（BUG-01 / BE-013）：原实现完全无鉴权（匿名可拉全库跨租户聚合）且 days 无界
     （?days=1e9 触发 range 无界循环耗尽 CPU/内存）。现在：
-      - 必须登录且角色为市场/租户/平台管理员（大屏本就面向市场方）；
+      - 必须登录且经 DB 核验角色为市场/租户/平台管理员（大屏本就面向市场方）；
       - days 经 Query(ge=1, le=90) 校验，非法值 422。
     """
-    role = getattr(merchant, "_token_role", None) or "owner"
+    role, _ = await _resolve_operator_role(db, merchant, request)
     if role not in ("market_admin", "tenant_admin", "platform_admin"):
         raise BizHTTPException(
             status_code=403,

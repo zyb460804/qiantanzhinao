@@ -16,23 +16,13 @@ import {
   Typography,
   message,
 } from 'antd'
-import {
-  ArrowLeftOutlined,
-  ArrowRightOutlined,
-  CheckOutlined,
-  ShopOutlined,
-} from '@ant-design/icons'
+import { ArrowLeftOutlined, ArrowRightOutlined, CheckOutlined, ShopOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import api from '../api/client'
 import PageHeader from '../components/PageHeader'
 import EmptyState from '../components/EmptyState'
 
-const stepItems = [
-  { title: '组织信息' },
-  { title: '套餐试用' },
-  { title: '首个商户' },
-  { title: '确认开通' },
-]
+const stepItems = [{ title: '组织信息' }, { title: '套餐试用' }, { title: '首个商户' }, { title: '确认开通' }]
 
 const stepFields = [
   ['name', 'slug', 'contact_email', 'contact_phone'],
@@ -83,10 +73,7 @@ export default function Onboarding() {
     }
   }, [])
 
-  const selectedPlan = useMemo(
-    () => plans.find((plan) => plan.id === values.plan_id),
-    [plans, values.plan_id],
-  )
+  const selectedPlan = useMemo(() => plans.find((plan) => plan.id === values.plan_id), [plans, values.plan_id])
 
   const next = async () => {
     try {
@@ -226,7 +213,10 @@ export default function Onboarding() {
 
           <div hidden={current !== 1}>
             {plans.length === 0 && !loadingPlans ? (
-              <EmptyState description="暂无可用套餐" action={<Button onClick={() => navigate('/plans')}>管理套餐</Button>} />
+              <EmptyState
+                description="暂无可用套餐"
+                action={<Button onClick={() => navigate('/plans')}>管理套餐</Button>}
+              />
             ) : (
               <Row gutter={16}>
                 <Col xs={24} md={16}>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Button, Card, Col, Row, Select, Space, Table, Tag, Typography } from 'antd'
+import { Button, Card, Col, Row, Select, Space, Table, Tag, Typography, theme } from 'antd'
 import {
   ApiOutlined,
   AppstoreOutlined,
@@ -71,6 +71,7 @@ function MetricCard({ title, value, hint, icon, tone = 'green', onClick }) {
 }
 
 export default function Dashboard() {
+  const { token } = theme.useToken()
   const navigate = useNavigate()
   const [range, setRange] = useState(7)
   const [stats, setStats] = useState(null)
@@ -256,7 +257,7 @@ export default function Dashboard() {
                       <stop offset="100%" stopColor={BLUE} stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 4" vertical={false} stroke="#E8ECEA" />
+                  <CartesianGrid strokeDasharray="3 4" vertical={false} stroke={token.colorBorderSecondary} />
                   <XAxis dataKey="date" tickFormatter={(value) => value.slice(5)} />
                   <YAxis yAxisId="usage" tickFormatter={compact} width={48} />
                   <YAxis yAxisId="tenant" orientation="right" allowDecimals={false} width={28} />

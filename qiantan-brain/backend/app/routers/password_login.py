@@ -82,7 +82,17 @@ async def password_login(
     await db.commit()
     await db.refresh(merchant)
 
-    merchants = await _list_merchant_choices(db, merchant.wechat_openid, merchant.id)
+    if merchant.wechat_openid:
+        merchants = await _list_merchant_choices(db, merchant.wechat_openid, merchant.id)
+    else:
+        merchants = [
+            {
+                "merchant_id": str(merchant.id),
+                "name": merchant.name,
+                "role": "owner",
+                "is_current": True,
+            }
+        ]
     token = create_access_token(merchant.id, merchant.role, openid=merchant.wechat_openid)
     return AnyResponse(
         code=0,

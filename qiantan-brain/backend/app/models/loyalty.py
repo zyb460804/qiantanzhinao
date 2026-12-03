@@ -28,6 +28,8 @@ class LoyaltyLedger(Base):
     __tablename__ = "loyalty_ledger"
     __table_args__ = (
         sa.UniqueConstraint("merchant_id", "customer_name", name="uq_loyalty_ledger_per_merchant"),
+        sa.Index("ix_loyalty_ledger_merchant_id", "merchant_id"),
+        sa.Index("ix_loyalty_ledger_merchant_points", "merchant_id", "points"),
         {"comment": "熟客集点余额：customer_name 粒度的当前点数（与赊账/熟客雷达同源身份）"},
     )
 
@@ -61,6 +63,8 @@ class LoyaltyEvent(Base):
             "kind IN ('earn','redeem','expiry')",
             name="ck_loyalty_event_kind",
         ),
+        sa.Index("ix_loyalty_events_merchant_id", "merchant_id"),
+        sa.Index("ix_loyalty_events_merchant_customer", "merchant_id", "customer_name"),
         {"comment": "熟客集点流水：收款累点/用点抵扣/过期清零，按订单幂等"},
     )
 

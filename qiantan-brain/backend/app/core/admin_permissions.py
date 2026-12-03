@@ -64,6 +64,11 @@ AI_ACTION_APPROVE = "ai_action.approve"
 # Admin management
 ADMIN_MANAGE = "admin.manage"
 
+# Operations center writes (B-02)：死信重放/豁免与投诉处理属运营写操作，
+# 仅 super_admin / ops_admin 持有；auditor / support_admin 等只读角色不得写。
+DEAD_LETTER_MANAGE = "dead_letter.manage"
+MARKET_OPS_WRITE = "market_ops.write"
+
 # Audit
 AUDIT_READ = "audit.read"
 
@@ -96,6 +101,8 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         AI_ACTION_APPROVE,
         ADMIN_MANAGE,
         AUDIT_READ,
+        DEAD_LETTER_MANAGE,
+        MARKET_OPS_WRITE,
     },
     "ops_admin": {
         DASHBOARD_READ,
@@ -108,6 +115,8 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         AI_ACTION_READ,
         AI_ACTION_APPROVE,
         AUDIT_READ,
+        DEAD_LETTER_MANAGE,
+        MARKET_OPS_WRITE,
     },
     "billing_admin": {
         DASHBOARD_READ,

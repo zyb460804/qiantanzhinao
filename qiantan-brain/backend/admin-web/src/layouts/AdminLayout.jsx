@@ -81,7 +81,12 @@ const menuGroups = [
     label: '运维',
     icon: <FundProjectionScreenOutlined />,
     children: [
-      { key: '/monitoring', label: '运维监控', icon: <FundProjectionScreenOutlined />, permission: PERMISSIONS.DASHBOARD_READ },
+      {
+        key: '/monitoring',
+        label: '运维监控',
+        icon: <FundProjectionScreenOutlined />,
+        permission: PERMISSIONS.DASHBOARD_READ,
+      },
       { key: '/push-monitor', label: '推送监控', icon: <SendOutlined />, permission: PERMISSIONS.DASHBOARD_READ },
     ],
   },
@@ -127,10 +132,14 @@ export default function AdminLayout() {
   const [collapsed, setCollapsed] = useState(false)
 
   useEffect(() => {
+    document.documentElement.dataset.theme = darkMode ? 'dark' : 'light'
     try {
       localStorage.setItem(DARK_MODE_KEY, String(darkMode))
     } catch {
       /* ignore */
+    }
+    return () => {
+      document.documentElement.dataset.theme = 'light'
     }
   }, [darkMode])
 
@@ -162,9 +171,7 @@ export default function AdminLayout() {
   const visibleMenuItems = menuGroups
     .map((group) => ({
       ...group,
-      children: group.children.filter((item) =>
-        hasPermission(item.permission, admin.role, admin.permissions),
-      ),
+      children: group.children.filter((item) => hasPermission(item.permission, admin.role, admin.permissions)),
     }))
     .filter((group) => group.children.length > 0)
 
@@ -201,6 +208,7 @@ export default function AdminLayout() {
       theme={{
         algorithm: darkMode ? theme.darkAlgorithm : theme.defaultAlgorithm,
         token: darkMode ? brandTokens : { ...brandTokens, ...antdLightTokens },
+        cssVar: true,
       }}
     >
       <Layout className="admin-shell">
@@ -248,9 +256,7 @@ export default function AdminLayout() {
           </Header>
           <Content className="admin-content">
             <Outlet />
-            <div className="admin-footer">
-              千摊智脑 · 菜市场数字化操作系统 —— 摊主端小程序 × 市场端运营台
-            </div>
+            <div className="admin-footer">千摊智脑 · 菜市场数字化操作系统 —— 摊主端小程序 × 市场端运营台</div>
           </Content>
         </Layout>
       </Layout>

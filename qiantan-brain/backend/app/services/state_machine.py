@@ -29,6 +29,15 @@ def validate_tenant_transition(from_status: str, to_status: str, entity_name: st
 
 # ── 订阅状态 ────────────────────────────────────────────
 
+# B-08（部分修复 / 显式标注悬空状态）：suspended 目前在模型枚举注释、
+# partial unique index（uq_one_active_sub 仅含 trialing/active/past_due）与
+# 全部写入路径中都缺失（worker.py:140 写的是 Tenant.status，不是 Subscription），
+# 是「定义层可达、运行层不可达」的悬空状态：外部若写入会绕开唯一约束。
+# 本轮不删除该分支、也不改 DB 索引枚举：删除会破坏既有契约测试
+# test_admin_saas_api.py::test_activate_trialing_subscription_and_conflict_409
+# （以 suspended 订阅作为可 activate 前置验证冲突检查）；完整补齐（DB 唯一
+# 索引枚举 + 写入路径 + 停服逻辑）超出本轮范围。此处仅把风险显式钉住：
+# 新增任何写入路径时必须同步模型枚举与 uq_one_active_sub 的 where 枚举。
 SUBSCRIPTION_TRANSITIONS: dict[str, set[str]] = {
     "trialing": {"active", "canceled", "expired"},
     "active": {"past_due", "canceled"},

@@ -271,19 +271,30 @@ class TestVoidEditReceivables:
     async def test_void_repay_log_returns_balance_to_pre_repay_state(self, client, db_session):
         """回款记录 void → 该语音单往来账净额归零，余额回到回款前状态。
 
-        只有回款流水时余额为负（相当于预收）；void 写入反向 charge 抵销
-        回款，余额恢复为 0 —— 而不是凭空产生一笔应收。
+        BE-022 之后回款不得写穿欠款本（没有欠款时 confirm 直接 400），所以
+        先记一笔同额赊账把欠款做出来，再回款冲平；void 回款单时写入反向
+        charge 抵销这笔回款，余额恢复为回款前的欠款额 —— 既不凭空多出
+        应收，也不波及同一客户的其他往来账。
         """
         await _purchase_stock(client)
+        credit_log_id = await _seed_voice_log(
+            db_session, _credit_sale_event(total=50, party="老李饭店")
+        )
+        credit_confirm = await client.post(
+            "/api/v1/voice/confirm", json={"voice_log_id": str(credit_log_id)}
+        )
+        assert credit_confirm.status_code == 200
+        assert float(await _customer_balance(db_session, "老李饭店")) == 50.0
+
         log_id = await _seed_voice_log(db_session, _repay_event(total=50))
         confirm = await client.post("/api/v1/voice/confirm", json={"voice_log_id": str(log_id)})
         assert confirm.status_code == 200
-        assert float(await _customer_balance(db_session, "老李饭店")) == -50.0
+        assert float(await _customer_balance(db_session, "老李饭店")) == 0.0
 
         void = await client.post(f"/api/v1/voice/{log_id}/void", json={"reason": "重复记账"})
         assert void.status_code == 200
 
-        assert float(await _customer_balance(db_session, "老李饭店")) == 0.0
+        assert float(await _customer_balance(db_session, "老李饭店")) == 50.0
         receivables = await _fetch_receivables(db_session)
         reversal = [r for r in receivables if r.idempotency_key == f"voice:{log_id}:void:charge"]
         assert len(reversal) == 1

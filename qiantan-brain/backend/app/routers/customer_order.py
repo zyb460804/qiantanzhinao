@@ -3,7 +3,8 @@
 一期定位（诚实贴合地摊场景）：自助选单 + 摊主当面收款。不引入线上支付、
 不做桌台概念——顾客免登录浏览当日在售菜单、提交『待确认订单』（不扣库存
 不动资金），摊主端 POS 确认后才消耗批次库存并转入既有 /pay 收款流程；
-拒绝则整单作废（确认前未扣库存，无需回补）。
+拒绝/取消则整单作废：确认前（pending_confirm）无需回补，确认后未付款的
+pending 单（B-01）按确认逆操作完整回补批次与库存流水。
 
 端点分两组：
 - public_router（prefix /api/v1/customer，无鉴权）：菜单浏览、提交待确认单、
@@ -11,7 +12,8 @@
   利润字段（avg_cost/unit_cost 不出参），无售价的商品不下发（不做
   avg_cost*1.3 估算——估算价依赖成本，同样不外露）。
 - pos_router（prefix /api/v1/pos，商户鉴权）：自助单待确认列表、确认（扣
-  库存转 pending 走既有收款）、拒绝（作废释放预占）。
+  库存转 pending 走既有收款）、拒绝/取消（pending_confirm 直接作废释放
+  预占；pending 已扣库存单回补批次与流水后置 cancelled）。
 
 库存口径复用 app/routers/pos.py 的 FIFO 消耗语义：预占校验与确认扣减都用
 consume_batches_fifo_costed 的批次过滤（仅 sellable/near_expiry、sku 过滤 +
@@ -48,6 +50,7 @@ from app.models.pos import SaleOrder, SaleOrderItem
 from app.models.product import ProductCategory
 from app.routers.inventory import get_current_inventory
 from app.routers.pos import _generate_order_no, _resolve_product_map, _resolve_sku_map
+from app.routers.staff import require_permission, require_role
 from app.schemas.common import AnyResponse
 from app.services.settlement_guard import ensure_settlement_open
 
@@ -385,7 +388,9 @@ async def get_customer_menu(
     }
 
 
-def _customer_order_data(order: SaleOrder, *, duplicate: bool = False) -> dict:
+def _customer_order_data(
+    order: SaleOrder, *, duplicate: bool = False, items: list[dict] | None = None
+) -> dict:
     status_label = {
         "pending_confirm": "待摊主确认",
         "cancelled": "摊主未接单",
@@ -403,10 +408,35 @@ def _customer_order_data(order: SaleOrder, *, duplicate: bool = False) -> dict:
         "status": order.status,
         "status_label": status_label,
         "total_amount": float(order.total_amount),
+        # 商品明细：顾客核对「买了什么、几斤」；售罄被拒时也能定位问题商品。
+        # 只含售价/数量口径，成本字段不出公开端（模块头约束）。
+        "items": items or [],
         "note": order.note,
         "created_at": order.created_at.isoformat() if order.created_at else None,
         "duplicate": duplicate,
     }
+
+
+async def _customer_order_items_payload(db: AsyncSession, order: SaleOrder) -> list[dict]:
+    """订单行明细（与摊主侧 customer-pending 列表同字段口径，不含成本）。"""
+    rows = (await db.scalars(select(SaleOrderItem).where(SaleOrderItem.order_id == order.id))).all()
+    product_ids = {row.product_id for row in rows if row.product_id is not None}
+    product_map = await _resolve_product_map(db, product_ids) if product_ids else {}
+    return [
+        {
+            "product_id": row.product_id,
+            "product_name": (
+                product_map[row.product_id].name
+                if row.product_id is not None and row.product_id in product_map
+                else "商品"
+            ),
+            "quantity": float(row.quantity),
+            "unit": row.unit,
+            "unit_price": float(row.unit_price) if row.unit_price is not None else None,
+            "total_amount": float(row.total_amount) if row.total_amount is not None else None,
+        }
+        for row in rows
+    ]
 
 
 @public_router.post("/{stall_code}/orders", response_model=AnyResponse)
@@ -430,7 +460,8 @@ async def create_customer_order(
     )
     existing = await db.scalar(idem_query)
     if existing:
-        return {"code": 0, "data": _customer_order_data(existing, duplicate=True)}
+        items = await _customer_order_items_payload(db, existing)
+        return {"code": 0, "data": _customer_order_data(existing, duplicate=True, items=items)}
 
     product_ids = {item.product_id for item in body.items}
     product_map = await _resolve_product_map(db, product_ids)
@@ -444,14 +475,30 @@ async def create_customer_order(
         raise HTTPException(status_code=400, detail="所选商品已下架或不存在，请刷新菜单重选")
 
     menu = await _load_menu_items(db, merchant_id)
-    menu_by_pid = {it["product_id"]: it for it in menu["items"]}
+    menu_by_key: dict[tuple[int, uuid.UUID | None], dict] = {}
+    menu_by_pid: dict[int, dict] = {}
+    for it in menu["items"]:
+        pid = it["product_id"]
+        it_sku_id = _as_uuid(it.get("sku_id"))
+        menu_by_key[(pid, it_sku_id)] = it
+        menu_by_pid.setdefault(pid, it)
 
-    # 先全量校验（在售 / 有配置售价 / 库存预占校验），再写单，杜绝半写状态。
+    # 先全量校验（在售 / 有配置售价 / 按 (product_id, sku_id) 聚合后的库存预占校验），
+    # 再写单，杜绝重复行超卖与半写状态。
     plan: list[dict] = []
     gross_total = Decimal("0")
+    requested_qty_by_key: dict[tuple[int, uuid.UUID | None], Decimal] = {}
+    key_meta: dict[tuple[int, uuid.UUID | None], tuple[str, str]] = {}
     for item in body.items:
         product = product_map[item.product_id]
-        menu_item = menu_by_pid.get(item.product_id)
+        if item.sku_id is not None:
+            menu_item = menu_by_key.get((item.product_id, item.sku_id))
+            if menu_item is None:
+                fallback_item = menu_by_pid.get(item.product_id)
+                if fallback_item and _as_uuid(fallback_item.get("sku_id")) is None:
+                    menu_item = fallback_item
+        else:
+            menu_item = menu_by_pid.get(item.product_id)
         if not menu_item:
             raise HTTPException(status_code=400, detail=product.name + "今日已售罄或未上架")
         qty = item.quantity.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -475,18 +522,9 @@ async def create_customer_order(
             effective_sku_id = item.sku_id
         elif menu_item.get("sku_id"):
             effective_sku_id = uuid.UUID(str(menu_item["sku_id"]))
-        available = await _available_quantity(db, merchant_id, item.product_id, effective_sku_id)
-        if available < qty:
-            raise BizHTTPException(
-                status_code=409,
-                biz_code=ErrorCode.INSUFFICIENT_STOCK,
-                detail=(
-                    product.name
-                    + "已售罄或库存不足，剩余"
-                    + str(available)
-                    + str(menu_item["unit"])
-                ),
-            )
+        stock_key = (product.id, effective_sku_id)
+        requested_qty_by_key[stock_key] = requested_qty_by_key.get(stock_key, Decimal("0")) + qty
+        key_meta.setdefault(stock_key, (product.name, str(menu_item["unit"])))
         line_total = (qty * price).quantize(Decimal("0.01"))
         gross_total += line_total
         plan.append(
@@ -500,12 +538,24 @@ async def create_customer_order(
             }
         )
 
+    for (pid, sku_id), total_req_qty in requested_qty_by_key.items():
+        available = await _available_quantity(db, merchant_id, pid, sku_id)
+        if available < total_req_qty:
+            prod_name, unit_label = key_meta[(pid, sku_id)]
+            raise BizHTTPException(
+                status_code=409,
+                biz_code=ErrorCode.INSUFFICIENT_STOCK,
+                detail=(prod_name + "已售罄或库存不足，剩余" + str(available) + unit_label),
+            )
+
     order = SaleOrder(
         merchant_id=merchant_id,
         order_no=_generate_order_no(),
         status="pending_confirm",
         source="customer",
         customer_request_id=body.client_request_id,
+        # A3-02：落签发码，查单时作为第二因子（历史 NULL 单保持旧行为）。
+        source_stall_code=stall_code,
         note=_sanitize_display_name(body.note) or None,
     )
     db.add(order)
@@ -520,7 +570,8 @@ async def create_customer_order(
         )
         existing = await db.scalar(idem_query)
         if existing:
-            return {"code": 0, "data": _customer_order_data(existing, duplicate=True)}
+            items = await _customer_order_items_payload(db, existing)
+            return {"code": 0, "data": _customer_order_data(existing, duplicate=True, items=items)}
         raise
 
     for row in plan:
@@ -540,7 +591,8 @@ async def create_customer_order(
     order.total_amount = gross_total.quantize(Decimal("0.01"))
     await db.commit()
     await db.refresh(order)
-    return {"code": 0, "data": _customer_order_data(order)}
+    items = await _customer_order_items_payload(db, order)
+    return {"code": 0, "data": _customer_order_data(order, items=items)}
 
 
 @public_router.get("/{stall_code}/orders/{order_id}", response_model=AnyResponse)
@@ -550,13 +602,13 @@ async def get_customer_order_status(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """顾客查下单结果（商户 + 订单号限定，防枚举；只回状态相关字段）。
+    """顾客查下单结果（商户 + 订单号 + 签发码限定，防枚举；只回状态相关字段）。
 
-    BUG-039：stall_code 仅经 _require_active_stall 解析出 merchant_id，
-    并未作为订单查询条件（订单上未记录签发码）。即持同商户任一有效码 +
-    已知 order_id 即可查询该订单；order_id 为 UUID 不可枚举，风险有限。
-    此处修正 docstring 口径与实现一致。若需真正「码值+订单号双重限定」，
-    须在下单时落库签发 stall_code 并在查询加该条件（涉及迁移，另行评估）。
+    A3-02（修复 BUG-039）：下单时已在 SaleOrder.source_stall_code 落签发码，
+    查单时若该列非空则要求与路径 stall_code 匹配——持同商户其它有效码 +
+    已知 order_id 不再能查询他人订单。为兼容存量，``source_stall_code`` 为
+    NULL 的历史订单保持旧行为（仅商户 + 订单号 + source 限定），不破坏现有
+    前端查单。不匹配一律 404（不泄露订单是否存在）。
     """
     await _hit_rate_limit(
         _menu_rate_key(request, stall_code), MENU_RATE_MAX, MENU_RATE_WINDOW_SECONDS
@@ -570,7 +622,11 @@ async def get_customer_order_status(
     order = await db.scalar(status_query)
     if not order:
         raise HTTPException(status_code=404, detail="订单不存在")
-    return {"code": 0, "data": _customer_order_data(order)}
+    # A3-02：第二因子——新单校验签发码；NULL 历史单跳过（旧行为）。
+    if order.source_stall_code is not None and order.source_stall_code != stall_code:
+        raise HTTPException(status_code=404, detail="订单不存在")
+    items = await _customer_order_items_payload(db, order)
+    return {"code": 0, "data": _customer_order_data(order, items=items)}
 
 
 # ---------------------------------------------------------------------------
@@ -582,6 +638,8 @@ async def get_customer_order_status(
 async def list_customer_pending_orders(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # A3-03：顾客端敏感操作补角色门禁（reset 另收窄到 owner/manager）。
+    _perm=Depends(require_permission("credit_sale")),
 ):
     """摊主端『自助单』待确认列表（含行明细与商品名，供一键确认前核对）。"""
     pending_query = select(SaleOrder).where(
@@ -648,6 +706,8 @@ async def confirm_customer_order(
     order_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # A3-03：顾客端敏感操作补角色门禁（reset 另收窄到 owner/manager）。
+    _perm=Depends(require_permission("credit_sale")),
 ):
     """摊主确认自助单：扣批次库存（FIFO）→ 转 pending 走既有 /pay 收款流程。"""
     # 锁序：Merchant 行锁（日结守卫）最先，再订单行锁，再批次（见 settlement_guard）。
@@ -706,6 +766,13 @@ async def confirm_customer_order(
                     f"可售{consumed}{item.unit}。可拒绝该单后按实际库存重开"
                 ),
             )
+        cost_complete = consumed > 0 and consumption["missing_cost_quantity"] == 0
+        fifo_unit_cost = (
+            (consumption["total_cost"] / consumed).quantize(Decimal("0.01"))
+            if cost_complete
+            else None
+        )
+        item.unit_cost = fifo_unit_cost
         db.add(
             InventoryRecord(
                 merchant_id=merchant.id,
@@ -713,7 +780,7 @@ async def confirm_customer_order(
                 sku_id=item.sku_id,
                 quantity=-item.quantity,
                 unit=item.unit,
-                unit_cost=None,
+                unit_cost=fifo_unit_cost,
                 unit_price=item.unit_price,
                 total_amount=item.total_amount,
                 event_type="sale",
@@ -741,8 +808,21 @@ async def reject_customer_order(
     order_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # A3-03：顾客端敏感操作补角色门禁（reset 另收窄到 owner/manager）。
+    _perm=Depends(require_permission("credit_sale")),
 ):
-    """摊主拒绝自助单：作废释放预占（确认前未扣库存，直接 cancelled 即释放）。"""
+    """摊主拒绝/取消自助单（B-01：复用现有端点解出 pending 死角）。
+
+    - ``pending_confirm``（摊主确认前，未扣库存）：直接置 cancelled 释放预占，
+      保持旧行为。
+    - ``pending``（已确认、已按 FIFO 扣批次库存并写了 sale 流水、但顾客未付款
+      跑单）：此前 DELETE/退款/拒绝三条路径全 409，是不可逆死角。此处按
+      ``confirm_customer_order`` 的逆操作完整回滚——逐行回补批次余量、冲销
+      该单写入的 sale 库存流水，再置 cancelled，使账实回到确认前状态。
+
+    前端被要求复用现有端点，故在 customer-reject 内放宽状态前置条件并补回滚，
+    不新增端点：``POST /api/v1/pos/orders/{order_id}/customer-reject``。
+    """
     # 与取消挂单同口径：日结 close 窗口内不得改变业务状态（N8）。
     await ensure_settlement_open(db, merchant.id)
     reject_query = (
@@ -753,18 +833,46 @@ async def reject_customer_order(
     order = await db.scalar(reject_query)
     if not order:
         raise HTTPException(status_code=404, detail="订单不存在")
-    if order.status != "pending_confirm" or order.source != "customer":
+    if order.status not in ("pending_confirm", "pending") or order.source != "customer":
         raise BizHTTPException(
             status_code=409,
             biz_code=ErrorCode.STATE_CONFLICT,
-            detail=f"该单不是待确认的自助单（当前状态: {order.status}）",
+            detail=f"该单不是可拒绝/取消的自助单（当前状态: {order.status}）",
         )
+
+    rolled_back = order.status == "pending"
+    if rolled_back:
+        # 与 confirm_customer_order 对称：confirm 逐行扣批次 + 写 sale 流水，
+        # 这里逐行回补批次 + 删除对应 sale 流水（幂等键逐字一致）。
+        # 用 rollback_batch_on_void（sale void 语义）按 reverse-FIFO 把余量
+        # 精确回补到被消耗的原批次，避免 return_to_batches 在 sku_id 与无主
+        # 批次不匹配时创建 surplus 新批次；随后冲销该 sale 流水。
+        from app.core.idempotency import short_idem_key
+        from app.services.batch import rollback_batch_on_void
+
+        items = (
+            await db.scalars(select(SaleOrderItem).where(SaleOrderItem.order_id == order.id))
+        ).all()
+        for item in items:
+            if item.product_id is None:
+                continue
+            sale_key = short_idem_key("sale-customer", order.id, item.id)
+            sale_record = await db.scalar(
+                select(InventoryRecord).where(
+                    InventoryRecord.merchant_id == merchant.id,
+                    InventoryRecord.idempotency_key == sale_key,
+                )
+            )
+            if sale_record is not None:
+                await rollback_batch_on_void(db, merchant.id, item.product_id, sale_record)
+                await db.delete(sale_record)
+
     order.status = "cancelled"
     await db.commit()
     return {
         "code": 0,
-        "message": "已拒绝该自助单",
-        "data": {"order_id": str(order.id), "status": "cancelled"},
+        "message": "已取消该自助单并回补库存" if rolled_back else "已拒绝该自助单",
+        "data": {"order_id": str(order.id), "status": "cancelled", "rolled_back": rolled_back},
     }
 
 
@@ -809,15 +917,25 @@ async def _get_or_create_stall_code(db: AsyncSession, merchant_id: uuid.UUID) ->
 async def get_stall_code(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # A3-03：顾客端敏感操作补角色门禁（reset 另收窄到 owner/manager）。
+    _perm=Depends(require_permission("credit_sale")),
 ):
-    """摊主查当前点单码（首次访问自动签发；is_active=False 的历史码不返回）。"""
+    """摊主查当前点单码（首次访问自动签发；is_active=False 的历史码不返回）。
+
+    qr_url（2026-11-14 补充）：CUSTOMER_QR_BASE_URL 已配置时下发「备案 H5 前缀
+    ?code=<码>」完整 URL，供客户端海报等前端绘图场景编码真实入口；未配置时为
+    None —— 客户端据此拒绝生成任何占位域名二维码（fail-closed，同 qr-image
+    端点 503 口径），杜绝「QT-假码 + 假域名」海报被打印出去。
+    """
     stall = await _get_or_create_stall_code(db, merchant.id)
+    qr_base = (settings.customer_qr_base_url or "").rstrip("/")
     return {
         "code": 0,
         "data": {
             "code": stall.code,
             "is_active": bool(stall.is_active),
             "created_at": stall.created_at.isoformat() if stall.created_at else None,
+            "qr_url": (qr_base + "?code=" + stall.code) if qr_base else None,
         },
     }
 
@@ -826,6 +944,9 @@ async def get_stall_code(
 async def reset_stall_code(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # A3-03：重置点单码会让全部已投放二维码失效，属高影响破坏性操作，
+    # 收窄到 owner/manager（收银员等角色即使有 credit_sale 也不得执行）。
+    _perm=Depends(require_role("owner", "manager")),
 ):
     """轮换点单码：旧行立即停用（旧海报扫码失效），签发新码。"""
     old_rows = await db.scalars(
@@ -863,6 +984,8 @@ async def reset_stall_code(
 async def get_stall_code_qr_image(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # A3-03：顾客端敏感操作补角色门禁（reset 另收窄到 owner/manager）。
+    _perm=Depends(require_permission("credit_sale")),
 ):
     """返回摊位点单二维码 PNG（内容 = 备案 H5 规则前缀 ?code=<stall_code>）。
 

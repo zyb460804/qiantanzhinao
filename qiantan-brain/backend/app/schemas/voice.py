@@ -143,6 +143,8 @@ class VoiceConfirmData(BaseModel):
     quantity: DecimalNum
     unit: str
     total_amount: DecimalNum
+    # V6 规格收银：确认回显成交规格（None=按 SKU 标准价）
+    specification: dict | None = None
     # FIFO 实际消耗数量（Decimal）；原 list 声明与路由返回值不符，
     # 销售确认一旦真正扣批次就会触发 ResponseValidationError。
     consumed_from_batches: DecimalNum | None = None

@@ -342,7 +342,7 @@ export default function Subscriptions() {
               ]}
             />
           </Form.Item>
-          <Form.Item name="auto_renew" label="自动续费" valuePropName="checked">
+          <Form.Item name="auto_renew" label="自动续费" rules={[{ required: true }]}>
             <Select
               options={[
                 { value: true, label: '开启' },

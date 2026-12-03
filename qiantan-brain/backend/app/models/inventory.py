@@ -18,6 +18,8 @@ class InventoryRecord(Base):
             "idempotency_key",
             name="uq_inventory_idempotency_per_merchant",
         ),
+        # A2-01：COGS / 日结 / 报表按 merchant_id + event_time 窗口聚合。
+        sa.Index("ix_inventory_records_merchant_event_time", "merchant_id", "event_time"),
         {"comment": "库存流水账：入库/出库/报损/盘点调整每一笔，含幂等键、撤销与冲正，余额靠聚合"},
     )
 
@@ -32,6 +34,12 @@ class InventoryRecord(Base):
     # 账本真正挂在 SKU 上，category 仅保留兼容。可空以兼容旧数据，
     # 新写入必须尽量由 sku_service.resolve_sku_id 解析并填充。
     sku_id: Mapped[uuid.UUID | None] = mapped_column(sa.Uuid, sa.ForeignKey("product_skus.id"))
+    # 规格收银（V6）：流水关联的规格（大果/精品）。库存一期仍按 SKU 总量口径
+    # 不分规格（不加扣减维度），该列只服务报表的规格销量/销售额占比；
+    # 可空兼容历史行与无规格事件。
+    specification_id: Mapped[uuid.UUID | None] = mapped_column(
+        sa.Uuid, sa.ForeignKey("product_specifications.id")
+    )
     quantity: Mapped[Decimal] = mapped_column(sa.Numeric(10, 2), nullable=False)
     unit: Mapped[str] = mapped_column(sa.String(20), nullable=False)
     unit_cost: Mapped[Decimal | None] = mapped_column(sa.Numeric(10, 2))
@@ -67,7 +75,11 @@ class CurrentInventory(Base):
     """Summarized view of current stock per product. Refreshed by trigger/logic."""
 
     __tablename__ = "current_inventory"
-    __table_args__ = {"comment": "当前库存汇总：按商户×商品聚合的现存量与移动均价，由流水刷新"}
+    __table_args__ = (
+        # A2-01：菜单 / 看板按商户 + SKU 过滤当前库存。
+        sa.Index("ix_current_inventory_merchant_sku", "merchant_id", "sku_id"),
+        {"comment": "当前库存汇总：按商户×商品聚合的现存量与移动均价，由流水刷新"},
+    )
 
     merchant_id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True)
     product_id: Mapped[int] = mapped_column(sa.Integer, primary_key=True)

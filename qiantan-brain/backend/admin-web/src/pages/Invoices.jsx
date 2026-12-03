@@ -1,6 +1,13 @@
 import { useState, useEffect, useCallback } from 'react'
 import { Card, Table, Tag, Button, Space, Select, Modal, Descriptions, message, Form, Input, InputNumber } from 'antd'
-import { ReloadOutlined, DownloadOutlined, DollarOutlined, PlusOutlined, FileAddOutlined, StopOutlined } from '@ant-design/icons'
+import {
+  ReloadOutlined,
+  DownloadOutlined,
+  DollarOutlined,
+  PlusOutlined,
+  FileAddOutlined,
+  StopOutlined,
+} from '@ant-design/icons'
 import api, { API_BASE } from '../api/client'
 import dayjs from 'dayjs'
 import PageHeader from '../components/PageHeader'
@@ -321,16 +328,10 @@ export default function Invoices() {
               title="生成手工发票"
               description="将按表单内容创建一张新的发票"
               impact="创建后状态为草稿，可后续发送/标记已付；操作会记录审计日志。"
+              beforeOpen={() => createForm.validateFields()}
               onSubmit={handleCreate}
             >
-              <Button
-                type="primary"
-                onClick={(event) => {
-                  createForm.validateFields().catch(() => event.stopPropagation())
-                }}
-              >
-                生成发票
-              </Button>
+              <Button type="primary">生成发票</Button>
             </ConfirmWithReason>
           </Space>
         }
@@ -390,16 +391,10 @@ export default function Invoices() {
               title="生成续期发票"
               description="根据所选订阅的当前周期生成下一计费周期发票"
               impact="可能生成新发票；若该周期已有发票则幂等返回已有发票。"
+              beforeOpen={() => generateForm.validateFields()}
               onSubmit={handleGenerateFromSubscription}
             >
-              <Button
-                type="primary"
-                onClick={(event) => {
-                  generateForm.validateFields().catch(() => event.stopPropagation())
-                }}
-              >
-                生成续期票
-              </Button>
+              <Button type="primary">生成续期票</Button>
             </ConfirmWithReason>
           </Space>
         }

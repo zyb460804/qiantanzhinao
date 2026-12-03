@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import logging
 import uuid
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,8 +23,10 @@ from app.models.ai_action import AIAction
 from app.models.audit import AuditLog
 from app.models.catalog import PriceHistory, ProductSKU
 from app.models.merchant import Merchant
+from app.models.product import ProductCategory
 from app.models.purchase import PurchaseItem, PurchaseList
 from app.models.staff import ROLE_PERMISSIONS
+from app.routers.staff import _resolve_operator_role
 from app.schemas.ai_action import GenerateActionsRequest
 from app.schemas.common import AnyResponse
 
@@ -32,6 +34,10 @@ from app.schemas.common import AnyResponse
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/ai-actions", tags=["ai-actions"])
+
+_MAX_ACTION_PRICE = Decimal("1000000")
+_MAX_ACTION_QTY = Decimal("100000")
+_MAX_ACTION_COST = Decimal("1000000")
 
 # 审计 M-1：action_type → 员工权限点映射（权限常量见 app/models/staff.py ROLE_PERMISSIONS）。
 # 执行 AI 建议等同于直接做对应业务操作，必须过同一套角色权限门禁：
@@ -52,13 +58,14 @@ def _required_permission_for(action_type: str) -> str:
     return _ACTION_PERMISSION.get(action_type, _DEFAULT_ACTION_PERMISSION)
 
 
-def _ensure_action_permission(merchant: Merchant, action_type: str) -> None:
-    """校验当前角色可执行该 action_type，否则 403。
-
-    role 取自 get_current_merchant 注入的 token claim（_token_role），
-    owner/manager 拥有全部映射权限点，不受影响；cashier 等低权角色被拦截。
-    """
-    role = getattr(merchant, "_token_role", None) or "owner"
+async def _ensure_action_permission(
+    db: AsyncSession,
+    merchant: Merchant,
+    action_type: str,
+    request: Request | None = None,
+) -> tuple[str, uuid.UUID | None]:
+    """校验当前角色可执行该 action_type，否则 403（实时核验 DB 员工状态与角色）。"""
+    role, staff_id = await _resolve_operator_role(db, merchant, request)
     permission = _required_permission_for(action_type)
     if permission not in ROLE_PERMISSIONS.get(role, set()):
         raise BizHTTPException(
@@ -66,6 +73,7 @@ def _ensure_action_permission(merchant: Merchant, action_type: str) -> None:
             biz_code=ErrorCode.PERMISSION_DENIED,
             detail=f"当前角色（{role}）无权执行「{action_type}」类动作，需要「{permission}」权限",
         )
+    return role, staff_id
 
 
 @router.get("/pending", response_model=AnyResponse)
@@ -145,6 +153,7 @@ async def list_history(
 @router.post("/{action_id}/execute", response_model=AnyResponse)
 async def execute_action(
     action_id: uuid.UUID,
+    request: Request,
     body: dict | None = None,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
@@ -159,7 +168,9 @@ async def execute_action(
     """
     body = body or {}
     action = await db.scalar(
-        select(AIAction).where(AIAction.id == action_id, AIAction.merchant_id == merchant.id)
+        select(AIAction)
+        .where(AIAction.id == action_id, AIAction.merchant_id == merchant.id)
+        .with_for_update()
     )
     if not action:
         raise HTTPException(status_code=404, detail="动作不存在")
@@ -170,8 +181,10 @@ async def execute_action(
             detail=f"动作状态为 {action.status}，不可执行",
         )
 
-    # 审计 M-1：按 action_type 过员工权限门禁（拒绝/执行都会变更动作状态，一并拦截）
-    _ensure_action_permission(merchant, action.action_type)
+    # 审计 M-1 / BE-013：按 action_type 过员工权限门禁（实时查 DB 员工状态与角色）
+    _role, resolved_staff_id = await _ensure_action_permission(
+        db, merchant, action.action_type, request
+    )
 
     status = body.get("status", "executed")
     if status == "rejected":
@@ -191,9 +204,20 @@ async def execute_action(
         if action.action_type == "price":
             # 一键改价：更新 SKU 售价 + 写 PriceHistory
             sku_id = uuid.UUID(payload["sku_id"]) if payload.get("sku_id") else None
-            new_price = Decimal(str(payload.get("new_price", 0)))
-            if not sku_id or new_price <= 0:
-                raise ValueError("缺少 sku_id 或 new_price")
+            raw_price = payload.get("new_price", 0)
+            if isinstance(raw_price, bool):
+                raise ValueError("new_price 格式无效")
+            try:
+                new_price = Decimal(str(raw_price))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise ValueError("new_price 格式无效") from exc
+            if (
+                not sku_id
+                or not new_price.is_finite()
+                or new_price <= 0
+                or new_price > _MAX_ACTION_PRICE
+            ):
+                raise ValueError("缺少 sku_id 或 new_price 超出允许范围")
 
             sku = await db.get(ProductSKU, sku_id)
             if not sku or sku.merchant_id != merchant.id:
@@ -219,41 +243,119 @@ async def execute_action(
             }
 
         elif action.action_type == "purchase":
-            # 生成采购单
+            # 生成采购单（BE-024：写库前校验数值上下界与 product_id 存在性，避免 FK 500）
             items = payload.get("items", [])
-            if not items:
+            if not isinstance(items, list) or not items:
                 raise ValueError("采购清单为空")
+            raw_total_cost = payload.get("total_cost", 0)
+            if isinstance(raw_total_cost, bool):
+                raise HTTPException(status_code=422, detail="total_cost 必须为有效数字")
+            try:
+                total_cost = Decimal(str(raw_total_cost))
+            except (InvalidOperation, TypeError, ValueError) as exc:
+                raise HTTPException(status_code=422, detail="total_cost 必须为有效数字") from exc
+            if not total_cost.is_finite() or total_cost < 0 or total_cost > _MAX_ACTION_COST * 100:
+                raise HTTPException(status_code=422, detail="total_cost 超出允许范围")
+
+            validated_items: list[tuple[int, Decimal, str, Decimal]] = []
+            product_ids: set[int] = set()
+            for item in items:
+                if not isinstance(item, dict):
+                    raise HTTPException(status_code=422, detail="采购项格式无效")
+                raw_pid = item.get("product_id")
+                if isinstance(raw_pid, bool) or raw_pid is None:
+                    raise HTTPException(status_code=422, detail="product_id 必须为整数")
+                try:
+                    pid = int(raw_pid)
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=422, detail="product_id 必须为整数") from exc
+                raw_qty = item.get("qty", 0)
+                raw_cost = item.get("cost", 0)
+                if isinstance(raw_qty, bool) or isinstance(raw_cost, bool):
+                    raise HTTPException(status_code=422, detail="采购数量或成本格式无效")
+                try:
+                    qty = Decimal(str(raw_qty))
+                    cost = Decimal(str(raw_cost))
+                except (InvalidOperation, TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=422, detail="采购数量或成本格式无效") from exc
+                if not qty.is_finite() or not (Decimal("0") < qty <= _MAX_ACTION_QTY):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"采购数量必须在 0（不含）到 {_MAX_ACTION_QTY} 之间",
+                    )
+                if not cost.is_finite() or not (Decimal("0") <= cost <= _MAX_ACTION_COST):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"采购单价必须在 0 到 {_MAX_ACTION_COST} 之间",
+                    )
+                unit = str(item.get("unit") or "斤").strip()[:16] or "斤"
+                validated_items.append((pid, qty, unit, cost))
+                product_ids.add(pid)
+
+            existing_pids = set(
+                (
+                    await db.execute(
+                        select(ProductCategory.id).where(ProductCategory.id.in_(product_ids))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            missing_pids = sorted(product_ids - existing_pids)
+            if missing_pids:
+                raise HTTPException(status_code=404, detail=f"商品不存在: {missing_pids}")
+
             plist = PurchaseList(
                 merchant_id=merchant.id,
                 status="draft",
-                total_estimated_cost=Decimal(str(payload.get("total_cost", 0))),
-                item_count=len(items),
+                total_estimated_cost=total_cost,
+                item_count=len(validated_items),
             )
             db.add(plist)
             await db.flush()
-            for item in items:
+            for pid, qty, unit, cost in validated_items:
                 db.add(
                     PurchaseItem(
                         list_id=plist.id,
                         merchant_id=merchant.id,
-                        product_id=item["product_id"],
-                        actual_qty=Decimal(str(item.get("qty", 0))),
-                        unit=item.get("unit", "斤"),
-                        estimated_unit_cost=Decimal(str(item.get("cost", 0))),
+                        product_id=pid,
+                        actual_qty=qty,
+                        unit=unit,
+                        estimated_unit_cost=cost,
                         status="pending",
                     )
                 )
             await db.flush()
-            result_data = {"list_id": str(plist.id), "item_count": len(items)}
+            result_data = {"list_id": str(plist.id), "item_count": len(validated_items)}
 
         elif action.action_type == "clearance":
-            # 临期清货：批量为多个 SKU 降价
+            # 临期清货：批量为多个 SKU 降价（BE-024：写库前校验全部价格上下界）
             sku_updates = payload.get("skus", [])
-            # N+1 修复：一次 in_ 批量取回本轮涉及的 SKU 后按 id 字典分发，
-            # 替代循环内逐个 db.get(ProductSKU)。merchant 过滤收进 WHERE，
-            # 与原 ``if sku and sku.merchant_id == merchant.id`` 等价；
-            # uuid.UUID 解析失败仍在更新前抛 ValueError（走原有 400 失败路径）。
-            sku_ids = [uuid.UUID(s["sku_id"]) for s in sku_updates]
+            if not isinstance(sku_updates, list):
+                raise HTTPException(status_code=422, detail="skus 必须为列表")
+            parsed_updates: list[tuple[uuid.UUID, Decimal]] = []
+            for s in sku_updates:
+                if not isinstance(s, dict) or "sku_id" not in s or "new_price" not in s:
+                    raise HTTPException(status_code=422, detail="清货项缺少 sku_id 或 new_price")
+                try:
+                    sid = uuid.UUID(str(s["sku_id"]))
+                except (ValueError, TypeError) as exc:
+                    raise ValueError("sku_id 格式无效") from exc
+                raw_new = s["new_price"]
+                if isinstance(raw_new, bool):
+                    raise HTTPException(status_code=422, detail="清货价格必须为有效数字")
+                try:
+                    new_val = Decimal(str(raw_new))
+                except (InvalidOperation, TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=422, detail="清货价格必须为有效数字") from exc
+                if not new_val.is_finite() or not (Decimal("0") < new_val <= _MAX_ACTION_PRICE):
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"清货价格必须在 0（不含）到 {_MAX_ACTION_PRICE} 之间",
+                    )
+                parsed_updates.append((sid, new_val))
+
+            sku_ids = [sid for sid, _ in parsed_updates]
             skus_by_id: dict = {}
             if sku_ids:
                 skus_by_id = {
@@ -272,11 +374,10 @@ async def execute_action(
                     )
                 }
             updated = []
-            for s in sku_updates:
-                sku = skus_by_id.get(uuid.UUID(s["sku_id"]))
+            for sid, new in parsed_updates:
+                sku = skus_by_id.get(sid)
                 if sku:
                     old = sku.default_sale_price or Decimal("0")
-                    new = Decimal(str(s["new_price"]))
                     sku.default_sale_price = new
                     db.add(
                         PriceHistory(
@@ -322,9 +423,8 @@ async def execute_action(
         action.status = "executed"
         action.result = result_data
         # 身份只来自可信凭证（token）：不再从 body 读取 executed_by，
-        # 防止客户端伪造操作人。staff_id 在 get_current_merchant 中由 JWT 注入。
-        staff_id = getattr(merchant, "_token_staff_id", None)
-        action.executed_by = str(staff_id) if staff_id else "merchant"
+        # 防止客户端伪造操作人。
+        action.executed_by = str(resolved_staff_id) if resolved_staff_id else "merchant"
         action.executed_at = utc_now()
 
         db.add(
@@ -346,6 +446,9 @@ async def execute_action(
             "data": {"id": str(action.id), "status": "executed", "result": result_data},
         }
 
+    except HTTPException:
+        await db.rollback()
+        raise
     except ValueError as e:
         action.status = "failed"
         action.result = {"error": str(e)}

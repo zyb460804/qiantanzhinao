@@ -207,10 +207,17 @@ async def upsert_offline_item(
 
     # Track batch lifecycle for inventory-aware events
     event_type = item.event_type
-    product_name_str = item.product_name or f"商品{product_id}"
+    product_name_str = (item.product_name or "").strip()
+    if not product_name_str:
+        from app.models.product import ProductCategory
+
+        product_cat = await db.get(ProductCategory, product_id)
+        product_name_str = (
+            product_cat.name.strip() if product_cat and product_cat.name else f"商品{product_id}"
+        )
     now = utc_now()
     if event_type == "purchase":
-        unit_cost = Decimal(str(item.unit_cost)) if item.unit_cost is not None else None
+        unit_cost = abs(Decimal(str(item.unit_cost))) if item.unit_cost is not None else None
         await create_batch(
             db,
             merchant_id=merchant_id,
@@ -327,7 +334,7 @@ async def _log_dead_letter(
         merchant_id=merchant_id,
         idempotency_key=item.idempotency_key,
         event_type=item.event_type,
-        payload=item.model_dump(),
+        payload=item.model_dump(mode="json"),
         error_message=str(result.get("message", ""))[:1000],
         retry_count=0,
         max_retries=DEFAULT_MAX_RETRIES,

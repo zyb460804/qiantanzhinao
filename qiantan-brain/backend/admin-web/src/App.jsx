@@ -52,9 +52,7 @@ function PermissionRoute({ permission, children }) {
   return children
 }
 
-const permitted = (permission, element) => (
-  <PermissionRoute permission={permission}>{element}</PermissionRoute>
-)
+const permitted = (permission, element) => <PermissionRoute permission={permission}>{element}</PermissionRoute>
 
 export default function App() {
   return (
@@ -79,10 +77,7 @@ export default function App() {
         <Route path="market-ops" element={permitted(PERMISSIONS.DASHBOARD_READ, <MarketOps />)} />
         <Route path="tenants/:id" element={permitted(PERMISSIONS.TENANT_READ, <TenantDetail />)} />
         <Route path="plans" element={permitted(PERMISSIONS.PLAN_READ, <Plans />)} />
-        <Route
-          path="subscriptions"
-          element={permitted(PERMISSIONS.SUBSCRIPTION_READ, <Subscriptions />)}
-        />
+        <Route path="subscriptions" element={permitted(PERMISSIONS.SUBSCRIPTION_READ, <Subscriptions />)} />
         <Route path="invoices" element={permitted(PERMISSIONS.INVOICE_READ, <Invoices />)} />
         <Route path="usage" element={permitted(PERMISSIONS.USAGE_READ, <Usage />)} />
         <Route path="audit" element={permitted(PERMISSIONS.AUDIT_READ, <AuditLog />)} />

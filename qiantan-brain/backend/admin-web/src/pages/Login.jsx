@@ -1,6 +1,12 @@
 import React from 'react'
 import { Card, Form, Input, Button, Typography, message } from 'antd'
-import { LockOutlined, MailOutlined, SafetyCertificateOutlined, LineChartOutlined, RocketOutlined } from '@ant-design/icons'
+import {
+  LockOutlined,
+  MailOutlined,
+  SafetyCertificateOutlined,
+  LineChartOutlined,
+  RocketOutlined,
+} from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 
@@ -54,9 +60,39 @@ export default function Login() {
       }}
     >
       {/* 装饰圆 */}
-      <div style={{ position: 'absolute', width: 620, height: 620, borderRadius: '50%', background: 'rgba(255,255,255,0.06)', top: '-220px', right: '-120px' }} />
-      <div style={{ position: 'absolute', width: 420, height: 420, borderRadius: '50%', background: 'rgba(255,255,255,0.05)', bottom: '-160px', left: '-110px' }} />
-      <div style={{ position: 'absolute', width: 240, height: 240, borderRadius: '50%', background: 'rgba(255,255,255,0.04)', top: '38%', left: '30%' }} />
+      <div
+        style={{
+          position: 'absolute',
+          width: 620,
+          height: 620,
+          borderRadius: '50%',
+          background: 'rgba(255,255,255,0.06)',
+          top: '-220px',
+          right: '-120px',
+        }}
+      />
+      <div
+        style={{
+          position: 'absolute',
+          width: 420,
+          height: 420,
+          borderRadius: '50%',
+          background: 'rgba(255,255,255,0.05)',
+          bottom: '-160px',
+          left: '-110px',
+        }}
+      />
+      <div
+        style={{
+          position: 'absolute',
+          width: 240,
+          height: 240,
+          borderRadius: '50%',
+          background: 'rgba(255,255,255,0.04)',
+          top: '38%',
+          left: '30%',
+        }}
+      />
 
       <div
         style={{
@@ -149,7 +185,9 @@ export default function Login() {
             border: 'none',
             boxShadow: 'none',
           }}
-          styles={{ body: { padding: '44px 38px', display: 'flex', flexDirection: 'column', justifyContent: 'center' } }}
+          styles={{
+            body: { padding: '44px 38px', display: 'flex', flexDirection: 'column', justifyContent: 'center' },
+          }}
         >
           <Typography.Title level={3} style={{ marginBottom: 4 }}>
             欢迎回来

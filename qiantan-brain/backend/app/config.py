@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     # 若默认开启会让全站业务端点 402。可用环境变量 SAAS_GATE_ENABLED
     # =true/false 在任意环境显式覆盖做联调与回归验证。
     saas_gate_enabled: bool = os.getenv("APP_ENV", "development") == "production"
+    # BUG-001 收尾：套餐功能门禁的「端点 → 功能」映射，格式
+    #   PLAN_FEATURE_ENDPOINT_MAP="/api/v1/insights=ai_advisor,/api/v1/advice=ai_advisor"
+    # 默认空 = 门禁链已接线但不拦截任何端点，避免未经产品口径擅自把端点打成 403。
+    plan_feature_endpoint_map: str = os.getenv("PLAN_FEATURE_ENDPOINT_MAP", "")
     # MOD-101：追溯二维码的备案 H5 基础域名（微信「普通链接二维码」规则）。
     # 未配置时 QR 图片端点拒绝生成占位域名二维码（印出去消费者会落到无效页）。
     trace_qr_base_url: str = os.getenv("TRACE_QR_BASE_URL", "")
@@ -187,6 +191,9 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     audit_archive_days: int = _safe_int("AUDIT_ARCHIVE_DAYS", 90)
     audit_archive_enabled: bool = os.getenv("AUDIT_ARCHIVE_ENABLED", "true").lower() == "true"
+    audit_archive_dir: str = os.getenv("AUDIT_ARCHIVE_DIR", "./archives/audit")
+    audit_archive_batch_size: int = _safe_int("AUDIT_ARCHIVE_BATCH_SIZE", 1000)
+    audit_archive_max_rows: int = _safe_int("AUDIT_ARCHIVE_MAX_ROWS", 100000)
 
     # .env 锚定到 backend 根（app/ 的上一级），不再随启动目录（CWD）漂移：
     # 此前相对路径 ".env" 使从仓库根目录运行的 pytest/uvicorn 静默丢失本地

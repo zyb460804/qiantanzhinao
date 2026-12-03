@@ -13,7 +13,7 @@ event_id 只在商户范围内唯一（审计 M-5：设备序列号各自生成�
 import json
 import logging
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
 from sqlalchemy import func, select
@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.device_auth import DeviceAuth
 from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.security import get_current_merchant
+from app.core.timezone import parse_iso_datetime, utc_now
 from app.database import get_db
 from app.models.edge_event import EdgeEvent
 from app.models.merchant import Merchant
@@ -99,17 +100,15 @@ async def _persist_ingest(
     weight = body.get("weight_g")
     device_id = body.get("device") or body.get("device_id")
     occurred_at_str = body.get("timestamp") or body.get("occurred_at")
-    try:
-        occurred_at = (
-            datetime.fromisoformat(str(occurred_at_str).replace("Z", "+00:00"))
-            if occurred_at_str
-            else datetime.now(UTC)
-        )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="invalid occurred_at/timestamp",
-        ) from exc
+    if occurred_at_str:
+        occurred_at = parse_iso_datetime(str(occurred_at_str))
+        if occurred_at is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="invalid occurred_at/timestamp",
+            )
+    else:
+        occurred_at = utc_now()
 
     event = EdgeEvent(
         event_id=event_id,
@@ -233,7 +232,7 @@ async def device_heartbeat(
 
     dev = await db.get(DeviceModel, uuid.UUID(str(device["registered_device_id"])))
     if dev:
-        dev.last_heartbeat = datetime.now(UTC).replace(tzinfo=None)
+        dev.last_heartbeat = utc_now()
         await db.commit()
 
     return {
@@ -355,7 +354,7 @@ async def report_model_version(
 
     if existing and existing.model_version == model_version:
         # 版本无变化，仅更新时间戳
-        existing.reported_at = datetime.now(UTC).replace(tzinfo=None)
+        existing.reported_at = utc_now()
         if metadata_val:
             existing.metadata_ = metadata_val
         await db.commit()
@@ -364,7 +363,7 @@ async def report_model_version(
             device_id=registered_id,
             model_type=model_type,
             model_version=model_version,
-            reported_at=datetime.now(UTC).replace(tzinfo=None),
+            reported_at=utc_now(),
             metadata_=metadata_val,
         )
         db.add(record)
@@ -394,11 +393,13 @@ async def upload_device_logs(
 
     registered_id = uuid.UUID(str(device["registered_device_id"]))
     entries = body.get("logs", [])
+    if not isinstance(entries, list):
+        raise HTTPException(status_code=422, detail="logs 必须为列表")
     if not entries:
         return {"code": 0, "data": {"accepted": 0, "rejected": 0}}
 
     # 限流检查：过去一小时内该设备已上传的日志数量
-    one_hour_ago = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1)
+    one_hour_ago = utc_now() - timedelta(hours=1)
     count_result = await db.execute(
         select(func.count(DeviceRemoteLog.id)).where(
             DeviceRemoteLog.device_id == registered_id,
@@ -413,14 +414,14 @@ async def upload_device_logs(
     accepted = 0
     rejected = 0
     for entry in entries[:remaining]:
+        if not isinstance(entry, dict):
+            rejected += 1
+            continue
         try:
             device_ts = None
             ts_str = entry.get("timestamp")
             if ts_str:
-                try:
-                    device_ts = datetime.fromisoformat(str(ts_str).replace("Z", "+00:00"))
-                except (ValueError, TypeError):
-                    pass
+                device_ts = parse_iso_datetime(str(ts_str))
 
             log_entry = DeviceRemoteLog(
                 device_id=registered_id,

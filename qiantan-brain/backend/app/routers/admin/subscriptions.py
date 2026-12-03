@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
@@ -18,9 +18,13 @@ from app.core.admin_permissions import (
 )
 from app.core.admin_security import get_current_admin
 from app.core.audit import log_action
+from app.core.timezone import utc_now
 from app.database import get_db
 from app.models.saas import Plan, PlatformAdmin, Subscription, Tenant
-from app.services.state_machine import validate_subscription_transition
+from app.services.state_machine import (
+    validate_subscription_transition,
+    validate_tenant_transition,
+)
 
 
 router = APIRouter(
@@ -148,7 +152,9 @@ async def create_subscription(
     _perm=Depends(require_admin_permission(SUBSCRIPTION_CREATE)),
 ):
     """创建订阅（仅 billing_admin/super_admin）。"""
-    tenant = await db.get(Tenant, req.tenant_id)
+    tenant = (
+        await db.execute(select(Tenant).where(Tenant.id == req.tenant_id).with_for_update())
+    ).scalar_one_or_none()
     if tenant is None:
         raise HTTPException(status_code=404, detail="租户不存在")
     plan = await db.get(Plan, req.plan_id)
@@ -171,7 +177,7 @@ async def create_subscription(
             detail="该租户已有有效订阅，请升级、激活或取消现有订阅",
         )
 
-    now = datetime.now(UTC)
+    now = utc_now()
     period_end = now + (
         timedelta(days=365) if req.billing_cycle == "yearly" else timedelta(days=30)
     )
@@ -282,7 +288,7 @@ async def cancel_subscription(
     validate_subscription_transition(sub.status, "canceled")
     old_status = sub.status
     sub.status = "canceled"
-    sub.canceled_at = datetime.now(UTC)
+    sub.canceled_at = utc_now()
     sub.auto_renew = False
 
     await log_action(
@@ -318,6 +324,9 @@ async def activate_subscription(
         raise HTTPException(status_code=404, detail="订阅不存在")
 
     validate_subscription_transition(sub.status, "active")
+    tenant = (
+        await db.execute(select(Tenant).where(Tenant.id == sub.tenant_id).with_for_update())
+    ).scalar_one_or_none()
     conflicting = await db.scalar(
         select(Subscription.id).where(
             Subscription.tenant_id == sub.tenant_id,
@@ -330,16 +339,17 @@ async def activate_subscription(
             status_code=status.HTTP_409_CONFLICT,
             detail="该租户已有活跃订阅",
         )
+    if tenant and tenant.status != "active":
+        validate_tenant_transition(tenant.status, "active")
     old_status = sub.status
-    now = datetime.now(UTC)
+    now = utc_now()
     sub.status = "active"
     sub.canceled_at = None
     sub.current_period_start = now
     sub.current_period_end = now + (
         timedelta(days=365) if sub.billing_cycle == "yearly" else timedelta(days=30)
     )
-    tenant = await db.get(Tenant, sub.tenant_id)
-    if tenant:
+    if tenant and tenant.status != "active":
         tenant.status = "active"
 
     await log_action(

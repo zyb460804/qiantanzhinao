@@ -32,7 +32,7 @@ class DeadLetterEvent(Base):
     max_retries: Mapped[int] = mapped_column(sa.Integer, default=3)
     next_retry_at: Mapped[datetime | None] = mapped_column(sa.DateTime)
     status: Mapped[str] = mapped_column(sa.String(20), default="pending")
-    # pending / retrying / permanent_failure / resolved
+    # pending / retrying / failed / resolved
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime, server_default=sa.func.now(), nullable=False
     )

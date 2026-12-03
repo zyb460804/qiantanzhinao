@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from decimal import Decimal
 from typing import Any, TypedDict
 
 from sqlalchemy import case, func, select
@@ -101,9 +102,8 @@ async def record_adoption(
         and recommendation.recommended_qty > 0
     ):
         recommended_quantity = float(recommendation.recommended_qty)
-        recommendation.actual_deviation = round(
-            (actual_quantity - recommended_quantity) / recommended_quantity,
-            3,
+        recommendation.actual_deviation = Decimal(
+            str(round((actual_quantity - recommended_quantity) / recommended_quantity, 3))
         )
 
     preference = await db.scalar(

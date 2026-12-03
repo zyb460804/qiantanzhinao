@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import func, select
@@ -20,6 +20,8 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.timezone import cst_date_of_utc_naive, cst_month_bounds_utc, cst_today
+from app.models.merchant import Merchant
 from app.models.saas import Plan, Tenant, UsageRecord
 
 
@@ -39,24 +41,48 @@ async def get_quota_limit(db: AsyncSession, tenant_id: uuid.UUID, metric: str) -
     plan = await get_tenant_plan(db, tenant_id)
     if plan is None:
         return 0
+    features = plan.features if isinstance(plan.features, dict) else {}
+    ai_ask_override = features.get("max_ai_asks_monthly")
+    if ai_ask_override is None:
+        ai_ask_override = features.get("ai_ask_limit")
+    if isinstance(ai_ask_override, (int, float)) and not isinstance(ai_ask_override, bool):
+        ai_ask_limit = max(0, int(ai_ask_override))
+    else:
+        ai_ask_limit = plan.max_api_calls_monthly
     limits = {
         "api_calls": plan.max_api_calls_monthly,
         "storage_mb": plan.max_storage_mb,
         "merchant_count": plan.max_merchants,
+        "ai_ask": ai_ask_limit,
     }
     return limits.get(metric, 0)
 
 
 async def get_current_usage(db: AsyncSession, tenant_id: uuid.UUID, metric: str) -> int:
-    """获取当前月份的累计用量。"""
-    now = datetime.now(UTC)
-    month_prefix = now.strftime("%Y-%m")
+    """获取当前 CST 业务月的累计用量（merchant_count 取实时在册商户数）。
+
+    A2-06：``recorded_date`` 是 ``YYYY-MM-DD`` 形式的 CST 业务日字符串，
+    月界按 ``cst_month_bounds_utc`` 换算回 CST 业务日字符串范围
+    ``[月初, 次月初)``，避免 UTC 自然月与业务月相差 8 小时（CST 月初/月末
+    用量被计入错误计费周期）。字符串日期格式与存量数据完全兼容。
+    """
+    if metric == "merchant_count":
+        result = await db.execute(
+            select(func.count(Merchant.id)).where(Merchant.tenant_id == tenant_id)
+        )
+        return int(result.scalar() or 0)
+
+    today = cst_today()
+    month_start_utc, next_month_start_utc = cst_month_bounds_utc(today.year, today.month)
+    start_str = cst_date_of_utc_naive(month_start_utc).isoformat()
+    end_str = cst_date_of_utc_naive(next_month_start_utc).isoformat()
 
     result = await db.execute(
         select(func.coalesce(func.sum(UsageRecord.value), 0)).where(
             UsageRecord.tenant_id == tenant_id,
             UsageRecord.metric == metric,
-            UsageRecord.recorded_date.like(f"{month_prefix}%"),
+            UsageRecord.recorded_date >= start_str,
+            UsageRecord.recorded_date < end_str,
         )
     )
     return int(result.scalar() or 0)
@@ -91,6 +117,8 @@ async def record_usage(
     tenant_id: uuid.UUID,
     metric: str,
     value: int = 1,
+    *,
+    commit: bool = True,
 ) -> None:
     """记录用量（累加到当天，不存在则创建）。
 
@@ -110,7 +138,8 @@ async def record_usage(
     与 max_retries 参数（全仓调用方均为 4 参内调用，无人传该参数；
     FK 违例等其他 IntegrityError 语义不变，直接向上传播）。
     """
-    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    # A2-06：业务日界统一走 CST（字符串日期格式 'YYYY-MM-DD' 不变）。
+    today = cst_today().isoformat()
 
     upsert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
     stmt = upsert(UsageRecord).values(
@@ -124,7 +153,10 @@ async def record_usage(
         set_={"value": UsageRecord.value + stmt.excluded.value},
     )
     await db.execute(stmt)
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
 
 
 async def get_usage_trend(
@@ -134,7 +166,8 @@ async def get_usage_trend(
     days: int = 30,
 ) -> list[dict[str, Any]]:
     """获取最近 N 天的用量趋势。"""
-    end_date = datetime.now(UTC)
+    # A2-06：趋势起止日按 CST 业务日（date，字符串日期格式不变）。
+    end_date = cst_today()
     start_date = end_date - timedelta(days=days)
 
     result = await db.execute(

@@ -100,11 +100,12 @@ async def wechat_code2session(code: str) -> str:
     if not settings.wechat_appid or not settings.wechat_secret:
         if settings.app_env in ("development", "test") and settings.debug:
             import hashlib
-            import secrets
 
-            # 修复 P1-5：mock openid 加入随机盐，避免攻击者凭 code 确定性重算他人 openid
-            salt = secrets.token_hex(8)
-            mock = hashlib.sha256(f"qiantan-dev:{salt}:{code}".encode()).hexdigest()
+            # A4-01：dev mock 由「每次随机盐」改为同一 code 稳定派生 openid，
+            # 使 E2E / 联调重复登录复用同一商户、不再每次 INSERT 新商户。
+            # 仅限 dev/test + debug 分支：生产 fail-closed（下方 503）完全不变；
+            # 用固定前缀 + sha256(code) 与真实微信 openid 形态区分。
+            mock = hashlib.sha256(f"qiantan-dev:{code}".encode()).hexdigest()
             return f"dev_openid_{mock[:24]}"
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -143,6 +144,21 @@ _SAAS_GATE_EXEMPT_PREFIXES = (
 )
 
 
+def _plan_feature_map() -> dict[str, str]:
+    """解析 PLAN_FEATURE_ENDPOINT_MAP；未配置返回空字典（零行为变化）。"""
+    raw = getattr(settings, "plan_feature_endpoint_map", "") or ""
+    mapping: dict[str, str] = {}
+    for part in raw.split(","):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        prefix, feature = part.split("=", 1)
+        prefix, feature = prefix.strip(), feature.strip()
+        if prefix.startswith("/") and feature:
+            mapping[prefix] = feature
+    return mapping
+
+
 async def _enforce_saas_gate(request: Request, db: AsyncSession) -> None:
     """在 get_current_merchant 完成 tenant_id 注入后执行 SaaS 门禁链。
 
@@ -161,6 +177,16 @@ async def _enforce_saas_gate(request: Request, db: AsyncSession) -> None:
     # 显式传 db 覆盖 Depends 默认值；tenant_id 已由 set_tenant_id 写入 ContextVar。
     tenant = await require_active_tenant(db=db)
     await require_active_subscription(tenant=tenant, db=db)
+
+    # 门禁 3：套餐功能。映射由产品口径通过环境变量配置，默认空则不拦截。
+    feature_map = _plan_feature_map()
+    if feature_map:
+        from app.core.tenant_context import require_plan_feature
+
+        for prefix, feature in feature_map.items():
+            if path.startswith(prefix):
+                await require_plan_feature(feature, tenant=tenant, db=db)
+                break
 
 
 async def get_current_merchant(

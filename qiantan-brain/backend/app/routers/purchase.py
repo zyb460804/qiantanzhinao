@@ -14,8 +14,10 @@
 import hashlib
 import uuid
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -75,6 +77,18 @@ def _validate_transition(current: str, target: str) -> None:
             biz_code=ErrorCode.STATE_CONFLICT,
             detail=f"不允许从 {current} 转换到 {target}，允许: {sorted(allowed)}",
         )
+
+
+def _set_status(plist: PurchaseList, target: str) -> None:
+    """采购清单状态统一写入口（B-05：接线状态机）。
+
+    此前 VALID_TRANSITIONS / _validate_transition 定义后 0 调用，散落 6 处
+    ``plist.status = ...`` 全是直接赋值绕过状态机。这里收口：所有主链状态
+    变更先过校验，非法流转统一 409。legacy /{list_id}/confirm 的历史跳步链
+    （confirmed→stored，不在表内）按 N6 B-06 用显式白名单守卫，不走本函数。
+    """
+    _validate_transition(plist.status, target)
+    plist.status = target
 
 
 async def _get_product_map(db: AsyncSession, product_ids: set[int]) -> dict[int, ProductCategory]:
@@ -203,10 +217,10 @@ async def _load_merchant_skus_by_name(
         )
         alias_sku_map = {s.id: s for s in alias_skus}
         for alias in alias_rows:
-            sku = alias_sku_map.get(alias.sku_id)
-            if sku is not None:
+            alias_sku = alias_sku_map.get(alias.sku_id)
+            if alias_sku is not None:
                 # 标准名优先，别名仅在未占用时登记
-                by_name.setdefault(alias.alias, sku)
+                by_name.setdefault(alias.alias, alias_sku)
     return by_name
 
 
@@ -793,7 +807,7 @@ async def confirm_purchase_order(
 
     from datetime import timedelta
 
-    plist.status = "confirmed"
+    _set_status(plist, "confirmed")
     plist.confirmed_at = utc_now()
     plist.expected_arrival_date = utc_now() + timedelta(hours=lead_hours)
 
@@ -1043,9 +1057,11 @@ async def record_acceptance(
         total_rejected += item.rejected_qty or Decimal("0")
         processed += 1
 
-    # Transition: confirmed/draft → accepted (all items accepted)
-    if plist.status in ("confirmed", "draft"):
-        plist.status = "accepted"
+    # Transition: confirmed/partial_arrival → accepted（B-05 接线状态机并解开
+    # partial_arrival 验收后卡死、永远进不了 /acceptance/confirm 的死角；
+    # draft 已被上方 X13 守卫拦截，不再出现在允许集合里）。
+    if plist.status in ("confirmed", "partial_arrival"):
+        _set_status(plist, "accepted")
     plist.accepted_at = utc_now()
     if body.notes:
         plist.notes = (plist.notes or "") + "\n验收: " + body.notes
@@ -1202,7 +1218,9 @@ async def confirm_acceptance(
             rec = await db.get(Recommendation, item.recommendation_id)
             if rec:
                 rec.was_adopted = True
-                rec.actual_deviation = float(item.deviation_ratio) if item.deviation_ratio else 0
+                rec.actual_deviation = (
+                    Decimal(str(item.deviation_ratio)) if item.deviation_ratio else Decimal("0")
+                )
 
         total_actual_cost += actual_cost
         confirmed_count += 1
@@ -1217,7 +1235,7 @@ async def confirm_acceptance(
             }
         )
 
-    plist.status = "stored"
+    _set_status(plist, "stored")
     plist.total_actual_cost = total_actual_cost.quantize(Decimal("0.01"))
     plist.stored_at = now
 
@@ -1323,7 +1341,7 @@ async def pay_supplier(
         )
         for pl in stored_lists:
             if pl.payment_status == "paid":
-                pl.status = "completed"
+                _set_status(pl, "completed")
                 pl.completed_at = utc_now()
 
     await db.commit()
@@ -1553,11 +1571,15 @@ async def confirm_purchase(
     plist = list_result.scalar_one_or_none()
     if plist is None or plist.merchant_id != merchant.id:
         raise HTTPException(status_code=404, detail="采购清单不存在")
-    if plist.status in ("stored", "completed"):
+    # B-06：与 record_acceptance 同口径收紧。旧守卫只排除 stored/completed，
+    # 导致 draft 跳步（跳过「确认下单」、无 confirmed_at 直接入库）、
+    # cancelled/returned 终态被复活并产生库存与应付账款（账实风险）。
+    # 仅 confirmed/accepted/partial_arrival 允许走 legacy 直接入库链。
+    if plist.status not in ("confirmed", "accepted", "partial_arrival"):
         raise BizHTTPException(
             status_code=409,
             biz_code=ErrorCode.STATE_CONFLICT,
-            detail=f"采购清单已确认入库，请勿重复确认，当前状态: {plist.status}",
+            detail=f"当前状态({plist.status})不允许直接确认入库，请先确认下单并完成验收",
         )
 
     all_items_query = select(PurchaseItem).where(PurchaseItem.list_id == list_id)
@@ -1629,7 +1651,9 @@ async def confirm_purchase(
             rec = await db.get(Recommendation, item.recommendation_id)
             if rec:
                 rec.was_adopted = True
-                rec.actual_deviation = float(item.deviation_ratio) if item.deviation_ratio else 0
+                rec.actual_deviation = (
+                    Decimal(str(item.deviation_ratio)) if item.deviation_ratio else Decimal("0")
+                )
 
         total_actual_cost += item.actual_cost or item.estimated_cost or Decimal("0")
         confirmed_count += 1
@@ -1670,6 +1694,58 @@ async def confirm_purchase(
             "total_actual_cost": float(total_actual_cost),
             "records": created_records,
         },
+    }
+
+
+class PurchaseTransitionRequest(BaseModel):
+    target: Literal["partial_arrival", "returned", "cancelled"]
+    reason: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/{list_id}/transition", response_model=AnyResponse)
+async def transition_purchase_list(
+    list_id: uuid.UUID,
+    body: PurchaseTransitionRequest,
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("purchase_confirm")),
+):
+    """B-05：把 VALID_TRANSITIONS 声明、但此前 API 完全不可达的三个状态接线出来。
+
+    - ``partial_arrival``：分批到货（confirmed/partial_arrival → partial_arrival），
+      配合改造后的 /acceptance 可推进 accepted → /acceptance/confirm 入库；
+    - ``cancelled``：取消未入库采购单（纯状态，不产生库存/应付账款）；
+    - ``returned``：整单退货状态标记（stored → returned）。库存/应付冲正涉及
+      COGS 与资金口径，本轮 N1 约束下不做，仅登记状态与审计。
+
+    所有目标受 ``_validate_transition``（VALID_TRANSITIONS）约束，终态不可复活。
+    """
+    # R6 S-02：补齐日结锁，且必须在一切行锁之前（锁序约束见 settlement_guard 模块头）。
+    # 此前是本文件唯一漏挂 ensure_settlement_open 的写端点，且先锁 PurchaseList、
+    # 再由 guard 锁 Merchant，与「Merchant → 业务行」的统一锁序相反。
+    await ensure_settlement_open(db, merchant.id)
+    list_query = select(PurchaseList).where(PurchaseList.id == list_id).with_for_update()
+    plist = (await db.execute(list_query)).scalar_one_or_none()
+    if plist is None or plist.merchant_id != merchant.id:
+        raise HTTPException(status_code=404, detail="采购清单不存在")
+    old_status = plist.status
+    _validate_transition(old_status, body.target)
+    plist.status = body.target
+    db.add(
+        AuditLog(
+            merchant_id=merchant.id,
+            action="purchase_transition",
+            target_table="purchase_lists",
+            target_id=str(plist.id),
+            after_data={"status": plist.status, "from": old_status},
+            reason=body.reason or "采购单状态流转",
+            operator="merchant",
+        )
+    )
+    await db.commit()
+    return {
+        "code": 0,
+        "data": {"list_id": str(plist.id), "from": old_status, "status": plist.status},
     }
 
 

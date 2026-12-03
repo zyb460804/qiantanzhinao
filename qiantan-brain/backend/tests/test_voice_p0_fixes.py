@@ -23,8 +23,6 @@ from app.models.product import ProductCategory
 from app.services.voice_parser import parse_voice_events, parse_voice_text
 
 
-pytestmark = pytest.mark.asyncio
-
 MERCHANT_ID = uuid.UUID(TEST_MERCHANT_ID)
 
 PRODUCT_NAMES = [
@@ -328,7 +326,7 @@ class TestPriceClauseGrouping:
         events = parse_voice_events("买了西瓜20斤，又卖了白菜5斤", PRODUCT_NAMES)
         assert [e["product"] for e in events] == ["西瓜", "白菜"]
 
-    async def test_watermelon_full_utterance(self):
+    def test_watermelon_full_utterance(self):
         """用户实测原话：一笔进货 + 两笔销售，金额与毛利全对。"""
         events = parse_voice_events(
             "今天买了西瓜20斤，进价5毛一斤，卖了15斤，卖价1元一斤，剩余5斤，按照8毛一斤卖完了",
@@ -349,6 +347,7 @@ class TestPriceClauseGrouping:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 class TestParseTextValidation:
     async def test_empty_text_rejected(self, client):
         resp = await client.post(
@@ -364,6 +363,7 @@ class TestParseTextValidation:
         assert resp.status_code == 422
 
 
+@pytest.mark.asyncio
 class TestMultiIntentResponseContract:
     """events / event / parsed / warning 契约字段（小程序端按字段名消费）。"""
 
@@ -404,6 +404,7 @@ class TestMultiIntentResponseContract:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
 class TestCorrectPersistence:
     async def test_correct_persists_parsed_event(self, client):
         """correct 后重新查库：修正值必须已落库（修复前 UPDATE 不生成）。"""
@@ -471,6 +472,7 @@ async def _seed_tomato_sku(db_session, *, name: str = "西红柿") -> uuid.UUID:
         return sku.id
 
 
+@pytest.mark.asyncio
 class TestSkuPriorityMatch:
     async def test_parse_matches_sku_by_name(self, client, db_session):
         sku_id = await _seed_tomato_sku(db_session)
@@ -545,6 +547,7 @@ class TestSkuPriorityMatch:
             assert records[0].product_id == category.id
 
 
+@pytest.mark.asyncio
 class TestUnknownProductKeepsOriginalWord:
     async def test_parse_keeps_product_word(self, client):
         """未识别商品保留原词（不再只有 product=None）。"""
@@ -575,6 +578,7 @@ class TestUnknownProductKeepsOriginalWord:
 _HAS_UNIT_CONVERSION = importlib.util.find_spec("app.services.unit_conversion") is not None
 
 
+@pytest.mark.asyncio
 class TestUnitConversion:
     async def test_base_unit_sale_books_normally(self, client, db_session):
         """SKU 基准单位（斤）卖出：换算服务在或不在都按原数量入账。"""

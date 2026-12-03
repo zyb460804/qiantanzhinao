@@ -53,7 +53,7 @@ async def list_expenses(
     start: date,
     end: date,
     category: str | None = None,
-    limit: int = Query(500, ge=1, le=1000),
+    limit: int = Query(50, ge=1, le=100),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
     # BUG-06：费用明细=成本口径（租金/人工金额），此前 cashier 等无权限员工
@@ -385,9 +385,11 @@ async def export_monthly(
 async def list_invoices(
     start: date | None = None,
     end: date | None = None,
-    limit: int = Query(default=50, ge=1, le=200),
+    limit: int = Query(default=50, ge=1, le=100),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # BE-014：发票明细含金额与供应商财务数据，与 list_expenses 同口径挂 view_profit。
+    _perm=Depends(require_permission("view_profit")),
 ):
     if start and end and start > end:
         raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")

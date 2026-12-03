@@ -33,6 +33,9 @@ class PaymentItem(BaseModel):
 class CreateSaleOrderItem(BaseModel):
     product_id: int
     sku_id: uuid.UUID | None = None
+    # 规格收银（V6）：可选规格 id —— 必须属于当前商户、活跃且挂在该行 sku 上；
+    # 未带 unit_price 时按 SKU 默认价 + spec.price_delta 计价，显式价仍优先。
+    specification_id: uuid.UUID | None = None
     quantity: DecimalNum = Field(gt=0, le=100000)
     unit_price: DecimalNum | None = Field(default=None, gt=0)
     unit: str = Field(default="斤", min_length=1, max_length=20)

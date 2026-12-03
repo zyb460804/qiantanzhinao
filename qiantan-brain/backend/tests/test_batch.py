@@ -402,10 +402,15 @@ async def test_fifo_consumption_returns_weighted_actual_batch_cost(db_session):
             1,
             Decimal("5"),
         )
+        # 2026-11-20 起 BatchConsumption 多带回 FIFO 实际消耗的批次
+        # （batch_label=首个批次，batch_labels=按先进先出顺序）——供销售流水落
+        # batch_label 做追溯；金额口径（旧批 3×2 + 新批 2×4 = 14）不变。
         assert consumption == {
             "quantity": Decimal("5.00"),
             "total_cost": Decimal("14.00"),
             "missing_cost_quantity": Decimal("0.00"),
+            "batch_label": "白菜-cost-old",
+            "batch_labels": ["白菜-cost-old", "白菜-cost-new"],
         }
 
 

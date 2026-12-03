@@ -6,7 +6,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.admin_permissions import (
@@ -46,7 +46,7 @@ class UsageTrendItem(BaseModel):
 
 class RecordUsageRequest(BaseModel):
     metric: str
-    value: int = 1
+    value: int = Field(1, ge=1, le=1_000_000)
 
 
 @router.get("/{tenant_id}/quotas", response_model=list[QuotaStatus])
@@ -117,7 +117,7 @@ async def manual_record_usage(
         )
 
     current_before = await get_current_usage(db, tenant_id, req.metric)
-    await record_usage(db, tenant_id, req.metric, req.value)
+    await record_usage(db, tenant_id, req.metric, req.value, commit=False)
     current_after = await get_current_usage(db, tenant_id, req.metric)
     quota = await check_quota(db, tenant_id, req.metric)
 

@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import NotRequired, TypedDict
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timezone import utc_now
@@ -37,6 +38,8 @@ class BatchConsumption(TypedDict):
     quantity: Decimal
     total_cost: Decimal
     missing_cost_quantity: Decimal
+    batch_label: NotRequired[str | None]
+    batch_labels: NotRequired[list[str]]
 
 
 # Default shelf life when a product has no matching rule.
@@ -137,8 +140,14 @@ async def lock_batch(
     locked_by: str = "merchant",
 ) -> BatchLifecycle:
     """Lock a batch (food safety failure). POS will skip this batch."""
-    batch = await db.get(BatchLifecycle, batch_id)
-    if not batch or batch.merchant_id != merchant_id:
+    batch = (
+        await db.execute(
+            select(BatchLifecycle)
+            .where(BatchLifecycle.id == batch_id, BatchLifecycle.merchant_id == merchant_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if not batch:
         raise ValueError("批次不存在")
     valid_targets = BATCH_TRANSITIONS.get(batch.status, set())
     if "locked" not in valid_targets:
@@ -156,8 +165,14 @@ async def unlock_batch(
     merchant_id: uuid.UUID,
 ) -> BatchLifecycle:
     """Unlock a batch (re-check passed)."""
-    batch = await db.get(BatchLifecycle, batch_id)
-    if not batch or batch.merchant_id != merchant_id:
+    batch = (
+        await db.execute(
+            select(BatchLifecycle)
+            .where(BatchLifecycle.id == batch_id, BatchLifecycle.merchant_id == merchant_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if not batch:
         raise ValueError("批次不存在")
     if batch.status != "locked":
         raise ValueError(f"当前状态 {batch.status} 不允许解锁")
@@ -173,35 +188,23 @@ async def recall_batch(
     reason: str,
 ) -> BatchLifecycle:
     """Recall a locked batch — the goods are being pulled from sale."""
-    batch = await db.get(BatchLifecycle, batch_id)
-    if not batch or batch.merchant_id != merchant_id:
+    batch = (
+        await db.execute(
+            select(BatchLifecycle)
+            .where(BatchLifecycle.id == batch_id, BatchLifecycle.merchant_id == merchant_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if not batch:
         raise ValueError("批次不存在")
     valid_targets = BATCH_TRANSITIONS.get(batch.status, set())
     if "recalled" not in valid_targets:
         raise ValueError(f"当前状态 {batch.status} 不允许召回")
     batch.status = "recalled"
-    # Mark remaining stock as frozen so the ledger reflects the recall.
-    # destroy_batch later writes the final waste record; this is the freeze audit trail.
-    if batch.remaining_qty > 0:
-        product = await db.get(ProductCategory, batch.product_id)
-        unit = product.unit if product else "斤"
-        db.add(
-            InventoryRecord(
-                merchant_id=merchant_id,
-                product_id=batch.product_id,
-                sku_id=batch.sku_id,
-                quantity=-batch.remaining_qty,
-                unit=unit,
-                unit_cost=batch.unit_cost,
-                total_amount=(batch.remaining_qty * (batch.unit_cost or Decimal("0"))),
-                event_type="recall",
-                event_time=utc_now(),
-                source="food_safety",
-                batch_label=batch.batch_label,
-                notes=f"召回冻结: {reason}",
-                idempotency_key=f"recall:{batch_id}",
-            )
-        )
+    # B-07：召回只冻结状态、不写负向库存流水。此前 recall 与 destroy 各写一条
+    # -remaining_qty 流水且都不清零余量，/inventory/current 按
+    # sum(InventoryRecord.quantity) 汇总会被双扣，destroyed 批次余量仍挂账。
+    # 销毁（destroy_batch）是唯一报损点：写唯一 waste 流水并把余量归零。
     return batch
 
 
@@ -212,8 +215,14 @@ async def destroy_batch(
     reason: str,
 ) -> BatchLifecycle:
     """Destroy a recalled batch — final disposal."""
-    batch = await db.get(BatchLifecycle, batch_id)
-    if not batch or batch.merchant_id != merchant_id:
+    batch = (
+        await db.execute(
+            select(BatchLifecycle)
+            .where(BatchLifecycle.id == batch_id, BatchLifecycle.merchant_id == merchant_id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if not batch:
         raise ValueError("批次不存在")
     valid_targets = BATCH_TRANSITIONS.get(batch.status, set())
     if "destroyed" not in valid_targets:
@@ -221,27 +230,47 @@ async def destroy_batch(
     batch.status = "destroyed"
     batch.destroyed_at = utc_now()
     batch.destroyed_reason = reason
-    # Record as waste in inventory
+    # Record as waste in inventory (idempotent against concurrent duplicate key)
     if batch.remaining_qty > 0:
-        product = await db.get(ProductCategory, batch.product_id)
-        unit = product.unit if product else "斤"
-        db.add(
-            InventoryRecord(
-                merchant_id=merchant_id,
-                product_id=batch.product_id,
-                sku_id=batch.sku_id,
-                quantity=-batch.remaining_qty,
-                unit=unit,
-                unit_cost=batch.unit_cost,
-                total_amount=(batch.remaining_qty * (batch.unit_cost or Decimal("0"))),
-                event_type="waste",
-                event_time=utc_now(),
-                source="food_safety",
-                batch_label=batch.batch_label,
-                notes=f"销毁: {reason}",
-                idempotency_key=f"destroy:{batch_id}",
+        idem_key = f"destroy:{batch_id}"
+        existing_waste = await db.scalar(
+            select(InventoryRecord.id).where(
+                InventoryRecord.merchant_id == merchant_id,
+                InventoryRecord.idempotency_key == idem_key,
             )
         )
+        if existing_waste is None:
+            product = await db.get(ProductCategory, batch.product_id)
+            unit = product.unit if product else "斤"
+            try:
+                async with db.begin_nested():
+                    db.add(
+                        InventoryRecord(
+                            merchant_id=merchant_id,
+                            product_id=batch.product_id,
+                            sku_id=batch.sku_id,
+                            quantity=-batch.remaining_qty,
+                            unit=unit,
+                            unit_cost=batch.unit_cost,
+                            total_amount=(batch.remaining_qty * (batch.unit_cost or Decimal("0"))),
+                            event_type="waste",
+                            event_time=utc_now(),
+                            source="food_safety",
+                            batch_label=batch.batch_label,
+                            notes=f"销毁: {reason}",
+                            idempotency_key=idem_key,
+                        )
+                    )
+                    await db.flush()
+            except IntegrityError:
+                logger.info(
+                    "destroy_batch waste record already exists for batch=%s merchant=%s",
+                    batch_id,
+                    merchant_id,
+                )
+    # B-07：销毁后置余量为 0，使账面（唯一一条 waste 流水）与批次表一致，
+    # 避免 destroyed 批次仍以正余量挂账、FIFO 又永不消费的僵尸库存。
+    batch.remaining_qty = Decimal("0")
     return batch
 
 
@@ -312,28 +341,33 @@ async def get_batch_trace_data(
 
 def _consume_qty_from_batches(
     batches: list[BatchLifecycle], to_consume: Decimal
-) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+) -> tuple[Decimal, Decimal, Decimal, Decimal, list[str]]:
     """在已锁定的批次集合上按给定顺序实扣数量。
 
-    返回 (已扣数量, 已扣成本, 缺成本数量, 剩余待扣数量)，供主消耗与
+    返回 (已扣数量, 已扣成本, 缺成本数量, 剩余待扣数量, 涉及批次号列表)，供主消耗与
     无主批次回退两段共用，保证成本/缺成本口径完全一致。
     """
     consumed = Decimal("0")
     total_cost = Decimal("0")
     missing_cost_quantity = Decimal("0")
+    consumed_labels: list[str] = []
     for batch in batches:
         if to_consume <= 0:
             break
         available = batch.remaining_qty
         take = min(available, to_consume)
+        if take <= 0:
+            continue
         batch.remaining_qty = available - take
         to_consume -= take
         consumed += take
+        if batch.batch_label and batch.batch_label not in consumed_labels:
+            consumed_labels.append(batch.batch_label)
         if batch.unit_cost is None:
             missing_cost_quantity += take
         else:
             total_cost += take * batch.unit_cost
-    return consumed, total_cost, missing_cost_quantity, to_consume
+    return consumed, total_cost, missing_cost_quantity, to_consume, consumed_labels
 
 
 async def consume_batches_fifo(
@@ -411,8 +445,8 @@ async def consume_batches_fifo_costed(
     result = await db.execute(query)
     batches = sorted(result.scalars().all(), key=_fefo_key)
 
-    consumed, total_cost, missing_cost_quantity, to_consume = _consume_qty_from_batches(
-        batches, to_consume
+    consumed, total_cost, missing_cost_quantity, to_consume, consumed_labels = (
+        _consume_qty_from_batches(batches, to_consume)
     )
 
     # QA-04：sku 过滤消耗不足且存在无主批次 → 按 merchant+product 维度回退消耗。
@@ -438,10 +472,14 @@ async def consume_batches_fifo_costed(
             orphan_cost,
             orphan_missing,
             to_consume,
+            orphan_labels,
         ) = _consume_qty_from_batches(orphan_batches, to_consume)
         consumed += orphan_consumed
         total_cost += orphan_cost
         missing_cost_quantity += orphan_missing
+        for lbl in orphan_labels:
+            if lbl not in consumed_labels:
+                consumed_labels.append(lbl)
 
     if to_consume > 0:
         logger.info(
@@ -457,6 +495,8 @@ async def consume_batches_fifo_costed(
         "quantity": consumed.quantize(Decimal("0.01")),
         "total_cost": total_cost.quantize(Decimal("0.01")),
         "missing_cost_quantity": missing_cost_quantity.quantize(Decimal("0.01")),
+        "batch_label": consumed_labels[0] if consumed_labels else None,
+        "batch_labels": consumed_labels,
     }
 
 
@@ -524,35 +564,61 @@ async def rollback_batch_on_void(
         # （PG 生效；SQLite 静默忽略 FOR UPDATE）。
         # 锁序统一：ORDER BY id ASC 加锁（V2-C1）；业务方向（最新批次先回补）
         # 由应用层 reversed(升序) 实现——与旧 SQL purchase_date DESC, id DESC 同序。
-        query = (
-            select(BatchLifecycle)
-            .where(
-                BatchLifecycle.merchant_id == merchant_id,
-                BatchLifecycle.product_id == product_id,
-                BatchLifecycle.status.not_in(
-                    ("wasted", "destroyed", "removed", "recalled", "returned")
-                ),
+        # BE-024：优先按 record.sku_id 精确回补，避免同品类多 SKU 串批；
+        # 若存在未完全回补的差额再回退到无主批次（sku_id IS NULL，对齐
+        # fallback_to_unowned），无 sku_id 的历史记录则按 product_id 过滤。
+        base_filters = [
+            BatchLifecycle.merchant_id == merchant_id,
+            BatchLifecycle.status.not_in(
+                ("wasted", "destroyed", "removed", "recalled", "returned")
+            ),
+        ]
+        candidate_queries = []
+        if record.sku_id is not None:
+            candidate_queries.append(
+                select(BatchLifecycle)
+                .where(*base_filters, BatchLifecycle.sku_id == record.sku_id)
+                .order_by(BatchLifecycle.id.asc())
+                .with_for_update()
             )
-            .order_by(BatchLifecycle.id.asc())
-            .with_for_update()
-        )
-        result = await db.execute(query)
-        batches = sorted(result.scalars().all(), key=_purchase_key)
+            candidate_queries.append(
+                select(BatchLifecycle)
+                .where(
+                    *base_filters,
+                    BatchLifecycle.product_id == product_id,
+                    BatchLifecycle.sku_id.is_(None),
+                )
+                .order_by(BatchLifecycle.id.asc())
+                .with_for_update()
+            )
+        else:
+            candidate_queries.append(
+                select(BatchLifecycle)
+                .where(*base_filters, BatchLifecycle.product_id == product_id)
+                .order_by(BatchLifecycle.id.asc())
+                .with_for_update()
+            )
 
-        for batch in reversed(batches):
+        for query in candidate_queries:
             if qty_to_restore <= 0:
                 break
-            batch_remaining = batch.remaining_qty
-            batch_purchased = batch.purchase_qty
-            # How much was consumed from this batch
-            consumed_from_this = batch_purchased - batch_remaining
-            # Restore up to what was consumed
-            restore = min(consumed_from_this, qty_to_restore)
-            if restore > 0:
-                batch.remaining_qty = batch_remaining + restore
-                qty_to_restore -= restore
-                summary["batches_affected"] += 1
-                summary["qty_adjusted"] += restore
+            result = await db.execute(query)
+            batches = sorted(result.scalars().all(), key=_purchase_key)
+
+            for batch in reversed(batches):
+                if qty_to_restore <= 0:
+                    break
+                batch_remaining = batch.remaining_qty
+                batch_purchased = batch.purchase_qty
+                # How much was consumed from this batch
+                consumed_from_this = batch_purchased - batch_remaining
+                # Restore up to what was consumed
+                restore = min(consumed_from_this, qty_to_restore)
+                if restore > 0:
+                    batch.remaining_qty = batch_remaining + restore
+                    qty_to_restore -= restore
+                    summary["batches_affected"] += 1
+                    summary["qty_adjusted"] += restore
 
         summary["action"] = "restored"
 

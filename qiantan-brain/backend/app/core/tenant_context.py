@@ -32,6 +32,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.core.plan_rules import is_free_plan
 from app.core.quota import check_quota, record_usage
 from app.database import get_db
 from app.models.saas import Plan, Subscription, Tenant
@@ -145,6 +146,11 @@ async def require_active_subscription(
     允许状态：trialing（试用期）/ active（正常付费）
     拒绝状态：past_due（逾期）/ canceled（已取消）/ expired（已过期）
 
+    例外：租户当前套餐为 ¥0（免费档）时没有有效订阅也放行——免费套餐是永久
+    权益（见 app.core.plan_rules），¥0 没有可付的续期票，「请续费后使用」对
+    免费档是死路。2026-11-24 隔离副本实证：接入 30 天后 worker 把免费版的
+    trialing 标 past_due，默认租户下的全部自助摊主同时 402。
+
     严格模式：require_active_tenant 已保证 tenant 非空。
     """
     if tenant is None:
@@ -162,6 +168,10 @@ async def require_active_subscription(
     sub = result.scalar_one_or_none()
 
     if sub is None:
+        current_plan = await db.get(Plan, tenant.plan_id) if tenant.plan_id is not None else None
+        if is_free_plan(current_plan):
+            return None  # 免费档永久权益：无订阅行 / 订阅失效都不锁
+
         # 检查是否有逾期/过期订阅（给出更明确的错误信息）
         result2 = await db.execute(
             select(Subscription)

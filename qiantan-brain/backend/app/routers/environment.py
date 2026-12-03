@@ -5,6 +5,7 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_merchant_id
@@ -56,7 +57,18 @@ async def get_today(
     # Persist to DB (source field is not a DB column, already removed)
     record = EnvironmentRecord(**env_data)
     db.add(record)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # BE-024：并发冷启动写入同 (date, city) 命中唯一约束 → 回滚并回查缓存。
+        await db.rollback()
+        cached_after = (await db.execute(query)).scalar_one_or_none()
+        if cached_after is not None:
+            return {
+                "code": 0,
+                "data": _record_to_dict(cached_after),
+                "source": "cache",
+            }
 
     return {
         "code": 0,
@@ -77,21 +89,39 @@ async def get_forecast(
 
     # Persist forecasts to DB (upsert — skip if already exists)
     # Strip 'source' field before passing to EnvironmentRecord
-    saved = 0
-    for fc in forecasts:
-        fc_clean = {k: v for k, v in fc.items() if k != "source"}
-        existing = await db.execute(
-            select(EnvironmentRecord).where(
-                EnvironmentRecord.date == fc_clean["date"],
+    # A2-02 / A2-05：一次性查出窗口内已存在的 date 集合再批量 add，
+    # 消除循环内逐条 SELECT（天气最多 30 次 N+1）与 check-then-act TOCTOU。
+    fc_clean_list = [{k: v for k, v in fc.items() if k != "source"} for fc in forecasts]
+    dates = [fc["date"] for fc in fc_clean_list]
+
+    def _date_key(value) -> str:
+        # 兼容 date 对象与 "YYYY-MM-DD" 字符串两种数据源形态。
+        return value.isoformat() if hasattr(value, "isoformat") else str(value)
+
+    existing_dates: set[str] = set()
+    if dates:
+        existing_rows = await db.execute(
+            select(EnvironmentRecord.date).where(
                 EnvironmentRecord.city == city,
+                EnvironmentRecord.date.in_(dates),
             )
         )
-        if not existing.scalar_one_or_none():
-            db.add(EnvironmentRecord(**fc_clean))
-            saved += 1
+        existing_dates = {_date_key(d) for d in existing_rows.scalars().all() if d is not None}
+
+    saved = 0
+    for fc_clean in fc_clean_list:
+        if _date_key(fc_clean["date"]) in existing_dates:
+            continue
+        db.add(EnvironmentRecord(**fc_clean))
+        saved += 1
 
     if saved > 0:
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError:
+            # 并发冷启动：另一请求已提交同 (date, city)，唯一约束冲突。
+            # GET 语义下按「已存在」静默返回，前端重试安全，绝不冒泡成 500。
+            await db.rollback()
 
     # 顶层 "source" 此前被 AnyResponse(code/message/data) 静默过滤，客户端从未
     # 收到过——删除死键避免误导（数据源信息已含在 data 逐条的 "source" 字段）。

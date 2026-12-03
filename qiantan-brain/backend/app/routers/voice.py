@@ -4,7 +4,7 @@ import json
 import logging
 import re
 import uuid
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -15,14 +15,14 @@ from sqlalchemy.orm.attributes import flag_modified
 
 from app.config import settings
 from app.core.error_codes import BizHTTPException, ErrorCode
-from app.core.pagination import sanitize_limit, sanitize_page
-from app.core.security import get_current_merchant, get_merchant_id
-from app.core.timezone import cst_day_bounds_utc, cst_today, utc_now
+from app.core.pagination import paged_envelope, sanitize_limit, sanitize_page
+from app.core.security import get_current_merchant
+from app.core.timezone import cst_day_bounds_utc, cst_now, cst_today, utc_now
 from app.database import get_db
 from app.models.ai_action import AIAction
 from app.models.audit import AuditLog
 from app.models.batch import BatchLifecycle
-from app.models.catalog import ProductAlias, ProductSKU
+from app.models.catalog import ProductAlias, ProductSKU, ProductSpecification
 from app.models.expense import Expense
 from app.models.inventory import InventoryRecord
 from app.models.merchant import Merchant
@@ -144,9 +144,122 @@ def _dec(value) -> Decimal | None:
     if value is None:
         return None
     try:
-        return Decimal(str(value))
-    except Exception:
+        d = Decimal(str(value))
+        return d if d.is_finite() else None
+    except (InvalidOperation, ValueError, TypeError):
         return None
+
+
+def _parse_decimal(value, field_label: str = "数值") -> Decimal:
+    """严格解析数值为有限 Decimal；非法/NaN/Inf 抛出 400 而非 500（BE-022）。"""
+    try:
+        d = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail=f"{field_label}格式不正确",
+        ) from None
+    if not d.is_finite():
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail=f"{field_label}格式不正确",
+        )
+    return d
+
+
+# BE-014：允许使用语音上传/解析/日志的角色（拒绝停用员工、viewer 只读角色及未授权角色）
+_VOICE_ALLOWED_ROLES: frozenset[str] = frozenset(
+    {"owner", "manager", "cashier", "purchaser", "stocker", "accountant"}
+)
+
+
+async def _require_voice_access(
+    request: Request,
+    merchant: Merchant,
+    db: AsyncSession,
+) -> tuple[str, uuid.UUID | None]:
+    """校验操作者在职状态与语音功能访问权限（BE-014）。"""
+    role, staff_id = await _resolve_operator_role(db, merchant, request)
+    if role not in _VOICE_ALLOWED_ROLES:
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail=f"角色 {role} 无权限使用语音记账功能",
+        )
+    return role, staff_id
+
+
+async def _validate_voice_credit_allowed(
+    db: AsyncSession,
+    merchant_id: uuid.UUID,
+    customer_name: str,
+    credit_amount: Decimal,
+) -> None:
+    """语音赊账前校验客户信用档案（停赊/超额拒绝，BE-022）。"""
+    clean_name = (customer_name or "").strip()
+    if not clean_name or credit_amount <= 0:
+        return
+    from app.models.accounts import CustomerCreditProfile
+
+    profile = (
+        await db.execute(
+            select(CustomerCreditProfile).where(
+                CustomerCreditProfile.merchant_id == merchant_id,
+                CustomerCreditProfile.customer_name == clean_name,
+            )
+        )
+    ).scalar_one_or_none()
+    if profile is None:
+        return
+    if profile.is_blocked:
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail=f"客户「{clean_name}」已被停赊：{profile.block_reason or '请联系老板解冻'}",
+        )
+    if profile.credit_limit is not None:
+        current_balance = await get_customer_balance(db, merchant_id, clean_name)
+        if current_balance + credit_amount > profile.credit_limit:
+            remaining = max(profile.credit_limit - current_balance, Decimal("0"))
+            raise BizHTTPException(
+                status_code=400,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail=(
+                    f"客户「{clean_name}」超出信用额度（额度 ¥{float(profile.credit_limit):.2f}，"
+                    f"当前欠款 ¥{float(current_balance):.2f}，可用 ¥{float(remaining):.2f}）"
+                ),
+            )
+
+
+async def _validate_voice_repay_allowed(
+    db: AsyncSession,
+    merchant_id: uuid.UUID,
+    customer_name: str,
+    repay_amount: Decimal,
+) -> None:
+    """语音回款前校验欠款余额（不得写穿应收变成负数，BE-022）。"""
+    clean_name = (customer_name or "").strip()
+    _dialect = getattr(db.bind.dialect, "name", "") if db.bind is not None else ""
+    if _dialect == "postgresql":
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": f"customer-repay:{merchant_id}:{clean_name}"},
+        )
+    current_balance = await get_customer_balance(db, merchant_id, clean_name)
+    if current_balance <= 0:
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail="该客户当前没有欠款",
+        )
+    if repay_amount > current_balance:
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.AMOUNT_INVALID,
+            detail=f"回款金额不能超过当前欠款 ¥{float(current_balance):.2f}",
+        )
 
 
 def _recompute_amounts(merged: dict, prev: dict, corrections_keys: set) -> dict:
@@ -225,12 +338,22 @@ class _SkuMatchIndex:
     字符，实际语义不受影响。
     """
 
-    def __init__(self, skus: list[ProductSKU], alias_rows: list[tuple[ProductSKU, str]]):
+    def __init__(
+        self,
+        skus: list[ProductSKU],
+        alias_rows: list[tuple[ProductSKU, str]],
+        specs: list[ProductSpecification] | None = None,
+    ):
         self._all = skus
         self._active = [s for s in skus if s.is_active]
         self._name_exact = {s.name: s for s in self._active}
         self._alias_exact = {alias: sku for sku, alias in alias_rows}
         self._alias_rows = alias_rows  # 保持 DB 返回行序（模糊/归一比对取首个）
+        # V6 规格收银：本商户活跃规格按 SKU 分组（匹配零额外 SQL）。
+        self._specs_by_sku: dict[uuid.UUID, list[ProductSpecification]] = {}
+        for spec in specs or []:
+            if spec.is_active and spec.sku_id:
+                self._specs_by_sku.setdefault(spec.sku_id, []).append(spec)
 
     def terms(self) -> list[str]:
         """解析器词表：活跃 SKU 名 + 全部别名（与旧 _load_sku_terms 输出同序）。"""
@@ -266,6 +389,50 @@ class _SkuMatchIndex:
                 )
         return sku
 
+    def match_spec(
+        self,
+        sku_id: uuid.UUID | None,
+        spec_word: str | None,
+        word: str | None,
+        asr_text: str,
+    ) -> ProductSpecification | None:
+        """V6 规格收银：sale 事件的规格映射（活跃规格内取最长名命中）。
+
+        三条路径按优先级（命中即候选，名字最长者胜出——「大果」压过「大」）：
+          1. LLM/解析层显式规格词：与规格名相等或互为包含（模型已做原文
+             反幻觉，这里只做归位）
+          2. 商品原词包含规格名（如口述「精品番茄」直接带分级词）
+          3. 原文扫描包含规格名 —— 仅限长度 ≥2 的规格名；单字规格名（如
+             「大」「小」）极易撞上「大概」「大小」等常用词，一律不参与
+             模糊匹配，只认显式词与原词精确等于。
+        """
+        if sku_id is None:
+            return None
+        specs = self._specs_by_sku.get(sku_id)
+        if not specs:
+            return None
+        best: ProductSpecification | None = None
+        best_len = 0
+        w = (word or "").strip()
+        sw = (spec_word or "").strip()
+        for spec in specs:
+            name = (spec.name or "").strip()
+            if not name:
+                continue
+            hit = False
+            if sw and (
+                sw == name or (len(name) >= 2 and name in sw) or (len(sw) >= 2 and sw in name)
+            ):
+                hit = True
+            elif w and (w == name or (len(name) >= 2 and name in w)):
+                hit = True
+            elif len(name) >= 2 and name in (asr_text or ""):
+                hit = True
+            if hit and len(name) > best_len:
+                best = spec
+                best_len = len(name)
+        return best
+
 
 async def _load_merchant_sku_index(db: AsyncSession, merchant_id: uuid.UUID) -> _SkuMatchIndex:
     """一次性取本商户全部 SKU 与别名行，构建内存匹配索引（两条查询）。"""
@@ -281,7 +448,20 @@ async def _load_merchant_sku_index(db: AsyncSession, merchant_id: uuid.UUID) -> 
             .where(ProductAlias.merchant_id == merchant_id)
         )
     ).all()
-    return _SkuMatchIndex(list(skus), [tuple(row) for row in alias_rows])
+    # V6 规格收银：规格随索引一次预取，解析/确认链路的规格匹配零额外 SQL。
+    specs = (
+        (
+            await db.execute(
+                select(ProductSpecification).where(
+                    ProductSpecification.merchant_id == merchant_id,
+                    ProductSpecification.is_active.is_(True),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return _SkuMatchIndex(list(skus), [tuple(row) for row in alias_rows], list(specs))
 
 
 async def _match_merchant_sku(
@@ -397,10 +577,12 @@ async def _enrich_event_with_sku(
     merchant_id: uuid.UUID,
     event: dict,
     prefetched: _SkuMatchIndex | None = None,
+    asr_text: str = "",
 ) -> dict:
     """SKU 优先回填：命中 → product=SKU 标准名 + sku_id；未命中 → 回退品类表。
 
     prefetched 为批量预取的内存索引（多事件解析路径传入，避免逐事件全表扫描）。
+    asr_text 供 V6 规格收银做原文规格扫描（「精品番茄两斤」→ 精品规格）。
     """
     word = event.get("product") or event.get("product_word")
     sku = await _match_merchant_sku(db, merchant_id, word, prefetched)
@@ -409,6 +591,9 @@ async def _enrich_event_with_sku(
         event["product"] = sku.name
         event["sku_id"] = str(sku.id)
         event["product_id"] = await _lookup_product(db, sku.name)
+        # V6 规格收银：只有销售事件挂规格价（进货进价/报损无价，赊账不碰库存）
+        if event.get("event_type") == "sale":
+            _apply_event_specification(event, sku, prefetched, word, asr_text)
     else:
         event["sku_id"] = None
         product = event.get("product")
@@ -445,8 +630,50 @@ async def _parse_events_with_context(
         if event.get("event_type") == "credit":
             # 赊账/回款不挂 SKU/品类账本：品名仅作展示线索保留原词
             continue
-        await _enrich_event_with_sku(db, merchant_id, event, match_index)
+        await _enrich_event_with_sku(db, merchant_id, event, match_index, asr_text=asr_text)
     return events
+
+
+def _apply_event_specification(
+    event: dict,
+    sku: ProductSKU,
+    match_index: _SkuMatchIndex | None,
+    word: str | None,
+    asr_text: str,
+) -> None:
+    """V6 规格收银：sale 事件映射规格，缺价时按「默认价 + price_delta」补价重算。
+
+    摊主口述了单价（unit_price）即视为成交价，不叠加 delta（防双重计价，
+    与 confirm 的补价兜底同规则）；缺价时补价并把 missing_fields 的 amount
+    摘掉、置信度按 _inherit_product 同款回加 0.05 ——「精品番茄两斤」因此
+    能整卡带出规格价与重算金额。
+    """
+    if match_index is None:
+        return
+    spec = match_index.match_spec(sku.id, event.get("specification_word"), word, asr_text)
+    if spec is None:
+        return
+    event["specification"] = {
+        "spec_id": str(spec.id),
+        "name": spec.name,
+        "price_delta": float(spec.price_delta or 0),
+    }
+    if event.get("unit_price") is not None or sku.default_sale_price is None:
+        return
+    price = (Decimal(str(sku.default_sale_price)) + Decimal(str(spec.price_delta or 0))).quantize(
+        Decimal("0.01")
+    )
+    if price <= 0:
+        return
+    event["unit_price"] = float(price)
+    qty = _dec(event.get("quantity"))
+    if qty is not None and qty > 0:
+        total = (qty * price).quantize(Decimal("0.01"))
+        if total <= Decimal("1000000"):
+            event["total_amount"] = float(total)
+            event["total_revenue"] = float(total)
+    event["missing_fields"] = [f for f in (event.get("missing_fields") or []) if f != "amount"]
+    event["confidence"] = round(min(1.0, (event.get("confidence") or 0.0) + 0.05), 2)
 
 
 def _multi_event_warning(events: list[dict]) -> str | None:
@@ -642,6 +869,7 @@ async def _sellable_qty(db: AsyncSession, merchant_id: uuid.UUID, product_id: in
 
 @router.post("/upload", response_model=VoiceUploadResponse)
 async def upload_voice(
+    request: Request,
     merchant: Merchant = Depends(get_current_merchant),
     dialect: str = Form("mandarin"),
     client_id: str | None = Form(None),
@@ -654,6 +882,7 @@ async def upload_voice(
     the parser. Otherwise returns an empty ``asr_text`` so the client can
     prompt the user to switch to text input.
     """
+    await _require_voice_access(request, merchant, db)
     audio_dir = Path(settings.audio_dir)
     audio_dir.mkdir(parents=True, exist_ok=True)
 
@@ -684,43 +913,49 @@ async def upload_voice(
     asr_text = ""
     events: list[dict] = []
 
-    # Only attempt transcription when full credentials are present.
-    if settings.asr_app_id and settings.asr_api_key and settings.asr_api_secret:
-        try:
-            asr_text = await asr_iflytek.transcribe_audio(str(saved_path), dialect=dialect)
-        except Exception as e:
-            logger.error("ASR transcription failed: %s", e, exc_info=True)
-            asr_text = ""
+    # BE-022：落盘后任意校验失败（如 >500 字）或异常均清理临时音频，防孤儿文件泄漏。
+    try:
+        # Only attempt transcription when full credentials are present.
+        if settings.asr_app_id and settings.asr_api_key and settings.asr_api_secret:
+            try:
+                asr_text = await asr_iflytek.transcribe_audio(str(saved_path), dialect=dialect)
+            except Exception as e:
+                logger.error("ASR transcription failed: %s", e, exc_info=True)
+                asr_text = ""
 
-        if asr_text:
-            # QA2-01：转写原文同款净化后再解析/落库/回显（与 parse-text 入口一致）。
-            asr_text = _sanitize_display_name(asr_text)
-        # QA-29 同口径：转写文本同样受 500 字上限约束（此前只有 parse-text 拦，
-        # 25MB 长音频的转写文本可无限入 Text 列）。净化只删字符不增长。
-        if len(asr_text) > 500:
-            raise HTTPException(status_code=422, detail="语音内容不能超过500字，请精简后重试")
-        if asr_text:
-            # 语音问经营：转写成功后先判意图，question 转调军师问数（不落
-            # 记账流）；ledger 走原解析链路，行为与旧版完全一致。
-            intent = await _resolve_voice_intent(asr_text, merchant.id)
-            if intent == "question":
-                return await _handle_voice_question(
-                    db, merchant, asr_text, client_id, audio_url=audio_url
-                )
-            events = await _parse_events_with_context(db, merchant.id, asr_text)
-    else:
-        logger.warning("ASR credentials not configured; upload saved without transcription")
+            if asr_text:
+                # QA2-01：转写原文同款净化后再解析/落库/回显（与 parse-text 入口一致）。
+                asr_text = _sanitize_display_name(asr_text)
+            # QA-29 同口径：转写文本同样受 500 字上限约束（此前只有 parse-text 拦，
+            # 25MB 长音频的转写文本可无限入 Text 列）。净化只删字符不增长。
+            if len(asr_text) > 500:
+                raise HTTPException(status_code=422, detail="语音内容不能超过500字，请精简后重试")
+            if asr_text:
+                # 语音问经营：转写成功后先判意图，question 转调军师问数（不落
+                # 记账流）；ledger 走原解析链路，行为与旧版完全一致。
+                intent = await _resolve_voice_intent(asr_text, merchant.id)
+                if intent == "question":
+                    return await _handle_voice_question(
+                        db, merchant, asr_text, client_id, audio_url=audio_url
+                    )
+                events = await _parse_events_with_context(db, merchant.id, asr_text)
+        else:
+            logger.warning("ASR credentials not configured; upload saved without transcription")
 
-    # 多意图契约：每笔事件各建一条 VoiceLog（events[i] 内嵌各自
-    # voice_log_id）；识别失败/单意图仍恰好一条，行为与旧版一致。
-    logs = await _persist_voice_logs(
-        db,
-        merchant_id=merchant.id,
-        asr_text=asr_text,
-        events=events,
-        client_id=client_id,
-        audio_url=audio_url,
-    )
+        # 多意图契约：每笔事件各建一条 VoiceLog（events[i] 内嵌各自
+        # voice_log_id）；识别失败/单意图仍恰好一条，行为与旧版一致。
+        logs = await _persist_voice_logs(
+            db,
+            merchant_id=merchant.id,
+            asr_text=asr_text,
+            events=events,
+            client_id=client_id,
+            audio_url=audio_url,
+        )
+    except BaseException:
+        saved_path.unlink(missing_ok=True)
+        raise
+
     voice_log = logs[0]
     parsed = events[0] if events else None
 
@@ -745,6 +980,7 @@ async def upload_voice(
 @router.post("/parse-text", response_model=VoiceParseTextResponse)
 async def parse_text(
     body: VoiceParseTextRequest,
+    request: Request,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
@@ -752,6 +988,7 @@ async def parse_text(
 
     身份来自 token（get_current_merchant），不再信任客户端 merchant_id。
     """
+    await _require_voice_access(request, merchant, db)
     asr_text = body.text
     # QA2-01：ASR 原文与 SKU 名同款净化（QA-08 只净化了语音→费用的 description
     # 派生路径，voice_logs.asr_text 本体此前仍原样落库+回显，`<svg onload=…>`、
@@ -806,10 +1043,13 @@ async def parse_text(
 
 @router.get("/today-count", response_model=VoiceTodayCountResponse)
 async def get_today_voice_count(
-    merchant_id: uuid.UUID = Depends(get_merchant_id),
+    request: Request,
+    merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
     """Return the exact number of voice records created today."""
+    await _require_voice_access(request, merchant, db)
+    merchant_id = merchant.id
     # F3 口径修复：日界从 UTC 零点改为 CST 业务日（cst_day_bounds_utc），与
     # /reports/daily 的 voice_count 对齐——此前 CST 0-8 点两处数字打架
     # （today_count 把昨晚的记录算进"今天"）。created_at 为 UTC naive，比较不变。
@@ -827,12 +1067,15 @@ async def get_today_voice_count(
 
 @router.get("/logs", response_model=VoiceLogsResponse)
 async def get_voice_logs(
-    merchant_id: uuid.UUID = Depends(get_merchant_id),
+    request: Request,
+    merchant: Merchant = Depends(get_current_merchant),
     page: int = 1,
     limit: int = 20,
     db: AsyncSession = Depends(get_db),
 ):
     """Query voice log history for a merchant."""
+    await _require_voice_access(request, merchant, db)
+    merchant_id = merchant.id
     # RA-12（voice 侧补口，对齐 QA2-13 语义）：limit≤0 → 空列表。此前负
     # limit 直通 SQL，SQLite 把 LIMIT -N 视作无上限返回全量。
     # P1-1：clamp 收口到 core/pagination，另补 page<1 归 1（防 PG 负
@@ -840,7 +1083,7 @@ async def get_voice_logs(
     limit = sanitize_limit(limit)
     page = sanitize_page(page)
     if limit <= 0:
-        return {"code": 0, "data": [], "meta": {"page": page, "limit": 0}}
+        return {"code": 0, "data": [], "meta": paged_envelope([], page, 0, 0)}
     offset = (page - 1) * limit
     # 语音问经营：status='question' 的问数统计行不进「最近说过」列表
     # （该列表展示记账状态标签，question 行会误标「待确认」）；仅入库供
@@ -855,25 +1098,37 @@ async def get_voice_logs(
     result = await db.execute(query)
     logs = result.scalars().all()
 
+    data = [
+        {
+            "id": str(log.id),
+            "merchant_id": str(log.merchant_id),
+            "audio_url": log.audio_url,
+            "asr_text": log.asr_text,
+            "parsed_event": log.parsed_event,
+            "status": log.status,
+            # UI 修复：「最近说过」列表直接可绑定的金额（此前只有嵌套 parsed_event）
+            "total_amount": (
+                (log.parsed_event or {}).get("total_amount") if log.parsed_event else None
+            ),
+            "created_at": log.created_at.isoformat() if log.created_at else None,
+        }
+        for log in logs
+    ]
+    # A3-04：补 meta.total（复用同一过滤条件计数，data 仍为数组、形状不变）。
+    total = (
+        await db.execute(
+            select(func.count())
+            .select_from(VoiceLog)
+            .where(
+                VoiceLog.merchant_id == merchant_id,
+                VoiceLog.status != "question",
+            )
+        )
+    ).scalar_one()
     return {
         "code": 0,
-        "data": [
-            {
-                "id": str(log.id),
-                "merchant_id": str(log.merchant_id),
-                "audio_url": log.audio_url,
-                "asr_text": log.asr_text,
-                "parsed_event": log.parsed_event,
-                "status": log.status,
-                # UI 修复：「最近说过」列表直接可绑定的金额（此前只有嵌套 parsed_event）
-                "total_amount": (
-                    (log.parsed_event or {}).get("total_amount") if log.parsed_event else None
-                ),
-                "created_at": log.created_at.isoformat() if log.created_at else None,
-            }
-            for log in logs
-        ],
-        "meta": {"page": page, "limit": limit},
+        "data": data,
+        "meta": paged_envelope(data, page, limit, total),
     }
 
 
@@ -1005,6 +1260,10 @@ async def correct_voice(
             "missing_fields": [],
             "confidence": 1.0,
         }
+        # V6：商品被修正换绑后旧规格不再可信（可能挂在别的 SKU 上），剥离；
+        # 确认卡重新解析时按新商品词重映射（confirm 无规格则按标准价口径）。
+        if "product" in updates:
+            merged.pop("specification", None)
         # P0-1 修复：数量/单价被修正时重算金额，防止「100斤200元改成2斤」仍按 200 元入账。
         merged = _recompute_amounts(merged, prev_event, set(updates.keys()))
         log.parsed_event = merged
@@ -1066,6 +1325,12 @@ def _voice_confirmed_response(log: VoiceLog, parsed: dict) -> dict:
             "quantity": abs(parsed.get("quantity") or 0),
             "unit": parsed.get("unit") or ("元" if parsed.get("event_type") == "expense" else "斤"),
             "total_amount": parsed.get("total_amount") or 0,
+            # V6：幂等重放同样回显规格（parsed_event 内已带解析层映射）
+            "specification": (
+                parsed.get("specification")
+                if isinstance(parsed.get("specification"), dict)
+                else None
+            ),
             "consumed_from_batches": None,
             "idempotent": True,
         },
@@ -1108,7 +1373,7 @@ async def _confirm_expense_event(db: AsyncSession, log: VoiceLog, parsed: dict) 
             biz_code=ErrorCode.PARAM_MISSING,
             detail="费用缺少金额，请补全金额后再确认",
         )
-    amount = Decimal(str(total_amount)).quantize(Decimal("0.01"))
+    amount = _parse_decimal(total_amount, "费用金额").quantize(Decimal("0.01"))
     if amount <= 0 or amount > Decimal("1000000"):
         raise BizHTTPException(
             status_code=400,
@@ -1195,7 +1460,7 @@ async def _confirm_credit_event(db: AsyncSession, log: VoiceLog, parsed: dict) -
             biz_code=ErrorCode.PARAM_MISSING,
             detail="缺少金额，请补全金额后再确认",
         )
-    amount = Decimal(str(total_amount)).quantize(Decimal("0.01"))
+    amount = _parse_decimal(total_amount, "费用金额").quantize(Decimal("0.01"))
     if amount <= 0 or amount > Decimal("1000000"):
         raise BizHTTPException(
             status_code=400,
@@ -1270,6 +1535,46 @@ async def _confirm_credit_event(db: AsyncSession, log: VoiceLog, parsed: dict) -
     }
 
 
+async def _resolve_parsed_spec(
+    db: AsyncSession,
+    merchant_id: uuid.UUID,
+    payload: object,
+    sku_id: uuid.UUID | None,
+) -> ProductSpecification | None:
+    """V6 规格收银：confirm 前对 parsed_event.specification 做归属/活性复核。
+
+    解析层映射的规格在确认时可能已被停用/改挂 SKU，或客户端伪造 spec_id
+    注入跨商户规格改价 —— 这里按「本商户 + 活跃 + 挂在该行 SKU 上」三条件
+    复核，任一不满足直接 400（与 POS 的规格校验口径一致），不静默降级。
+    """
+    if not isinstance(payload, dict):
+        return None
+    raw_id = payload.get("spec_id")
+    if not raw_id:
+        return None
+    try:
+        candidate = await db.get(ProductSpecification, uuid.UUID(str(raw_id)))
+    except (ValueError, TypeError):
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="所选规格不存在，请重新解析或修正后再确认",
+        ) from None
+    if candidate is None or candidate.merchant_id != merchant_id or not candidate.is_active:
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="所选规格已停用或不存在，请重新解析或修正后再确认",
+        )
+    if sku_id is None or candidate.sku_id != sku_id:
+        raise BizHTTPException(
+            status_code=400,
+            biz_code=ErrorCode.PARAM_MISSING,
+            detail="所选规格与商品不匹配，请修正后再确认",
+        )
+    return candidate
+
+
 @router.post("/confirm", response_model=VoiceConfirmResponse)
 async def confirm_voice(
     body: VoiceConfirmRequest,
@@ -1339,12 +1644,18 @@ async def confirm_voice(
             candidate = await db.get(ProductSKU, uuid.UUID(str(cached_sku_id)))
         except (ValueError, TypeError):
             candidate = None
-        # 跨商户 sku_id 注入防护：只认本商户的 SKU。
-        if candidate is not None and candidate.merchant_id == log.merchant_id:
+        # 跨商户 sku_id 注入与停用 SKU 防护：只认本商户且在售的 SKU（BE-022）。
+        if (
+            candidate is not None
+            and candidate.merchant_id == log.merchant_id
+            and candidate.is_active
+        ):
             sku = candidate
     if sku is None and product_word:
         sku = await _match_merchant_sku(db, log.merchant_id, product_word)
 
+    sku_id: uuid.UUID | None = None
+    product_id: int | None = None
     if sku is not None:
         sku_id = sku.id
         product_name = sku.name
@@ -1352,7 +1663,12 @@ async def confirm_voice(
     else:
         # P0-B: 解析本商户 SKU（按名/别名），让账本挂到 SKU 上，category 仅兼容。
         sku_id = await resolve_sku_id(db, log.merchant_id, product_name=product_name)
-        product_id = parsed.get("product_id")
+        raw_pid = parsed.get("product_id")
+        if raw_pid is not None:
+            try:
+                product_id = int(raw_pid)
+            except (ValueError, TypeError):
+                product_id = None
         if product_id is None and product_name:
             product_id = await _lookup_product(db, product_name)
         if product_id is None:
@@ -1363,6 +1679,9 @@ async def confirm_voice(
                 ),
             )
 
+    # V6 规格收银：解析层映射的规格在确认时复核归属/活性/挂载 SKU。
+    spec = await _resolve_parsed_spec(db, log.merchant_id, parsed.get("specification"), sku_id)
+
     qty = parsed.get("quantity") or 0
     # 单位换算：账本/批次统一以 SKU 基准单位入账，换算只在语音边界完成
     # （catalog 模型设计约定）。服务返回 None 且单位非基准 → 409 引导补
@@ -1371,7 +1690,7 @@ async def confirm_voice(
     # 换算规则同样被 409 拦截，不是只护 sale）；edit 链路的对齐防护见
     # edit_confirmed_record 内 N6 同族注释。
     user_unit = parsed.get("unit") or "斤"
-    book_qty = Decimal(str(abs(qty)))
+    book_qty = abs(_parse_decimal(qty, "数量"))
     book_unit = user_unit
     converted = False
     if sku is not None and book_qty > 0:
@@ -1390,7 +1709,7 @@ async def confirm_voice(
                     ),
                 )
         else:
-            new_qty, base_unit = Decimal(str(conv[0])), str(conv[1])
+            new_qty, base_unit = _parse_decimal(conv[0], "换算数量"), str(conv[1])
             converted = new_qty != book_qty or base_unit != user_unit
             book_qty, book_unit = abs(new_qty), base_unit
 
@@ -1399,19 +1718,38 @@ async def confirm_voice(
     else:
         record_qty = book_qty
 
-    batch_label = f"{product_name}-{utc_now().strftime('%m%d%H%M')}"
+    batch_label = f"{product_name}-{cst_now().strftime('%m%d%H%M')}"
 
     total_amount = (
         parsed.get("total_amount") or parsed.get("total_cost") or parsed.get("total_revenue")
     )
     if total_amount is not None:
-        total_amount = Decimal(str(total_amount))
+        total_amount = _parse_decimal(total_amount, "总金额")
     unit_cost = parsed.get("unit_cost")
     if unit_cost is not None:
-        unit_cost = Decimal(str(unit_cost))
+        unit_cost = _parse_decimal(unit_cost, "采购单价")
     unit_price = parsed.get("unit_price")
     if unit_price is not None:
-        unit_price = Decimal(str(unit_price))
+        unit_price = _parse_decimal(unit_price, "销售单价")
+    # V6 规格补价：解析层未能带出单价（摊主没说价/历史数据）时按默认价+delta
+    # 兜底，规则与解析层 _apply_event_specification 一致；口述价仍优先不叠加。
+    if (
+        spec is not None
+        and unit_price is None
+        and sku is not None
+        and sku.default_sale_price is not None
+    ):
+        unit_price = (
+            Decimal(str(sku.default_sale_price)) + Decimal(str(spec.price_delta or 0))
+        ).quantize(Decimal("0.01"))
+        if unit_price <= 0:
+            raise BizHTTPException(
+                status_code=400,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail=f"{product_name}规格「{spec.name}」最终售价必须大于0",
+            )
+        if total_amount is None and book_qty > 0:
+            total_amount = (book_qty * unit_price).quantize(Decimal("0.01"))
     # 换算后数量变了：单价/成本按基准单位重摊（80元/2箱 → 每基准单位重算）。
     if converted and total_amount is not None and book_qty > 0:
         if unit_cost is not None:
@@ -1447,6 +1785,8 @@ async def confirm_voice(
         merchant_id=log.merchant_id,
         product_id=product_id,
         sku_id=sku_id,
+        # V6：规格随销售流水落库（NULL=标准价口径），供报表规格占比聚合
+        specification_id=spec.id if spec is not None else None,
         quantity=record_qty,
         unit=book_unit,
         unit_cost=unit_cost if event_type == "purchase" else None,
@@ -1505,15 +1845,18 @@ async def confirm_voice(
 
         # P1-D: 语音记账触发的往来账流水。
         # 解析到交易对手 & 赊账/回款关键词时，分别落客户应收或供应商付款。
-        party_name = parsed.get("party_name")
+        party_name = str(parsed.get("party_name") or "").strip()
         is_credit = parsed.get("is_credit", False)
         is_repay = parsed.get("is_repay", False)
         total_amount_for_debt = (
             parsed.get("total_amount") or parsed.get("total_revenue") or parsed.get("total_cost")
         )
         if total_amount_for_debt and party_name:
-            debt_amount = Decimal(str(total_amount_for_debt)).quantize(Decimal("0.01"))
+            debt_amount = _parse_decimal(total_amount_for_debt, "往来金额").quantize(
+                Decimal("0.01")
+            )
             if event_type == "sale" and is_credit:
+                await _validate_voice_credit_allowed(db, log.merchant_id, party_name, debt_amount)
                 await record_customer_receivable(
                     db,
                     merchant_id=log.merchant_id,
@@ -1524,7 +1867,9 @@ async def confirm_voice(
                     idempotency_key=f"voice:{log.id}:charge",
                 )
             elif is_repay:
-                # 先按客户回款处理；若后续需要区分供应商付款，可在 party 处加 supplier 标记。
+                # BE-022：与 _confirm_credit_event 同口径，回款必须校验欠款余额，
+                # 避免无欠款或超额回款写穿应收为负数。
+                await _validate_voice_repay_allowed(db, log.merchant_id, party_name, debt_amount)
                 await record_customer_receivable(
                     db,
                     merchant_id=log.merchant_id,
@@ -1562,6 +1907,10 @@ async def confirm_voice(
             "quantity": float(book_qty),
             "unit": book_unit,
             "total_amount": parsed.get("total_amount") or 0,
+            # V6：规格回显（NULL→None），前端确认成功提示可带规格名
+            "specification": (
+                {"spec_id": str(spec.id), "name": spec.name} if spec is not None else None
+            ),
             "consumed_from_batches": consumed_from_batches,
         },
     }
@@ -1654,6 +2003,144 @@ async def edit_confirmed_record(
             detail="只能修改已确认的记录",
         )
 
+    # BE-022：支持已确认的 expense / credit 语音记录编辑（二者不产生 InventoryRecord）。
+    parsed_existing = log.parsed_event or {}
+    parsed_event_type = parsed_existing.get("event_type")
+    edit_seq = (log.correction_count or 0) + 1
+
+    if parsed_event_type == "expense":
+        raw_expense_id = parsed_existing.get("expense_id")
+        expense = None
+        if raw_expense_id:
+            try:
+                expense = await db.get(Expense, uuid.UUID(str(raw_expense_id)))
+            except (ValueError, TypeError):
+                expense = None
+        if expense is None or expense.merchant_id != merchant.id:
+            raise BizHTTPException(
+                status_code=409,
+                biz_code=ErrorCode.STATE_CONFLICT,
+                detail="未找到关联的费用记录，无法修改",
+            )
+        old_amount = Decimal(str(expense.amount))
+        raw_new_amt = body.total_amount if body.total_amount is not None else old_amount
+        new_amount = _parse_decimal(raw_new_amt, "费用金额").quantize(Decimal("0.01"))
+        if new_amount <= 0 or new_amount > Decimal("1000000"):
+            raise BizHTTPException(
+                status_code=400,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail="费用金额必须在 0 到 1000000 之间",
+            )
+        expense.amount = new_amount
+        if body.product:
+            cleaned_desc = _sanitize_display_name(body.product)[:200]
+            if cleaned_desc:
+                expense.description = cleaned_desc
+        updated_parsed = {
+            **parsed_existing,
+            "total_amount": float(new_amount),
+        }
+        if body.product and _sanitize_display_name(body.product):
+            updated_parsed["product_word"] = _sanitize_display_name(body.product)
+        log.parsed_event = updated_parsed
+        flag_modified(log, "parsed_event")
+        log.correction_count = edit_seq
+        db.add(
+            AuditLog(
+                merchant_id=log.merchant_id,
+                action="edit",
+                target_table="expenses",
+                target_id=str(expense.id),
+                before_data={"amount": float(old_amount), "description": expense.description},
+                after_data={"amount": float(new_amount), "description": expense.description},
+                reason=body.reason,
+                operator="merchant",
+            )
+        )
+        await db.commit()
+        return {
+            "code": 0,
+            "message": "费用记录已修改",
+            "data": {
+                "voice_log_id": str(log.id),
+                "old_record_id": str(expense.id),
+                "new_record_id": str(expense.id),
+                "product": updated_parsed.get("product_word") or "经营费用",
+                "quantity": Decimal("0"),
+                "unit": "元",
+                "consumed_from_batches": None,
+            },
+        }
+
+    if parsed_event_type == "credit":
+        party_name = str(parsed_existing.get("party_name") or "").strip()
+        if not party_name:
+            raise BizHTTPException(
+                status_code=409,
+                biz_code=ErrorCode.STATE_CONFLICT,
+                detail="赊账/回款记录缺少客户信息，无法修改",
+            )
+        old_raw = (
+            parsed_existing.get("total_amount")
+            or parsed_existing.get("total_revenue")
+            or parsed_existing.get("total_cost")
+            or 0
+        )
+        old_amount = _parse_decimal(old_raw, "原金额").quantize(Decimal("0.01"))
+        raw_new_amt = body.total_amount if body.total_amount is not None else old_amount
+        new_amount = _parse_decimal(raw_new_amt, "金额").quantize(Decimal("0.01"))
+        if new_amount <= 0 or new_amount > Decimal("1000000"):
+            raise BizHTTPException(
+                status_code=400,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail="金额必须在 0 到 1000000 之间",
+            )
+        is_repay = bool(parsed_existing.get("is_repay"))
+        delta_amt = new_amount - old_amount
+        if is_repay and delta_amt > 0:
+            await _validate_voice_repay_allowed(db, log.merchant_id, party_name, delta_amt)
+        elif not is_repay and delta_amt > 0:
+            await _validate_voice_credit_allowed(db, log.merchant_id, party_name, delta_amt)
+        target_net = -new_amount if is_repay else new_amount
+        await sync_voice_receivables(
+            db,
+            log,
+            adjustment_key=f"voice:{log.id}:edit{edit_seq}",
+            target_party=party_name,
+            target_net=target_net,
+        )
+        updated_parsed = {**parsed_existing, "total_amount": float(new_amount)}
+        log.parsed_event = updated_parsed
+        flag_modified(log, "parsed_event")
+        log.correction_count = edit_seq
+        label = "回款" if is_repay else "赊账"
+        db.add(
+            AuditLog(
+                merchant_id=log.merchant_id,
+                action="edit",
+                target_table="customer_receivables",
+                target_id=str(log.id),
+                before_data={"party_name": party_name, "amount": float(old_amount)},
+                after_data={"party_name": party_name, "amount": float(new_amount)},
+                reason=body.reason,
+                operator="merchant",
+            )
+        )
+        await db.commit()
+        return {
+            "code": 0,
+            "message": f"{label}记录已修改，应收账本已同步更新",
+            "data": {
+                "voice_log_id": str(log.id),
+                "old_record_id": f"voice:{log.id}",
+                "new_record_id": f"voice:{log.id}:edit{edit_seq}",
+                "product": f"{party_name}（{label}）",
+                "quantity": Decimal("0"),
+                "unit": "元",
+                "consumed_from_batches": None,
+            },
+        }
+
     # 流水行锁（V2-H1）：撤销/修改与 inventory.py 的 record-void 会在同一条
     # source="voice" 流水上交汇，必须在已持有 log 锁的前提下再锁流水行，
     # 维持 VoiceLog → InventoryRecord → 批次 的统一加锁次序。
@@ -1681,10 +2168,6 @@ async def edit_confirmed_record(
             detail="POS订单流水不支持语音修改，请通过订单退款链路处理",
         )
 
-    # 编辑序号：correction_count 在 correct/edit 中严格递增，保证每次编辑的
-    # 冲正记录/往来账差额记录幂等键唯一 —— 重复编辑不撞唯一约束、不双重冲销。
-    edit_seq = (log.correction_count or 0) + 1
-
     parsed = log.parsed_event or {}
     event_type = old_record.event_type
     # RA-01 同族：edit 的自由文本（product/unit）同样净化后才写回
@@ -1692,7 +2175,10 @@ async def edit_confirmed_record(
     _edit_product_input = _sanitize_display_name(body.product) if body.product else None
     _edit_unit_input = _sanitize_display_name(body.unit) if body.unit else None
     new_product_name = _edit_product_input or parsed.get("product", "未知商品")
-    new_qty = Decimal(str(body.quantity if body.quantity is not None else abs(old_record.quantity)))
+    new_qty = _parse_decimal(
+        body.quantity if body.quantity is not None else abs(old_record.quantity),
+        "数量",
+    )
     new_unit = _edit_unit_input or old_record.unit
     new_unit_cost = body.unit_cost if body.unit_cost is not None else old_record.unit_cost
     new_unit_price = body.unit_price if body.unit_price is not None else old_record.unit_price
@@ -1702,15 +2188,15 @@ async def edit_confirmed_record(
     if body.total_amount is None:
         _edit_price = None
         if event_type == "sale" and new_unit_price is not None:
-            _edit_price = Decimal(str(new_unit_price))
+            _edit_price = _parse_decimal(new_unit_price, "销售单价")
         elif event_type == "purchase" and new_unit_cost is not None:
-            _edit_price = Decimal(str(new_unit_cost))
+            _edit_price = _parse_decimal(new_unit_cost, "采购单价")
         if _edit_price is not None and new_qty > 0:
             new_total = (new_qty * _edit_price).quantize(Decimal("0.01"))
         elif body.quantity is not None and new_qty > 0 and old_record.total_amount:
-            _prev_qty = abs(Decimal(str(old_record.quantity)))
+            _prev_qty = abs(_parse_decimal(old_record.quantity, "原数量"))
             if _prev_qty > 0:
-                _implied = Decimal(str(old_record.total_amount)) / _prev_qty
+                _implied = _parse_decimal(old_record.total_amount, "原总金额") / _prev_qty
                 new_total = (new_qty * _implied).quantize(Decimal("0.01"))
 
     old_before = {
@@ -1728,17 +2214,20 @@ async def edit_confirmed_record(
 
     # SKU 优先（与 confirm 同一套）：命中则以 SKU 名入账并补建品类兜底。
     edit_sku = await _match_merchant_sku(db, merchant.id, new_product_name)
+    new_sku_id: uuid.UUID | None = None
+    new_product_id: int
     if edit_sku is not None:
         new_sku_id = edit_sku.id
         new_product_name = edit_sku.name
         new_product_id = await _ensure_category_id(db, edit_sku)
     else:
-        new_product_id = await _lookup_product(db, new_product_name)
-        if new_product_id is None:
+        looked_up_pid = await _lookup_product(db, new_product_name)
+        if looked_up_pid is None:
             raise HTTPException(
                 status_code=400,
                 detail=f"未找到商品“{new_product_name}”，请先在商品目录添加该商品或品类",
             )
+        new_product_id = looked_up_pid
         # P0-B: 解析本商户 SKU（按名/别名），让冲正后的账本也挂到 SKU 上。
         new_sku_id = await resolve_sku_id(db, merchant.id, product_name=new_product_name)
 
@@ -1765,30 +2254,34 @@ async def edit_confirmed_record(
                     f"（当前可用{available}{edit_sku.canonical_unit}）"
                 ),
             )
-        new_qty, new_unit = Decimal(str(conv[0])), str(conv[1])
+        new_qty, new_unit = _parse_decimal(conv[0], "换算数量"), str(conv[1])
         # 换算后数量变了：单价/成本按基准单位重摊（与 confirm 的 converted
         # 分支同口径，2箱60元 → 每基准单位重算）。
         if new_total is not None and new_qty > 0:
             if new_unit_cost is not None:
-                new_unit_cost = (Decimal(str(new_total)) / new_qty).quantize(Decimal("0.01"))
+                new_unit_cost = (_parse_decimal(new_total, "总金额") / new_qty).quantize(
+                    Decimal("0.01")
+                )
             if new_unit_price is not None:
-                new_unit_price = (Decimal(str(new_total)) / new_qty).quantize(Decimal("0.01"))
+                new_unit_price = (_parse_decimal(new_total, "总金额") / new_qty).quantize(
+                    Decimal("0.01")
+                )
 
     if event_type in ("sale", "waste"):
         record_qty = -abs(new_qty)
     else:
         record_qty = abs(new_qty)
 
-    batch_label = f"{new_product_name}-{utc_now().strftime('%m%d%H%M')}"
+    batch_label = f"{new_product_name}-{cst_now().strftime('%m%d%H%M')}"
     unit_cost = None
     if new_unit_cost is not None:
-        unit_cost = Decimal(str(new_unit_cost)) if event_type == "purchase" else None
+        unit_cost = _parse_decimal(new_unit_cost, "采购单价") if event_type == "purchase" else None
     unit_price = None
     if new_unit_price is not None:
-        unit_price = Decimal(str(new_unit_price)) if event_type == "sale" else None
+        unit_price = _parse_decimal(new_unit_price, "销售单价") if event_type == "sale" else None
     total_amount = None
     if new_total is not None:
-        total_amount = Decimal(str(new_total))
+        total_amount = _parse_decimal(new_total, "总金额")
         # P1 出口复检（与 confirm 同口径）：编辑链路的金额/数量同样受上限约束
         if total_amount <= 0 or total_amount > Decimal("1000000"):
             raise BizHTTPException(
@@ -1806,6 +2299,9 @@ async def edit_confirmed_record(
         merchant_id=log.merchant_id,
         product_id=new_product_id,
         sku_id=new_sku_id,
+        # V6：编辑不提供规格改选——SKU 未变沿用旧规格；商品换绑后旧规格
+        # 不再可信，冲正记录按标准价口径剥离。
+        specification_id=(old_record.specification_id if new_sku_id == old_record.sku_id else None),
         quantity=Decimal(str(record_qty)),
         unit=new_unit,
         unit_cost=unit_cost,
@@ -1861,9 +2357,12 @@ async def edit_confirmed_record(
         **parsed,
         "product": new_product_name,
         "product_id": new_product_id,
+        "sku_id": str(new_sku_id) if new_sku_id else None,
         "quantity": float(abs(new_qty)),
         "unit": new_unit,
     }
+    if new_sku_id != old_record.sku_id or new_product_id != old_record.product_id:
+        parsed.pop("specification", None)
     if new_unit_cost is not None:
         parsed["unit_cost"] = _json_safe(new_unit_cost)
     if new_unit_price is not None:
@@ -1878,25 +2377,26 @@ async def edit_confirmed_record(
     # 往来账对齐：把该语音单名下应收净额冲平后按修正后金额重新入账
     # （非赊账/无对手方时目标为 0，即纯冲销）。金额口径与 confirm 的
     # P1-D 分支一致：total_amount → total_revenue → total_cost。
-    party_name = parsed.get("party_name")
+    debt_party_name = parsed.get("party_name")
     total_for_debt = (
         parsed.get("total_amount") or parsed.get("total_revenue") or parsed.get("total_cost")
     )
-    target_party = None
-    target_net = None
-    if party_name and total_for_debt is not None:
-        target_amount = Decimal(str(total_for_debt)).quantize(Decimal("0.01"))
+    # 变量名与上方「按金额编辑」分支的 target_* 区分，避免 mypy no-redef
+    debt_party: str | None = None
+    debt_net: Decimal | None = None
+    if debt_party_name and total_for_debt is not None:
+        target_amount = _parse_decimal(total_for_debt, "往来金额").quantize(Decimal("0.01"))
         if target_amount > 0:
             if event_type == "sale" and parsed.get("is_credit", False):
-                target_party, target_net = party_name, target_amount
+                debt_party, debt_net = str(debt_party_name), target_amount
             elif parsed.get("is_repay", False):
-                target_party, target_net = party_name, -target_amount
+                debt_party, debt_net = str(debt_party_name), -target_amount
     await sync_voice_receivables(
         db,
         log,
         adjustment_key=f"voice:{log.id}:edit{edit_seq}",
-        target_party=target_party,
-        target_net=target_net,
+        target_party=debt_party,
+        target_net=debt_net,
     )
 
     audit = AuditLog(

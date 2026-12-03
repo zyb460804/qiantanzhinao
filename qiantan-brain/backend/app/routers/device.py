@@ -1,6 +1,7 @@
 """设备管理 + 价目屏 API (sections 4.15, 4.16)."""
 
 import uuid
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -260,7 +261,9 @@ async def sync_skus_price_display(
         if display is None:
             display = PriceDisplay(merchant_id=merchant_id, sku_id=sid)
             db.add(display)
-        display.current_price = float(sku.default_sale_price or 0)
+        display.current_price = (
+            sku.default_sale_price if sku.default_sale_price is not None else Decimal("0")
+        )
         display.price_source = source
         display.sync_status = "synced"
         display.last_synced = now
@@ -273,6 +276,8 @@ async def sync_price_display(
     body: SyncPriceDisplayRequest,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # BE-014：同步价目屏价格属改价链路，与设备管理同款挂 change_price 权限。
+    _perm=Depends(require_permission("change_price")),
 ):
     """Sync current prices to customer display. Call after price changes."""
     sku_ids = body.sku_ids

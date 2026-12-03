@@ -54,3 +54,20 @@ def sanitize_limit(limit: int | None, default: int = 20, cap: int = DEFAULT_PAGE
     if limit < 1:
         return 0
     return min(limit, cap)
+
+
+def paged_envelope(items: list | None, page: int, limit: int, total: int | None) -> dict:
+    """构造统一分页元信息 ``{"page", "limit", "total"}``（加法不改写形状）。
+
+    背景（A3-04）：同是「分页列表」，各端点 ``total`` 存在 ``meta.total`` /
+    ``data.total`` / 缺失三种形态。本函数与 ``app.schemas.common.PaginatedMeta``
+    对齐，供列表端点把返回值合并进既有 ``meta``，只把 ``total`` 补齐、保留
+    ``meta`` 其它字段。**禁止把 ``data`` 数组改成对象**——``items`` 仅用于
+    ``total`` 缺省时推断与文档语义，端点仍原样返回数组数据。
+
+    ``total`` 为调用方给出的全量总数；未提供（None）时以 ``len(items)`` 兜底
+    （只覆盖「当前页即全部」的情形，翻页场景务必显式传精确总数）。
+    """
+    if total is None:
+        total = len(items) if items is not None else 0
+    return {"page": page, "limit": limit, "total": total}

@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, field_validator
@@ -35,6 +34,7 @@ from app.core.rate_limiter import (
     clear_attempts,
     record_failed_attempt,
 )
+from app.core.timezone import utc_now
 from app.database import get_db
 from app.models.saas import PlatformAdmin
 
@@ -123,7 +123,7 @@ async def login(
     # 登录成功，清除失败记录
     await clear_attempts(request, req.email)
 
-    admin.last_login_at = datetime.now(UTC)
+    admin.last_login_at = utc_now()
 
     token = create_admin_token(admin.id, admin.role)
 

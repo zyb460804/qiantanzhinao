@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.config import settings
+from app.core.error_codes import ErrorCode, error_envelope
 from app.core.timezone import utc_now
 from app.database import get_db
 from app.models.idempotency import IdempotencyRecord
@@ -73,7 +74,15 @@ async def _request_session(scope: Scope) -> AsyncIterator[AsyncSession]:
         await generator.aclose()
 
 
-def _principal_scope(headers: Headers, scope: Scope) -> str:
+def _scope_identity(headers: Headers, scope: Scope) -> tuple[str, str]:
+    """解析幂等作用域，返回 ``(principal, merchant_id)``。
+
+    A2-03：``merchant_id`` **只从已验证的 JWT claim 解析**（本项目 token 的
+    ``sub`` 即商户 ID，同时兼容显式 ``merchant_id`` claim），取不到时安全
+    降级为空串；绝不信任请求头/查询参数里的 merchant_id（防伪造越权）。
+    调用方把 merchant_id 并入 ``tenant_id``，使不同商户的同 Idempotency-Key
+    互不干扰（新键带商户后缀不会命中旧记录，旧记录天然失效、不串户）。
+    """
     authorization = headers.get("authorization", "")
     if authorization.startswith("Bearer "):
         token = authorization[7:]
@@ -86,19 +95,27 @@ def _principal_scope(headers: Headers, scope: Scope) -> str:
             )
             issuer = str(payload.get("iss") or "token")
             subject = str(payload.get("sub") or "unknown")
-            return f"{issuer}:{subject}"
+            # sub 即商户 ID；优先取显式 merchant_id claim（若未来签发），
+            # 否则回退 sub。无效/缺失一律空串，不读请求头。
+            merchant_id = str(payload.get("merchant_id") or payload.get("sub") or "")
+            return f"{issuer}:{subject}", merchant_id
         except jwt.PyJWTError:
             digest = hashlib.sha256(token.encode()).hexdigest()[:32]
-            return f"invalid-token:{digest}"
+            return f"invalid-token:{digest}", ""
 
     api_key = headers.get("x-api-key")
     if api_key:
         digest = hashlib.sha256(api_key.encode()).hexdigest()[:32]
         device_id = headers.get("x-device-id", "unknown")
-        return f"device:{digest}:{device_id}"
+        return f"device:{digest}:{device_id}", ""
 
     client = scope.get("client") or ("unknown", 0)
-    return f"anonymous:{client[0]}"
+    return f"anonymous:{client[0]}", ""
+
+
+def _principal_scope(headers: Headers, scope: Scope) -> str:
+    """兼容旧调用：仅返回主体作用域字符串（商户维度见 _scope_identity）。"""
+    return _scope_identity(headers, scope)[0]
 
 
 def _request_hash(scope: Scope, headers: Headers, body: bytes) -> str:
@@ -143,7 +160,7 @@ class IdempotencyMiddleware:
             await _send_json(
                 send,
                 400,
-                {"code": 400, "message": "Idempotency-Key 格式无效"},
+                error_envelope(400, "Idempotency-Key 格式无效", code=ErrorCode.PARAM_MISSING),
             )
             return
 
@@ -157,7 +174,7 @@ class IdempotencyMiddleware:
                 await _send_json(
                     send,
                     413,
-                    {"code": 413, "message": "幂等请求体超过 10 MB 限制"},
+                    error_envelope(413, "幂等请求体超过 10 MB 限制"),
                 )
                 return
             if not message.get("more_body", False):
@@ -173,14 +190,16 @@ class IdempotencyMiddleware:
             delivered = True
             return {"type": "http.request", "body": body, "more_body": False}
 
-        principal = _principal_scope(headers, scope)
+        principal, merchant_id = _scope_identity(headers, scope)
+        # A2-03：把当前商户并入幂等作用域，杜绝跨商户切换同 Key 串响应。
+        tenant_id = f"{principal}:{merchant_id}"
         operation = f"{scope['method'].upper()}:{scope['path']}"
         request_hash = _request_hash(scope, headers, body)
 
         async with _request_session(scope) as db:
             record = IdempotencyRecord(
                 idempotency_key=key,
-                tenant_id=principal,
+                tenant_id=tenant_id,
                 operation=operation,
                 request_hash=request_hash,
                 status_code=102,
@@ -193,7 +212,7 @@ class IdempotencyMiddleware:
                 await db.rollback()
                 existing = await db.scalar(
                     sa.select(IdempotencyRecord).where(
-                        IdempotencyRecord.tenant_id == principal,
+                        IdempotencyRecord.tenant_id == tenant_id,
                         IdempotencyRecord.operation == operation,
                         IdempotencyRecord.idempotency_key == key,
                     )
@@ -204,7 +223,9 @@ class IdempotencyMiddleware:
                     await _send_json(
                         send,
                         409,
-                        {"code": 409, "message": "幂等键已用于不同请求"},
+                        error_envelope(
+                            409, "幂等键已用于不同请求", code=ErrorCode.IDEMPOTENCY_CONFLICT
+                        ),
                     )
                     return
                 if existing.status_code == 102:
@@ -216,7 +237,7 @@ class IdempotencyMiddleware:
                         # 重绑 record：后续响应落库/异常清理按主键回查新行。
                         record = IdempotencyRecord(
                             idempotency_key=key,
-                            tenant_id=principal,
+                            tenant_id=tenant_id,
                             operation=operation,
                             request_hash=request_hash,
                             status_code=102,
@@ -231,17 +252,52 @@ class IdempotencyMiddleware:
                             await _send_json(
                                 send,
                                 409,
-                                {"code": 409, "message": "相同请求正在处理中"},
+                                error_envelope(
+                                    409,
+                                    "相同请求正在处理中",
+                                    code=ErrorCode.IDEMPOTENCY_CONFLICT,
+                                ),
                             )
                             return
                     else:
                         await _send_json(
                             send,
                             409,
-                            {"code": 409, "message": "相同请求正在处理中"},
+                            error_envelope(
+                                409,
+                                "相同请求正在处理中",
+                                code=ErrorCode.IDEMPOTENCY_CONFLICT,
+                            ),
                         )
                         return
-                cached = existing.response_body or "null"
+                if existing.response_body is None:
+                    if _is_sensitive_no_body_path(scope["path"]):
+                        await _send_json(
+                            send,
+                            409,
+                            error_envelope(
+                                409,
+                                "敏感请求不缓存响应体，请更换 Idempotency-Key 重试",
+                                code=ErrorCode.IDEMPOTENCY_CONFLICT,
+                            ),
+                        )
+                        return
+                    if existing.status_code in (204, 304):
+                        body_bytes = b""
+                    else:
+                        await _send_json(
+                            send,
+                            409,
+                            error_envelope(
+                                409,
+                                "幂等记录响应体缺失，请更换 Idempotency-Key 重试",
+                                code=ErrorCode.IDEMPOTENCY_CONFLICT,
+                            ),
+                        )
+                        return
+                else:
+                    body_bytes = existing.response_body.encode("utf-8")
+
                 response_headers = []
                 if existing.content_type:
                     response_headers.append(
@@ -254,7 +310,7 @@ class IdempotencyMiddleware:
                         "headers": response_headers,
                     }
                 )
-                await send({"type": "http.response.body", "body": cached.encode("utf-8")})
+                await send({"type": "http.response.body", "body": body_bytes})
                 return
 
         messages: list[Message] = []

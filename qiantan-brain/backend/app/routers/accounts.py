@@ -50,6 +50,8 @@ router = APIRouter(prefix="/api/v1/accounts", tags=["accounts"])
 async def supplier_balance_summary(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # BE-014：供应商应付账款属财务经营数据，挂 view_profit（owner/manager 有，cashier/stocker 无）。
+    _perm=Depends(require_permission("view_profit")),
 ):
     """Return all supplier balances for current merchant."""
     rows = await list_supplier_balances(db, merchant.id)
@@ -59,11 +61,11 @@ async def supplier_balance_summary(
             # list_supplier_balances 返回的键名是 "name"（models/accounts.py
             # 语义：余额聚合行带供应商名）。原先读 "supplier_name" 恒为 None。
             supplier_name=r.get("name"),
-            balance=float(r["balance"]),
+            balance=Decimal(str(r["balance"])),
         )
         for r in rows
     ]
-    total = sum(float(r["balance"]) for r in rows)
+    total = sum((item.balance for item in items), Decimal("0"))
     return SupplierBalanceListResponse(
         code=0,
         data=SupplierBalanceList(items=items, total_balance=total),
@@ -75,6 +77,7 @@ async def supplier_balance_detail(
     supplier_id: uuid.UUID,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("view_profit")),
 ):
     """Return balance for a specific supplier."""
     balance = await get_supplier_balance(db, merchant.id, supplier_id)
@@ -82,7 +85,7 @@ async def supplier_balance_detail(
         code=0,
         data=SupplierBalanceDetail(
             supplier_id=str(supplier_id),
-            balance=float(balance),
+            balance=balance,
         ),
     )
 
@@ -91,14 +94,19 @@ async def supplier_balance_detail(
 async def customer_balance_summary(
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    # BE-014：客户赊账应收余额挂 credit_sale（owner/manager/cashier 有，stocker/purchaser 无）。
+    _perm=Depends(require_permission("credit_sale")),
 ):
     """Return all customer receivable balances for current merchant."""
     rows = await list_customer_balances(db, merchant.id)
     items = [
-        CustomerBalanceRow(customer_name=r["customer_name"], balance=float(r["balance"]))
+        CustomerBalanceRow(
+            customer_name=r["customer_name"],
+            balance=Decimal(str(r["balance"])),
+        )
         for r in rows
     ]
-    total = sum(float(r["balance"]) for r in rows)
+    total = sum((item.balance for item in items), Decimal("0"))
     return CustomerBalanceListResponse(
         code=0,
         data=CustomerBalanceList(items=items, total_balance=total),
@@ -110,12 +118,13 @@ async def customer_balance_detail(
     customer_name: str,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("credit_sale")),
 ):
     """Return balance for a specific customer."""
     balance = await get_customer_balance(db, merchant.id, customer_name)
     return CustomerBalanceDetailResponse(
         code=0,
-        data=CustomerBalanceDetail(customer_name=customer_name, balance=float(balance)),
+        data=CustomerBalanceDetail(customer_name=customer_name, balance=balance),
     )
 
 
@@ -198,6 +207,7 @@ async def supplier_statement(
     limit: int = 50,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("view_profit")),
 ):
     """Get supplier statement (all purchase/payment/return transactions)."""
     supplier = await db.get(Supplier, supplier_id)

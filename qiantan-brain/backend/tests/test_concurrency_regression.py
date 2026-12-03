@@ -193,6 +193,9 @@ async def test_purchase_legacy_confirm_duplicate_burst_single_entry(client, db_s
     真正在途的双 confirm 由库存流水幂等键唯一约束兜底。
     """
     list_id = await _mk_purchase_list(db_session, client)
+    # B-06：legacy /confirm 收紧后 draft 跳步 409，先走正规「确认下单」。
+    ordered = await client.post(f"/api/v1/purchase/{list_id}/confirm-order", json={})
+    assert ordered.status_code == 200, ordered.text
 
     first = await client.post(f"/api/v1/purchase/{list_id}/confirm", json={})
     assert first.status_code == 200, first.text

@@ -62,6 +62,7 @@ class ProductSKU(Base):
             sqlite_where=sa.text("is_active = 1"),
             postgresql_where=sa.text("is_active"),
         ),
+        sa.Index("ix_sku_barcode_per_merchant", "merchant_id", "barcode"),
         {"comment": "商品 SKU：可经营的最小商品单元，库存/批次/账本的真正主键"},
     )
 

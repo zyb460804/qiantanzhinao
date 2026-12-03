@@ -14,11 +14,13 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import UTC, datetime
+from typing import Any, cast
 
 from sqlalchemy import func, select
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.timezone import cst_day_bounds_utc, cst_today
 from app.models.inventory import InventoryRecord
 from app.models.merchant import Merchant
 from app.models.pos import SaleOrder
@@ -94,8 +96,6 @@ async def _stall_context(db: AsyncSession, merchant_id: uuid.UUID) -> str:
     # CST 0-8 点取到 UTC 昨日窗口）；created_at 为 naive UTC，用
     # cst_day_bounds_utc 把「今天」换算成 [日始, 次日始) UTC 半开区间比对，
     # 与日结/交接班汇总同口径。
-    from app.core.timezone import cst_day_bounds_utc, cst_today
-
     day_start, day_end = cst_day_bounds_utc(cst_today())
     lines: list[str] = []
 
@@ -117,7 +117,10 @@ async def _stall_context(db: AsyncSession, merchant_id: uuid.UUID) -> str:
                 InventoryRecord.product_id,
                 func.sum(InventoryRecord.quantity),
             )
-            .where(InventoryRecord.merchant_id == merchant_id)
+            .where(
+                InventoryRecord.merchant_id == merchant_id,
+                InventoryRecord.is_voided.is_(False),
+            )
             .group_by(InventoryRecord.product_id)
             .order_by(func.sum(InventoryRecord.quantity).desc())
             .limit(5)
@@ -132,6 +135,7 @@ async def _stall_context(db: AsyncSession, merchant_id: uuid.UUID) -> str:
             select(func.sum(func.abs(InventoryRecord.quantity))).where(
                 InventoryRecord.merchant_id == merchant_id,
                 InventoryRecord.event_type == "sale",
+                InventoryRecord.is_voided.is_(False),
             )
         )
     ).scalar()
@@ -155,11 +159,10 @@ async def _record_ai_ask(db: AsyncSession, merchant_id: uuid.UUID) -> None:
         ).scalar()
         if tenant_id is None:
             return
-        # BUG-30 同族：record_usage（quota.record_usage）按 UTC 日期记键，
-        # 此处 date.today()（本地日）在非 UTC 服务器凌晨会记到另一天的键，
-        # 用量对不上。统一 UTC 日期键。
-        today = datetime.now(UTC).strftime("%Y-%m-%d")
-        bumped = (
+        # BE-028：与 quota.record_usage / admin/operations 统一使用 CST 业务日键。
+        today = cst_today().isoformat()
+        update_result = cast(
+            CursorResult[Any],
             await db.execute(
                 sa_update(UsageRecord)
                 .where(
@@ -168,9 +171,9 @@ async def _record_ai_ask(db: AsyncSession, merchant_id: uuid.UUID) -> None:
                     UsageRecord.recorded_date == today,
                 )
                 .values(value=UsageRecord.value + 1)
-            )
-        ).rowcount
-        if not bumped:
+            ),
+        )
+        if not update_result.rowcount:
             db.add(UsageRecord(tenant_id=tenant_id, metric="ai_ask", recorded_date=today, value=1))
         await db.commit()
     except Exception:  # noqa: BLE001 — 计量兜底不外抛

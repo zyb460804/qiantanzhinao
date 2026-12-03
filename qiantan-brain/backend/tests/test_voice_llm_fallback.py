@@ -33,11 +33,14 @@ def _fresh_guard():
 
 PRODUCT_NAMES = ["白菜", "土豆", "苹果", "猪肉", "西瓜", "豆腐"]
 
-# 事件契约：与 voice_parser._parse_single 逐字段一致，外加 parser 标记
+# 事件契约：与 voice_parser._parse_single 逐字段一致，外加 parser 标记。
+# V6 规格收银：llm_parser 新增 specification_word（模型报的分级规格词，
+# 规格映射由 voice 层完成，事件内只保留原词）。
 EVENT_KEYS = {
     "event_type",
     "product",
     "product_word",
+    "specification_word",
     "quantity",
     "unit",
     "unit_cost",

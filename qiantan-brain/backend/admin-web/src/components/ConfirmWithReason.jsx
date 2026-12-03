@@ -14,10 +14,22 @@ import { Modal, Input, Typography } from 'antd'
  *     <Button danger>标记已付</Button>
  *   </ConfirmWithReason>
  */
-export default function ConfirmWithReason({ title, description, impact, onSubmit, children }) {
+export default function ConfirmWithReason({ title, description, impact, onSubmit, beforeOpen, children }) {
   const [open, setOpen] = useState(false)
   const [reason, setReason] = useState('')
   const [loading, setLoading] = useState(false)
+
+  const handleTriggerClick = async () => {
+    if (beforeOpen) {
+      try {
+        const allowed = await beforeOpen()
+        if (allowed === false) return
+      } catch {
+        return
+      }
+    }
+    setOpen(true)
+  }
 
   const handleOk = async () => {
     if (!reason.trim()) return
@@ -36,7 +48,7 @@ export default function ConfirmWithReason({ title, description, impact, onSubmit
 
   return (
     <>
-      <span onClick={() => setOpen(true)}>{children}</span>
+      <span onClick={handleTriggerClick}>{children}</span>
       <Modal
         title={title}
         open={open}

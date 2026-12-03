@@ -15,21 +15,21 @@ from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import TypedDict
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.error_codes import BizHTTPException, ErrorCode
 from app.core.idempotency import short_idem_key
-from app.core.pagination import sanitize_limit, sanitize_page
+from app.core.pagination import paged_envelope, sanitize_limit, sanitize_page
 from app.core.sanitize import sanitize_display_name as _sanitize_display_name
 from app.core.security import get_current_merchant
 from app.core.tenant_context import QuotaCheck
 from app.core.timezone import cst_day_bounds_utc, cst_now, cst_today, utc_now
 from app.database import get_db
 from app.models.audit import AuditLog
-from app.models.catalog import ProductSKU
+from app.models.catalog import ProductSKU, ProductSpecification
 from app.models.helper_share import HelperShare
 from app.models.inventory import InventoryRecord
 from app.models.merchant import Merchant
@@ -51,7 +51,11 @@ from app.services.batch import (
     return_to_batches,
 )
 from app.services.cogs import weighted_avg_purchase_costs
-from app.services.loyalty import earn_points_for_paid_order, redeem_points_for_order
+from app.services.loyalty import (
+    earn_points_for_paid_order,
+    redeem_points_for_order,
+    reverse_points_for_refund,
+)
 from app.services.reconciliation import get_or_create_task, reconcile_task
 from app.services.settlement_guard import ensure_settlement_open, lock_merchant_row
 from app.services.sku_service import resolve_sku_id
@@ -225,6 +229,33 @@ async def _resolve_sku_map(
     return {sku.id: sku for sku in skus}
 
 
+async def _resolve_spec_map(
+    db: AsyncSession, merchant_id: uuid.UUID, spec_ids: set[uuid.UUID]
+) -> dict[uuid.UUID, ProductSpecification]:
+    """规格收银（V6）：批量解析下单行携带的规格。
+
+    校验归属（商户）与可用性（活跃）；「规格是否挂在该行 SKU 上」在
+    _create_order_items_and_consume 循环内逐行比对（请求行与规格的配对关系
+    只有那里知道），此处不做。
+    """
+    if not spec_ids:
+        return {}
+    specs = (
+        (
+            await db.execute(
+                select(ProductSpecification).where(
+                    ProductSpecification.merchant_id == merchant_id,
+                    ProductSpecification.id.in_(spec_ids),
+                    ProductSpecification.is_active.is_(True),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return {spec.id: spec for spec in specs}
+
+
 # QA-13：单价上限与商品目录售价上限一致（catalog.py「售价必须在 0 ~ 1000000 之间」）。
 # 此前 POS unit_price 只校验 >0，1e13 订单可创建（NUMERIC(12,2) 声明被 SQLite
 # 动态类型忽略，存储无损，仅 API 缺上限）。
@@ -232,7 +263,10 @@ MAX_UNIT_PRICE = Decimal("1000000")
 
 
 def _resolve_unit_price(
-    request_price: float | Decimal | None, sku: ProductSKU | None, product_name: str
+    request_price: float | Decimal | None,
+    sku: ProductSKU | None,
+    product_name: str,
+    spec: ProductSpecification | None = None,
 ) -> Decimal:
     if request_price is not None:
         # QA2-14（B-207）：先按 catalog 同规则量化（ROUND_HALF_UP，2 位）再校验
@@ -265,7 +299,19 @@ def _resolve_unit_price(
             )
         return price
     if sku and sku.default_sale_price is not None:
-        return Decimal(sku.default_sale_price).quantize(Decimal("0.01"))
+        price = Decimal(sku.default_sale_price).quantize(Decimal("0.01"))
+        # 规格收银（V6）：未显式报价时按「SKU 默认价 + 规格加价」计价。显式
+        # 单价是摊主口中的成交价，不叠加 delta（防双重计价）。catalog 建规格
+        # 已拦负最终价，这里再防御一道：叠加后非正数视为脏配置，拒绝下单。
+        if spec is not None:
+            price = (price + Decimal(str(spec.price_delta))).quantize(Decimal("0.01"))
+            if price <= 0:
+                raise BizHTTPException(
+                    status_code=400,
+                    biz_code=ErrorCode.AMOUNT_INVALID,
+                    detail=f"{product_name}规格「{spec.name}」最终售价必须大于0",
+                )
+        return price
     raise BizHTTPException(
         status_code=400,
         biz_code=ErrorCode.AMOUNT_INVALID,
@@ -280,6 +326,8 @@ async def _resolve_stock_quantity(
     product_name: str,
     quantity: Decimal,
     from_unit: str,
+    *,
+    conversions=None,
 ) -> tuple[Decimal, str]:
     """把下单数量换算到 SKU 基准单位（库存/批次以基准单位记账）。
 
@@ -298,7 +346,15 @@ async def _resolve_stock_quantity(
         # 换算服务尚未部署：按「无换算」处理，走单位不匹配的拦截分支。
         conversion = None
     else:
-        conversion = await convert_to_base_unit(db, sku_id, quantity, from_unit)
+        # A2-05：仅当循环前成功批量预取到换算规则时注入，跳过逐 item 的
+        # session.get(ProductSKU) 与 2 次 select(UnitConversion)；否则（契约桩
+        # / 降级场景）逐字走原 4 参数调用，行为不变。
+        if conversions is not None:
+            conversion = await convert_to_base_unit(
+                db, sku_id, quantity, from_unit, sku=sku, conversions=conversions
+            )
+        else:
+            conversion = await convert_to_base_unit(db, sku_id, quantity, from_unit)
     if conversion is not None:
         converted, base_unit = conversion
         return Decimal(str(converted)).quantize(Decimal("0.01")), base_unit or sku.canonical_unit
@@ -312,6 +368,89 @@ async def _resolve_stock_quantity(
     )
 
 
+async def _ensure_operator_permission(
+    db: AsyncSession,
+    merchant: Merchant,
+    request: Request | None,
+    permission: str,
+) -> None:
+    """运行期按操作者真实角色校验指定权限（对齐 require_permission 口径）。"""
+    from app.models.staff import ROLE_PERMISSIONS
+    from app.routers.staff import _resolve_operator_role
+
+    role, _ = await _resolve_operator_role(db, merchant, request)
+    perms = ROLE_PERMISSIONS.get(role, set())
+    if permission not in perms:
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail=f"角色 {role} 无权限执行 {permission}",
+        )
+
+
+async def _check_price_override_permission(
+    db: AsyncSession,
+    merchant: Merchant | None,
+    request: Request | None,
+    request_price: float | Decimal | None,
+    resolved_price: Decimal,
+    sku: ProductSKU | None,
+    spec: ProductSpecification | None,
+) -> None:
+    """手改 SKU 价格偏离默认价（含规格加价）时校验 change_price 权限。"""
+    if request_price is None or sku is None or sku.default_sale_price is None:
+        return
+    if merchant is None:
+        return
+    expected = Decimal(sku.default_sale_price).quantize(Decimal("0.01"))
+    if spec is not None:
+        expected = (expected + Decimal(str(spec.price_delta))).quantize(Decimal("0.01"))
+    if resolved_price != expected:
+        await _ensure_operator_permission(db, merchant, request, "change_price")
+
+
+async def _validate_customer_credit_allowed(
+    db: AsyncSession,
+    merchant_id: uuid.UUID,
+    customer_name: str | None,
+    credit_amount: Decimal,
+) -> None:
+    """赊账前校验客户信用档案：停赊或超出信用额度一律拒绝（BE-021）。"""
+    clean_name = (customer_name or "").strip()
+    if not clean_name or credit_amount <= 0:
+        return
+    from app.models.accounts import CustomerCreditProfile
+
+    profile = (
+        await db.execute(
+            select(CustomerCreditProfile).where(
+                CustomerCreditProfile.merchant_id == merchant_id,
+                CustomerCreditProfile.customer_name == clean_name,
+            )
+        )
+    ).scalar_one_or_none()
+    if profile is None:
+        return
+    if profile.is_blocked:
+        raise BizHTTPException(
+            status_code=403,
+            biz_code=ErrorCode.PERMISSION_DENIED,
+            detail=f"客户「{clean_name}」已被停赊：{profile.block_reason or '请联系老板解冻'}",
+        )
+    if profile.credit_limit is not None:
+        current_balance = await get_customer_balance(db, merchant_id, clean_name)
+        if current_balance + credit_amount > profile.credit_limit:
+            remaining = max(profile.credit_limit - current_balance, Decimal("0"))
+            raise BizHTTPException(
+                status_code=400,
+                biz_code=ErrorCode.AMOUNT_INVALID,
+                detail=(
+                    f"客户「{clean_name}」超出信用额度（额度 ¥{float(profile.credit_limit):.2f}，"
+                    f"当前欠款 ¥{float(current_balance):.2f}，可用 ¥{float(remaining):.2f}）"
+                ),
+            )
+
+
 async def _create_order_items_and_consume(
     db: AsyncSession,
     order: SaleOrder,
@@ -319,13 +458,49 @@ async def _create_order_items_and_consume(
     items: list,
     product_map: dict[int, ProductCategory],
     sku_map: dict[uuid.UUID, ProductSKU],
+    spec_map: dict[uuid.UUID, ProductSpecification] | None = None,
+    *,
+    merchant: Merchant | None = None,
+    request: Request | None = None,
 ) -> tuple[Decimal, list[SaleOrderItem]]:
     """Create order items, consume FIFO batches, write inventory records.
 
     Returns (gross_total, created_items).
+
+    spec_map（V6 规格收银）：请求行 specification_id → ProductSpecification。
+    规格必须挂在该行 sku 上（跨 SKU/无 sku 引用一律 400）；unit_price 缺省时
+    按 SKU 默认价 + price_delta 计价，落单行与库存流水同带 specification_id。
     """
     gross_total = Decimal("0")
     created: list[SaleOrderItem] = []
+    spec_map = spec_map or {}
+
+    # A2-05：进入循环前按 id 集合一次性批量预取，消除逐 item 的
+    # db.get(ProductSKU) 与 convert_to_base_unit 的 2 次 select(UnitConversion)。
+    # 纯读优化：SKU 取值、换算因子、FIFO/COGS/金额计算逻辑一律不变。
+    try:
+        from app.services.unit_conversion import prefetch_conversions
+    except ImportError:
+        # 契约桩 / 降级场景：换算模块只暴露 4 参数 convert_to_base_unit、
+        # 没有批量预取能力（也不接受新增 kw 参数），逐字退回原逐 item 查询
+        # 路径，行为与改动前完全一致。
+        conversions = None
+        all_sku_map = None
+    else:
+        all_sku_map = {
+            s.id: s
+            for s in (
+                await db.execute(
+                    select(ProductSKU).where(
+                        ProductSKU.merchant_id == merchant_id,
+                        ProductSKU.is_active.is_(True),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        }
+        conversions = await prefetch_conversions(db, merchant_id)
 
     for request_item in items:
         product = product_map[request_item.product_id]
@@ -335,15 +510,37 @@ async def _create_order_items_and_consume(
         if sku_id is None:
             sku_id = await resolve_sku_id(db, merchant_id, product_id=request_item.product_id)
             if sku_id:
-                sku = await db.get(ProductSKU, sku_id)
+                sku = (
+                    all_sku_map.get(sku_id)
+                    if all_sku_map is not None
+                    else await db.get(ProductSKU, sku_id)
+                )
 
         quantity = Decimal(str(request_item.quantity)).quantize(Decimal("0.01"))
-        unit_price = _resolve_unit_price(request_item.unit_price, sku, product.name)
+        # V6 规格收银：规格必须挂在所选 SKU 上（防跨商品规格注入改价）。
+        spec = (
+            spec_map.get(request_item.specification_id) if request_item.specification_id else None
+        )
+        if spec is not None and (sku_id is None or spec.sku_id != sku_id):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{product.name}规格「{spec.name}」不属于所选商品，请刷新重选",
+            )
+        unit_price = _resolve_unit_price(request_item.unit_price, sku, product.name, spec)
+        await _check_price_override_permission(
+            db, merchant, request, request_item.unit_price, unit_price, sku, spec
+        )
         line_total = (quantity * unit_price).quantize(Decimal("0.01"))
 
         # 单位换算（A1）：库存/批次以 SKU 基准单位记账，先换算再校验、扣减
         stock_qty, stock_unit = await _resolve_stock_quantity(
-            db, sku, sku_id, product.name, quantity, request_item.unit
+            db,
+            sku,
+            sku_id,
+            product.name,
+            quantity,
+            request_item.unit,
+            conversions=conversions,
         )
 
         consumption = await consume_batches_fifo_costed(
@@ -384,6 +581,8 @@ async def _create_order_items_and_consume(
             merchant_id=merchant_id,
             sku_id=sku_id,
             product_id=request_item.product_id,
+            # V6 规格收银：成交规格随行落库（NULL=按 SKU 标准价）
+            specification_id=spec.id if spec is not None else None,
             quantity=quantity,
             unit=request_item.unit,
             unit_price=unit_price,
@@ -396,6 +595,8 @@ async def _create_order_items_and_consume(
                 merchant_id=merchant_id,
                 product_id=request_item.product_id,
                 sku_id=sku_id,
+                # 报表规格占比的流水维度；库存扣减口径仍按 SKU 总量
+                specification_id=spec.id if spec is not None else None,
                 quantity=-stock_qty,
                 unit=stock_unit,
                 unit_cost=ledger_unit_cost,
@@ -404,6 +605,7 @@ async def _create_order_items_and_consume(
                 event_type="sale",
                 event_time=utc_now(),
                 source="pos",
+                batch_label=consumption.get("batch_label"),
                 notes=f"订单 {order.order_no}",
                 # V5-C1: f"sale:{uuid}:{uuid}" 长 78 字符，超出
                 # InventoryRecord.idempotency_key VARCHAR(64)，PG 全量直接 500。
@@ -461,6 +663,11 @@ async def _apply_payments(
             )
         credit_total = Decimal("0")
         for method, amt in normalized_payments:
+            if method == "credit":
+                credit_total += amt
+        if credit_total > 0:
+            await _validate_customer_credit_allowed(db, merchant_id, customer_name, credit_total)
+        for method, amt in normalized_payments:
             payment = Payment(
                 merchant_id=merchant_id,
                 order_id=order.id,
@@ -470,8 +677,6 @@ async def _apply_payments(
                 note=f"订单 {order.order_no} 组合支付",
             )
             db.add(payment)
-            if method == "credit":
-                credit_total += amt
         if credit_total > 0:
             # LOW(b) 修复：组合支付出现多条 credit 条目时，原先逐笔共用
             # f"sale-credit:{order.id}:credit" 会撞 CustomerReceivable 的
@@ -491,6 +696,7 @@ async def _apply_payments(
         order.status = "paid"
         order.paid_at = now
     elif payment_method == "credit":
+        await _validate_customer_credit_allowed(db, merchant_id, customer_name, payable)
         order.status = "credit"
         # Fix 1: 纯赊账同步落一条 method="credit" 的 Payment 流水（status="success"，
         # 与组合支付路径口径一致），退款/日结链路才能按 Payment 行拾取赊账金额。
@@ -540,11 +746,17 @@ async def _apply_payments(
 @router.post("/orders", response_model=AnyResponse)
 async def create_sale_order(
     body: CreateSaleOrderRequest,
+    request: Request,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
     _quota=Depends(QuotaCheck("api_calls")),
 ):
     """Create an idempotent POS order with single or combined payment."""
+    has_credit = (not body.payments and body.payment_method == "credit") or any(
+        p.method == "credit" for p in (body.payments or [])
+    )
+    if has_credit:
+        await _ensure_operator_permission(db, merchant, request, "credit_sale")
     await ensure_settlement_open(db, merchant.id, cst_today())
     # QA-10/F-02：rollback 会 expire 实例（async 下再访问触发 MissingGreenlet），
     # 兜底回查统一用本地 merchant_id
@@ -569,6 +781,13 @@ async def create_sale_order(
     sku_map = await _resolve_sku_map(db, merchant.id, supplied_sku_ids)
     if supplied_sku_ids - set(sku_map):
         raise HTTPException(status_code=400, detail="SKU不存在、已停用或不属于当前商户")
+
+    # V6 规格收银：批量解析规格（商户归属 + 活跃校验），规格↔SKU 配对在
+    # _create_order_items_and_consume 逐行比对。
+    supplied_spec_ids = {item.specification_id for item in body.items if item.specification_id}
+    spec_map = await _resolve_spec_map(db, merchant.id, supplied_spec_ids)
+    if supplied_spec_ids - set(spec_map):
+        raise HTTPException(status_code=400, detail="规格不存在、已停用或不属于当前商户")
 
     order = SaleOrder(
         merchant_id=merchant.id,
@@ -606,6 +825,9 @@ async def create_sale_order(
         body.items,
         product_map,
         sku_map,
+        spec_map,
+        merchant=merchant,
+        request=request,
     )
 
     if order.discount_amount > gross_total:
@@ -709,7 +931,7 @@ async def list_sale_orders(
     safe_limit = sanitize_limit(limit)
     page = sanitize_page(page)
     if safe_limit <= 0:
-        return {"code": 0, "data": [], "meta": {"page": page, "limit": 0}}
+        return {"code": 0, "data": [], "meta": paged_envelope([], page, 0, 0)}
     offset = (page - 1) * safe_limit
     if start and end and start > end:
         raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")
@@ -748,16 +970,17 @@ async def list_sale_orders(
     total = (
         await db.execute(select(func.count()).select_from(SaleOrder).where(*filters))
     ).scalar_one()
+    data = [
+        {
+            **_order_data(order),
+            "created_at": order.created_at.isoformat() if order.created_at else None,
+        }
+        for order in orders
+    ]
     return {
         "code": 0,
-        "data": [
-            {
-                **_order_data(order),
-                "created_at": order.created_at.isoformat() if order.created_at else None,
-            }
-            for order in orders
-        ],
-        "meta": {"page": page, "limit": safe_limit, "total": total},
+        "data": data,
+        "meta": paged_envelope(data, page, safe_limit, total),
     }
 
 
@@ -840,6 +1063,19 @@ async def get_sale_order(
     product_ids = {item.product_id for item in items if item.product_id is not None}
     product_map = await _resolve_product_map(db, product_ids)
 
+    # V6 规格收银：订单行规格回显（退款明细/小票/自助单确认卡用）
+    spec_ids = {item.specification_id for item in items if item.specification_id}
+    spec_names: dict[uuid.UUID, str] = {}
+    if spec_ids:
+        spec_rows = (
+            await db.execute(
+                select(ProductSpecification.id, ProductSpecification.name).where(
+                    ProductSpecification.id.in_(spec_ids)
+                )
+            )
+        ).all()
+        spec_names = {row[0]: row[1] for row in spec_rows}
+
     return {
         "code": 0,
         "data": {
@@ -854,6 +1090,13 @@ async def get_sale_order(
                     "item_id": str(item.id),
                     "product_id": item.product_id,
                     "product_name": _product_label(product_map, item.product_id),
+                    # V6：成交规格（NULL=按 SKU 标准价）
+                    "specification_id": (
+                        str(item.specification_id) if item.specification_id else None
+                    ),
+                    "specification_name": (
+                        spec_names.get(item.specification_id) if item.specification_id else None
+                    ),
                     "quantity": float(item.quantity),
                     "refund_quantity": float(item.refund_quantity or 0),
                     "unit": item.unit,
@@ -983,23 +1226,32 @@ async def pay_sale_order(
                 note=body.note or f"订单 {order.order_no} 组合回款",
                 idempotency_key=f"sale-repay:{created_payments[0].id}",
             )
+        # BE-021：收款完成（paid）时同步累点（幂等，赊账/挂单/自助单收款闭环一致）
+        loyalty_earned = None
+        if order.status == "paid" and (order.customer_name or "").strip():
+            loyalty_earned = await earn_points_for_paid_order(
+                db, merchant.id, order.id, order.customer_name, order.paid_amount
+            )
         await db.commit()
         await _auto_reconcile_after_payment(db, merchant.id, order)
-        return {
-            "code": 0,
-            "data": {
-                "payment_id": str(created_payments[0].id) if created_payments else None,
-                "order_id": str(order.id),
-                "paid_amount": float(order.paid_amount),
-                "remaining_amount": float(order.total_amount - order.paid_amount),
-                "status": order.status,
-                "payments": [
-                    {"payment_id": str(p.id), "amount": float(p.amount), "method": p.method}
-                    for p in created_payments
-                ],
-                "duplicate": False,
-            },
+        resp_data: dict = {
+            "payment_id": str(created_payments[0].id) if created_payments else None,
+            "order_id": str(order.id),
+            "paid_amount": float(order.paid_amount),
+            "remaining_amount": float(order.total_amount - order.paid_amount),
+            "status": order.status,
+            "payments": [
+                {"payment_id": str(p.id), "amount": float(p.amount), "method": p.method}
+                for p in created_payments
+            ],
+            "duplicate": False,
         }
+        if loyalty_earned:
+            resp_data["loyalty"] = {
+                "earned": loyalty_earned["earned"],
+                "points": loyalty_earned["points"],
+            }
+        return {"code": 0, "data": resp_data}
 
     # Single payment (original logic)
     # BUG-002：amount 仅单笔支付分支需要（组合支付由 payments 求和），
@@ -1044,19 +1296,29 @@ async def pay_sale_order(
             idempotency_key=f"sale-repay:{payment.id}",
         )
 
+    # BE-021：收款完成（paid）时同步累点
+    loyalty_earned = None
+    if order.status == "paid" and (order.customer_name or "").strip():
+        loyalty_earned = await earn_points_for_paid_order(
+            db, merchant.id, order.id, order.customer_name, order.paid_amount
+        )
+
     await db.commit()
     await _auto_reconcile_after_payment(db, merchant.id, order)
-    return {
-        "code": 0,
-        "data": {
-            "payment_id": str(payment.id),
-            "order_id": str(order.id),
-            "paid_amount": float(order.paid_amount),
-            "remaining_amount": float(order.total_amount - order.paid_amount),
-            "status": order.status,
-            "duplicate": False,
-        },
+    single_resp: dict = {
+        "payment_id": str(payment.id),
+        "order_id": str(order.id),
+        "paid_amount": float(order.paid_amount),
+        "remaining_amount": float(order.total_amount - order.paid_amount),
+        "status": order.status,
+        "duplicate": False,
     }
+    if loyalty_earned:
+        single_resp["loyalty"] = {
+            "earned": loyalty_earned["earned"],
+            "points": loyalty_earned["points"],
+        }
+    return {"code": 0, "data": single_resp}
 
 
 # ---------------------------------------------------------------------------
@@ -1179,15 +1441,25 @@ async def refund_order(
     total_refund = Decimal("0")
 
     if body.items:
-        # Partial refund: refund specified items
-        refund_spec = {item.item_id: item for item in body.items}
+        # Partial refund: 按 item_id 聚合重复行数量再校验可退数量（BE-021）
+        aggregated_refund: dict[uuid.UUID, tuple[Decimal, bool]] = {}
+        for req_item in body.items:
+            qty = Decimal(str(req_item.quantity)).quantize(Decimal("0.01"))
+            if req_item.item_id in aggregated_refund:
+                prev_qty, prev_rts = aggregated_refund[req_item.item_id]
+                aggregated_refund[req_item.item_id] = (
+                    prev_qty + qty,
+                    prev_rts or req_item.return_to_stock,
+                )
+            else:
+                aggregated_refund[req_item.item_id] = (qty, req_item.return_to_stock)
+
         refund_plan = []
-        for item_id, spec in refund_spec.items():
+        for item_id, (refund_qty, return_to_stock) in aggregated_refund.items():
             item = item_map.get(item_id)
             if not item:
                 raise HTTPException(status_code=404, detail=f"订单行项目 {item_id} 不存在")
             _require_product_id(item, action="执行库存退款")
-            refund_qty = Decimal(str(spec.quantity)).quantize(Decimal("0.01"))
             already_refunded = item.refund_quantity or Decimal("0")
             available = item.quantity - already_refunded
             if refund_qty > available:
@@ -1196,15 +1468,15 @@ async def refund_order(
                     biz_code=ErrorCode.QUANTITY_INVALID,
                     detail=f"退款数量{refund_qty}超过可退数量{available}",
                 )
-            refund_plan.append((item, spec, refund_qty))
+            refund_plan.append((item, return_to_stock, refund_qty))
 
-        for item, spec, refund_qty in refund_plan:
+        for item, return_to_stock, refund_qty in refund_plan:
             result, inv_record = await _refund_single_item(
                 db,
                 order,
                 item,
                 refund_qty,
-                spec.return_to_stock,
+                return_to_stock,
                 body.reason,
                 merchant.id,
                 _product_label(product_map, item.product_id),
@@ -1262,9 +1534,21 @@ async def refund_order(
             refund_records[-1].total_amount = last_amount.quantize(Decimal("0.01"))
             total_refund = (total_refund + residual).quantize(Decimal("0.01"))
 
+    this_refund_amount = total_refund
     order.refunded_amount = (order.refunded_amount or Decimal("0")) + total_refund
     order.refund_reason = body.reason
     order.refunded_at = utc_now()
+
+    # BE-021：按退款比例扣回该笔订单已累计的熟客集点（事务内同提交）
+    if this_refund_amount > 0 and order.total_amount > 0:
+        await reverse_points_for_refund(
+            db,
+            merchant.id,
+            order.id,
+            this_refund_amount,
+            order.total_amount,
+            is_full_refund=(order.status == "refunded"),
+        )
 
     # Create reverse payment records
     refund_methods: dict[str, Decimal] = {}
@@ -1305,24 +1589,27 @@ async def refund_order(
                     note=f"退款 订单 {order.order_no}: {body.reason}",
                 )
             )
-            # If refund is credit, reduce receivable
-            if method == "credit":
-                await record_customer_receivable(
-                    db,
-                    merchant_id=merchant.id,
-                    customer_name=order.customer_name or "",
-                    amount=amt,
-                    direction="repay",
-                    sale_order_id=order.id,
-                    note=f"退款 订单 {order.order_no}: {body.reason}",
-                    # P1 修复：加入 order.refunded_amount（上方已更新为含本次退款的累计值），
-                    # 区分同一订单同渠道的多次退款，保留重试幂等。
-                    # V5-C1: 原键 f"sale-refund:{uuid}:{method}:{amt}" 在退款额
-                    # ≥ 万元时超过 VARCHAR(64) → PG 500；short_idem_key 压缩。
-                    idempotency_key=short_idem_key(
-                        "sale-refund", order.id, method, order.refunded_amount
-                    ),
-                )
+            # If refund is credit, reduce receivable (capped at balance to prevent negative AR)
+            if method == "credit" and (order.customer_name or "").strip():
+                balance = await get_customer_balance(db, merchant.id, order.customer_name or "")
+                repay_amt = min(amt, max(balance, Decimal("0"))).quantize(Decimal("0.01"))
+                if repay_amt > 0:
+                    await record_customer_receivable(
+                        db,
+                        merchant_id=merchant.id,
+                        customer_name=order.customer_name or "",
+                        amount=repay_amt,
+                        direction="repay",
+                        sale_order_id=order.id,
+                        note=f"退款 订单 {order.order_no}: {body.reason}",
+                        # P1 修复：加入 order.refunded_amount（上方已更新为含本次退款的累计值），
+                        # 区分同一订单同渠道的多次退款，保留重试幂等。
+                        # V5-C1: 原键 f"sale-refund:{uuid}:{method}:{amt}" 在退款额
+                        # ≥ 万元时超过 VARCHAR(64) → PG 500；short_idem_key 压缩。
+                        idempotency_key=short_idem_key(
+                            "sale-refund", order.id, method, order.refunded_amount
+                        ),
+                    )
             total_refund -= amt
 
     # BUG-09：部分支付（credit/partial）订单退款时，成功流水合计可能小于退款额
@@ -1403,6 +1690,7 @@ async def refund_order(
 @router.post("/orders/hold", response_model=AnyResponse)
 async def hold_order(
     body: HoldOrderRequest,
+    request: Request,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1455,6 +1743,13 @@ async def hold_order(
 
     supplied_sku_ids = {item.sku_id for item in body.items if item.sku_id}
     sku_map = await _resolve_sku_map(db, merchant.id, supplied_sku_ids)
+    if supplied_sku_ids - set(sku_map):
+        raise HTTPException(status_code=400, detail="SKU不存在、已停用或不属于当前商户")
+    # V6 规格收银：挂单与开单同一套规格校验/计价口径，取单扣库存流水随行带回。
+    supplied_spec_ids = {item.specification_id for item in body.items if item.specification_id}
+    spec_map = await _resolve_spec_map(db, merchant.id, supplied_spec_ids)
+    if supplied_spec_ids - set(spec_map):
+        raise HTTPException(status_code=400, detail="规格不存在、已停用或不属于当前商户")
 
     gross_total = Decimal("0")
     for request_item in body.items:
@@ -1466,8 +1761,20 @@ async def hold_order(
             if sku_id:
                 sku = await db.get(ProductSKU, sku_id)
 
+        spec = (
+            spec_map.get(request_item.specification_id) if request_item.specification_id else None
+        )
+        if spec is not None and (sku_id is None or spec.sku_id != sku_id):
+            raise HTTPException(
+                status_code=400,
+                detail=f"{product.name}规格「{spec.name}」不属于所选商品，请刷新重选",
+            )
+
         quantity = Decimal(str(request_item.quantity)).quantize(Decimal("0.01"))
-        unit_price = _resolve_unit_price(request_item.unit_price, sku, product.name)
+        unit_price = _resolve_unit_price(request_item.unit_price, sku, product.name, spec)
+        await _check_price_override_permission(
+            db, merchant, request, request_item.unit_price, unit_price, sku, spec
+        )
         line_total = (quantity * unit_price).quantize(Decimal("0.01"))
 
         order_item = SaleOrderItem(
@@ -1476,6 +1783,7 @@ async def hold_order(
             merchant_id=merchant.id,
             sku_id=sku_id,
             product_id=request_item.product_id,
+            specification_id=spec.id if spec is not None else None,
             quantity=quantity,
             unit=request_item.unit,
             unit_price=unit_price,
@@ -1501,6 +1809,7 @@ async def hold_order(
 @router.post("/orders/{order_id}/resume", response_model=AnyResponse)
 async def resume_held_order(
     order_id: uuid.UUID,
+    request: Request,
     body: ResumeHeldOrderRequest = ResumeHeldOrderRequest(),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
@@ -1514,6 +1823,11 @@ async def resume_held_order(
       - discount_amount: float (updated discount)
       - note: str
     """
+    has_credit_req = (not body.payments and body.payment_method == "credit") or any(
+        p.method == "credit" for p in (body.payments or [])
+    )
+    if has_credit_req:
+        await _ensure_operator_permission(db, merchant, request, "credit_sale")
     await ensure_settlement_open(db, merchant.id, cst_today())
     order = await db.scalar(
         select(SaleOrder)
@@ -1597,6 +1911,8 @@ async def resume_held_order(
                 merchant_id=merchant.id,
                 product_id=product_id,
                 sku_id=item.sku_id,
+                # V6：规格随挂单行透传进销售流水（NULL=标准价口径）
+                specification_id=item.specification_id,
                 quantity=-item.quantity,
                 unit=item.unit,
                 unit_cost=item.unit_cost,
@@ -1925,7 +2241,8 @@ async def _settlement_numbers(
         select(
             InventoryRecord.event_type,
             func.coalesce(func.sum(InventoryRecord.total_amount), Decimal("0")),
-        ).where(
+        )
+        .where(
             InventoryRecord.merchant_id == merchant_id,
             InventoryRecord.is_voided.is_(False),
             InventoryRecord.event_type.in_(("sale", "refund")),
@@ -1933,6 +2250,7 @@ async def _settlement_numbers(
             InventoryRecord.event_time >= day_start,
             InventoryRecord.event_time < day_end,
         )
+        .group_by(InventoryRecord.event_type)
     )
     channel_amounts = {
         event_type: _decimal_value(amount) for event_type, amount in channel_rows.all()

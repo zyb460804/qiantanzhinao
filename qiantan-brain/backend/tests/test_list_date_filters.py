@@ -115,11 +115,21 @@ async def test_expenses_invoices_filter_by_date_range(client, db_session):
     old = today - timedelta(days=40)
     r1 = await client.post(
         "/api/v1/expenses/invoices",
-        json={"invoice_number": "FLT-001", "supplier_name": "甲供应商", "amount": 100, "invoice_date": today.isoformat()},
+        json={
+            "invoice_number": "FLT-001",
+            "supplier_name": "甲供应商",
+            "amount": 100,
+            "invoice_date": today.isoformat(),
+        },
     )
     r2 = await client.post(
         "/api/v1/expenses/invoices",
-        json={"invoice_number": "FLT-002", "supplier_name": "乙供应商", "amount": 50, "invoice_date": old.isoformat()},
+        json={
+            "invoice_number": "FLT-002",
+            "supplier_name": "乙供应商",
+            "amount": 50,
+            "invoice_date": old.isoformat(),
+        },
     )
     assert r1.status_code == 200 and r2.status_code == 200
 

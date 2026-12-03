@@ -5,7 +5,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -94,6 +94,7 @@ async def create_channel(
     body: ChannelCreateRequest,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("daily_settle")),
 ):
     # B-F01（QA 2026-10-10）：渠道名净化（此前 <script> 载荷可作 channel 落库，
     # 并进对账列表/导出）。
@@ -114,6 +115,7 @@ async def run_reconciliation(
     channel: ChannelName = "wechat",
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("daily_settle")),
 ):
     """Re-run matching against all imported entries for a channel/day."""
     task = await get_or_create_task(db, merchant.id, channel, recon_date)
@@ -144,6 +146,7 @@ async def import_channel_bill(
     file: UploadFile = File(...),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("daily_settle")),
 ):
     """Import a normalized or common WeChat/Alipay CSV statement and reconcile it."""
     content = await file.read(MAX_BILL_FILE_SIZE + 1)
@@ -193,6 +196,7 @@ async def download_and_reconcile_channel_bill(
     channel: ChannelName = "wechat",
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("daily_settle")),
 ):
     """Download a statement from the configured provider and reconcile it."""
     try:
@@ -376,7 +380,8 @@ async def resolve_difference(
 
 @router.get("/tasks", response_model=AnyResponse)
 async def list_tasks(
-    limit: int = 30,
+    # B-10：与 N2（A2-07）分页 cap 口径一致，limit 收紧到 [1, 100]。
+    limit: int = Query(30, ge=1, le=100),
     start: date | None = None,
     end: date | None = None,
     merchant: Merchant = Depends(get_current_merchant),

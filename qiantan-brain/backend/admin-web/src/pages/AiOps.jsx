@@ -1,7 +1,13 @@
 import { useState, useEffect, useCallback } from 'react'
 import { Card, Table, Tag, Select, Space, Row, Col, Statistic, Button } from 'antd'
-import { ReloadOutlined, BulbOutlined, CheckCircleOutlined, ClockCircleOutlined, MessageOutlined } from '@ant-design/icons'
-import EmptyState from '../components/EmptyState'
+import {
+  ReloadOutlined,
+  BulbOutlined,
+  CheckCircleOutlined,
+  ClockCircleOutlined,
+  MessageOutlined,
+} from '@ant-design/icons'
+import EmptyState, { ErrorState } from '../components/EmptyState'
 import PageHeader from '../components/PageHeader'
 import api from '../api/client'
 
@@ -21,20 +27,24 @@ export default function AiOps() {
   const [loading, setLoading] = useState(true)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(20)
+  // 错误态与空态分离：接口挂掉时如实显示「加载失败 + 重试」，
+  // 不再用「暂无数据」空态冒充（运营会误判平台无动作记录）
+  const [error, setError] = useState(null)
 
   const fetchData = useCallback(async () => {
     setLoading(true)
+    setError(null)
     try {
       const params = { page, page_size: pageSize }
       if (filterType) params.action_type = filterType
       const [actionsRes, statsRes] = await Promise.all([
-        api.get('/aiops/actions', { params }).catch(() => ({ items: [], total: 0 })),
+        api.get('/aiops/actions', { params }),
         api.get('/aiops/stats').catch(() => null),
       ])
       setData(actionsRes)
       setStats(statsRes)
-    } catch {
-      // keep empty state
+    } catch (err) {
+      setError(err?.response?.data?.detail || err?.message || '加载数据失败')
     } finally {
       setLoading(false)
     }
@@ -94,6 +104,15 @@ export default function AiOps() {
     { title: '时间', dataIndex: 'created_at', key: 'created_at', width: 150 },
   ]
 
+  if (error) {
+    return (
+      <div>
+        <PageHeader title="AI 运营中心" subtitle="AI 自动生成的经营建议与自动执行的动作记录" />
+        <ErrorState message={error} onRetry={fetchData} />
+      </div>
+    )
+  }
+
   return (
     <div>
       <PageHeader title="AI 运营中心" subtitle="AI 自动生成的经营建议与自动执行的动作记录" />
@@ -107,7 +126,8 @@ export default function AiOps() {
               prefix={<MessageOutlined style={{ color: '#00A06A' }} />}
               suffix={
                 <span style={{ fontSize: 13, color: '#8c8c8c' }}>
-                  {' '}累计 {stats?.ai_ask?.total ?? 0} · {stats?.ai_ask?.active_tenants ?? 0} 摊位在用
+                  {' '}
+                  累计 {stats?.ai_ask?.total ?? 0} · {stats?.ai_ask?.active_tenants ?? 0} 摊位在用
                 </span>
               }
             />

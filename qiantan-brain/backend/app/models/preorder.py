@@ -16,7 +16,12 @@ from app.database import Base
 
 
 class Preorder(Base):
-    """预订留货单：pending → fulfilled / cancelled（expired 预留给后续清理任务）。"""
+    """预订留货单：pending → fulfilled / cancelled / expired。
+
+    产品决策（2026-10-30）：逾期不自动过期，摊主人工核销/取消；expired 由摊主
+    显式调用 POST /api/v1/ops/preorders/expire-overdue 批量写入（B-09），不做
+    worker 自动扫描，避免推翻「后端不改状态」的既有产品口径。
+    """
 
     __tablename__ = "preorders"
 

@@ -89,12 +89,16 @@ async def simulate_what_if_endpoint(
     estimated_sales_base = round(total_7d / 7, 1) if total_7d > 0 else 18.0
 
     result = simulate_what_if(
-        purchase_qty=scenario.purchase_qty or 0,
-        unit_cost=scenario.unit_cost or 0,
-        unit_price=scenario.unit_price or 0,
+        purchase_qty=float(scenario.purchase_qty or 0),
+        unit_cost=float(scenario.unit_cost or 0),
+        unit_price=float(scenario.unit_price or 0),
         product_name=product_name,
         estimated_sales_base=estimated_sales_base,
-        avg_historical_price=scenario.avg_historical_price,
+        avg_historical_price=(
+            float(scenario.avg_historical_price)
+            if scenario.avg_historical_price is not None
+            else None
+        ),
     )
     # 回传基线值：三方案对比接口本路由无 DB 上下文，前端拿到后原样透传，
     # 避免同屏「单场景结果」与「三方案对比」出现两套互斥基线（误导读进货决策）
@@ -120,12 +124,14 @@ async def simulate_scenario(
     results = []
     for sim in body.simulations:
         r = simulate_what_if(
-            purchase_qty=sim.purchase_qty,
-            unit_cost=sim.unit_cost,
-            unit_price=sim.unit_price,
+            purchase_qty=float(sim.purchase_qty),
+            unit_cost=float(sim.unit_cost),
+            unit_price=float(sim.unit_price),
             product_name=sim.product_name or "白菜",
-            estimated_sales_base=sim.estimated_sales_base or 18.0,
-            avg_historical_price=sim.avg_historical_price,
+            estimated_sales_base=float(sim.estimated_sales_base or 18.0),
+            avg_historical_price=(
+                float(sim.avg_historical_price) if sim.avg_historical_price is not None else None
+            ),
         )
         results.append(SimulationOutput(**r["output"]))
     return ScenarioResponse(code=0, data=results)

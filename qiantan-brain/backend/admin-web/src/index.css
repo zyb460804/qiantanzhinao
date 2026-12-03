@@ -33,7 +33,7 @@ select {
   top: 0;
   height: 100vh;
   overflow-y: auto;
-  border-inline-end: 1px solid rgba(5, 5, 5, 0.08);
+  border-inline-end: 1px solid var(--ant-color-border-secondary);
 }
 
 .admin-brand {
@@ -86,7 +86,7 @@ select {
   align-items: center;
   justify-content: space-between;
   padding: 0 20px !important;
-  border-block-end: 1px solid rgba(5, 5, 5, 0.08);
+  border-block-end: 1px solid var(--ant-color-border-secondary);
   background: var(--ant-color-bg-container) !important;
 }
 
@@ -562,12 +562,16 @@ select {
 
 /* ══ 2026-10-24 后台美化：Login 分屏响应式 ══ */
 @media (max-width: 860px) {
-  .login-brand-pane { display: none !important; }
+  .login-brand-pane {
+    display: none !important;
+  }
 }
 
 /* 统计卡悬浮渐变增强（Dashboard MetricCard） */
 .metric-card {
-  transition: transform 0.18s ease, box-shadow 0.18s ease;
+  transition:
+    transform 0.18s ease,
+    box-shadow 0.18s ease;
   overflow: hidden;
   position: relative;
 }
@@ -584,20 +588,35 @@ select {
 }
 
 /* 全局滚动条细化 */
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-thumb { background: rgba(0, 0, 0, 0.18); border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: rgba(0, 0, 0, 0.28); }
-::-webkit-scrollbar-track { background: transparent; }
-
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.18);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
 
 /* ══ 2026-10-24 侧边栏品牌区增强 ══ */
 .admin-brand-mark {
-  background: linear-gradient(135deg, #00A06A 0%, #06C77F 100%) !important;
+  background: linear-gradient(135deg, #00a06a 0%, #06c77f 100%) !important;
   box-shadow: 0 4px 12px rgba(0, 160, 106, 0.35);
 }
-.admin-brand { transition: background 0.2s ease; }
-.admin-brand:hover { background: rgba(0, 160, 106, 0.06); }
-.admin-brand-name { letter-spacing: 0.5px; }
+.admin-brand {
+  transition: background 0.2s ease;
+}
+.admin-brand:hover {
+  background: rgba(0, 160, 106, 0.06);
+}
+.admin-brand-name {
+  letter-spacing: 0.5px;
+}
 
 /* ══ 2026-10-24 新模块轮：页脚品牌行 + 表格统一 ══ */
 .admin-footer {
@@ -610,8 +629,155 @@ select {
   letter-spacing: 0.5px;
 }
 [data-theme='dark'] .admin-footer,
-.dark .admin-footer { color: rgba(255, 255, 255, 0.35); border-top-color: rgba(255, 255, 255, 0.08); }
+.dark .admin-footer {
+  color: rgba(255, 255, 255, 0.35);
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
 
 /* antd 表格统一：斑马纹 + 悬浮行高亮 */
-.ant-table-tbody > tr:nth-child(even) > td { background: rgba(0, 160, 106, 0.025); }
-.ant-table-tbody > tr:hover > td { background: rgba(0, 160, 106, 0.06) !important; }
+.ant-table-tbody > tr:nth-child(even) > td {
+  background: rgba(0, 160, 106, 0.025);
+}
+.ant-table-tbody > tr:hover > td {
+  background: rgba(0, 160, 106, 0.06) !important;
+}
+
+/* ══ 暗黑模式覆盖（保持浅色模式原貌，提升深色对比度） ══ */
+[data-theme='dark'] .metric-card--green .metric-card__icon,
+[data-theme='dark'] .monitor-metric--green .monitor-metric__icon,
+[data-theme='dark'] .service-check__icon {
+  background: rgba(0, 160, 106, 0.18);
+}
+
+[data-theme='dark'] .metric-card--blue .metric-card__icon,
+[data-theme='dark'] .monitor-metric--blue .monitor-metric__icon {
+  background: rgba(52, 120, 246, 0.18);
+}
+
+[data-theme='dark'] .metric-card--cyan .metric-card__icon,
+[data-theme='dark'] .monitor-metric--cyan .monitor-metric__icon {
+  background: rgba(0, 185, 168, 0.18);
+}
+
+[data-theme='dark'] .metric-card--purple .metric-card__icon,
+[data-theme='dark'] .monitor-metric--purple .monitor-metric__icon {
+  background: rgba(139, 92, 246, 0.18);
+}
+
+[data-theme='dark'] .metric-card--orange .metric-card__icon,
+[data-theme='dark'] .monitor-metric--orange .monitor-metric__icon {
+  background: rgba(255, 168, 0, 0.18);
+}
+
+[data-theme='dark'] .metric-card--red .metric-card__icon,
+[data-theme='dark'] .monitor-metric--red .monitor-metric__icon {
+  background: rgba(250, 81, 81, 0.18);
+}
+
+[data-theme='dark'] .issue-row {
+  color: #ffd666;
+  background: rgba(255, 168, 0, 0.14);
+}
+
+[data-theme='dark'] ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+[data-theme='dark'] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+/* ══ 食安监管大屏 KPI 卡片（浅/深色自适应） ══ */
+.fs-kpi-card__value {
+  margin: 4px 0;
+  font-size: 32px;
+  font-weight: 800;
+}
+
+.fs-kpi-card__sub {
+  font-size: 13px;
+}
+
+.ant-card.fs-kpi-card--green {
+  background: #ecfdf5;
+  border-left: 4px solid #10b981;
+}
+.fs-kpi-card--green .fs-kpi-card__value {
+  color: #065f46;
+}
+.fs-kpi-card--green .fs-kpi-card__sub {
+  color: #059669;
+}
+
+.ant-card.fs-kpi-card--blue {
+  background: #eff6ff;
+  border-left: 4px solid #3b82f6;
+}
+.fs-kpi-card--blue .fs-kpi-card__value {
+  color: #1e40af;
+}
+.fs-kpi-card--blue .fs-kpi-card__sub {
+  color: #2563eb;
+}
+
+.ant-card.fs-kpi-card--yellow {
+  background: #fefce8;
+  border-left: 4px solid #eab308;
+}
+.fs-kpi-card--yellow .fs-kpi-card__value {
+  color: #854d0e;
+}
+.fs-kpi-card--yellow .fs-kpi-card__sub {
+  color: #ca8a04;
+}
+
+.ant-card.fs-kpi-card--pink {
+  background: #fdf2f8;
+  border-left: 4px solid #ec4899;
+}
+.fs-kpi-card--pink .fs-kpi-card__value {
+  color: #9d174d;
+}
+.fs-kpi-card--pink .fs-kpi-card__sub {
+  color: #db2777;
+}
+
+[data-theme='dark'] .ant-card.fs-kpi-card--green {
+  background: rgba(16, 185, 129, 0.14);
+}
+[data-theme='dark'] .fs-kpi-card--green .fs-kpi-card__value {
+  color: #6ee7b7;
+}
+[data-theme='dark'] .fs-kpi-card--green .fs-kpi-card__sub {
+  color: #34d399;
+}
+
+[data-theme='dark'] .ant-card.fs-kpi-card--blue {
+  background: rgba(59, 130, 246, 0.14);
+}
+[data-theme='dark'] .fs-kpi-card--blue .fs-kpi-card__value {
+  color: #93c5fd;
+}
+[data-theme='dark'] .fs-kpi-card--blue .fs-kpi-card__sub {
+  color: #60a5fa;
+}
+
+[data-theme='dark'] .ant-card.fs-kpi-card--yellow {
+  background: rgba(234, 179, 8, 0.14);
+}
+[data-theme='dark'] .fs-kpi-card--yellow .fs-kpi-card__value {
+  color: #fde047;
+}
+[data-theme='dark'] .fs-kpi-card--yellow .fs-kpi-card__sub {
+  color: #facc15;
+}
+
+[data-theme='dark'] .ant-card.fs-kpi-card--pink {
+  background: rgba(236, 72, 153, 0.14);
+}
+[data-theme='dark'] .fs-kpi-card--pink .fs-kpi-card__value {
+  color: #f9a8d4;
+}
+[data-theme='dark'] .fs-kpi-card--pink .fs-kpi-card__sub {
+  color: #f472b6;
+}

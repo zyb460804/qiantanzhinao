@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, TypedDict
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.payment import (
@@ -282,18 +283,26 @@ async def get_or_create_task(
     channel: str,
     bill_date: date,
 ) -> ReconciliationTask:
-    task = await db.scalar(
-        select(ReconciliationTask).where(
-            ReconciliationTask.merchant_id == merchant_id,
-            ReconciliationTask.channel == channel,
-            ReconciliationTask.date == bill_date,
-        )
+    stmt = select(ReconciliationTask).where(
+        ReconciliationTask.merchant_id == merchant_id,
+        ReconciliationTask.channel == channel,
+        ReconciliationTask.date == bill_date,
     )
-    if task is None:
-        task = ReconciliationTask(merchant_id=merchant_id, channel=channel, date=bill_date)
-        db.add(task)
-        await db.flush()
-    return task
+    task = await db.scalar(stmt)
+    if task is not None:
+        return task
+    task = ReconciliationTask(merchant_id=merchant_id, channel=channel, date=bill_date)
+    try:
+        async with db.begin_nested():
+            db.add(task)
+            await db.flush()
+        return task
+    except IntegrityError:
+        # BE-024：并发首次运行/导入同日同渠道对账任务命中唯一约束 → savepoint 回滚后重查。
+        existing = await db.scalar(stmt)
+        if existing is not None:
+            return existing
+        raise
 
 
 async def import_channel_bill_file(
@@ -320,18 +329,23 @@ async def import_channel_bill_file(
         return existing, True, await current_task_result(db, task)
 
     parsed = parse_channel_bill(content)
-    existing_keys = set(
-        (
+    # BE-024：按 <=500 分块执行 IN 查询，避免超过 SQLite 单条语句绑定参数上限。
+    all_keys = [entry.entry_key for entry in parsed]
+    existing_keys: set[str] = set()
+    chunk_size = 500
+    for idx in range(0, len(all_keys), chunk_size):
+        chunk = all_keys[idx : idx + chunk_size]
+        chunk_rows = (
             await db.execute(
                 select(ChannelBillEntry.entry_key).where(
                     ChannelBillEntry.merchant_id == merchant_id,
                     ChannelBillEntry.channel == channel,
                     ChannelBillEntry.bill_date == bill_date,
-                    ChannelBillEntry.entry_key.in_([entry.entry_key for entry in parsed]),
+                    ChannelBillEntry.entry_key.in_(chunk),
                 )
             )
         ).scalars()
-    )
+        existing_keys.update(chunk_rows)
     bill_import = ChannelBillImport(
         task_id=task.id,
         merchant_id=merchant_id,

@@ -8,6 +8,8 @@ GitHub-learned formulas (ForecastIQ, FreshStock AI).
 
 import logging
 import uuid
+from collections.abc import Sequence
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, select
@@ -15,15 +17,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timezone import (
     cst_date_of_utc_naive,
+    cst_day_bounds_utc,
     cst_days_ago_bounds_utc,
     cst_today,
     utc_now,
-    utc_today_start,
 )
 from app.models.ai_action import AIAction
 from app.models.catalog import ProductAlias, ProductSKU
 from app.models.environment import EnvironmentRecord
 from app.models.inventory import InventoryRecord
+from app.models.merchant import Merchant
 from app.models.product import ProductCategory
 from app.models.recommendation import Recommendation
 from app.services.behavior import get_merchant_profile, personalize_recommendation
@@ -360,7 +363,7 @@ def generate_daily_advice(
 async def _resolve_sku_ids(
     db: AsyncSession,
     merchant_id: uuid.UUID,
-    products: list[ProductCategory],
+    products: Sequence[ProductCategory],
 ) -> dict[int, uuid.UUID | None]:
     """批量解析品类 → 本商户 SKU id（审计 P1-2：替代循环内逐品类 resolve_sku_id）。
 
@@ -397,9 +400,9 @@ async def _resolve_sku_ids(
     resolved: dict[int, uuid.UUID | None] = {}
     for product in products:
         name = (product.name or "").strip()
-        sku = sku_by_name.get(name) if name else None
-        if sku is not None:
-            resolved[product.id] = sku.id
+        matched_sku = sku_by_name.get(name) if name else None
+        if matched_sku is not None:
+            resolved[product.id] = matched_sku.id
         else:
             resolved[product.id] = alias_to_sku.get(name) if name else None
     return resolved
@@ -408,10 +411,7 @@ async def _resolve_sku_ids(
 async def _current_qty_by_product(
     db: AsyncSession, merchant_id: uuid.UUID
 ) -> dict[tuple[int, uuid.UUID | None], Any]:
-    """按 (product_id, sku_id) 聚合当前库存（全部数量变动之和）。
-
-    口径与原逐品类查询一致：不筛 event_type、不筛 is_voided（原查询同样未排除）。
-    """
+    """按 (product_id, sku_id) 聚合当前库存（排除已作废流水）。"""
     rows = (
         await db.execute(
             select(
@@ -419,7 +419,10 @@ async def _current_qty_by_product(
                 InventoryRecord.sku_id,
                 func.sum(InventoryRecord.quantity),
             )
-            .where(InventoryRecord.merchant_id == merchant_id)
+            .where(
+                InventoryRecord.merchant_id == merchant_id,
+                InventoryRecord.is_voided.is_(False),
+            )
             .group_by(InventoryRecord.product_id, InventoryRecord.sku_id)
         )
     ).all()
@@ -431,7 +434,7 @@ async def _sale_totals_by_product(
     merchant_id: uuid.UUID,
     since_utc,
 ) -> dict[tuple[int, uuid.UUID | None], Any]:
-    """按 (product_id, sku_id) 聚合 since_utc 起的销售绝对量总和（一条 GROUP BY）。"""
+    """按 (product_id, sku_id) 聚合 since_utc 起的销售绝对量总和（排除已作废流水）。"""
     rows = (
         await db.execute(
             select(
@@ -443,6 +446,7 @@ async def _sale_totals_by_product(
                 InventoryRecord.merchant_id == merchant_id,
                 InventoryRecord.event_type == "sale",
                 InventoryRecord.event_time >= since_utc,
+                InventoryRecord.is_voided.is_(False),
             )
             .group_by(InventoryRecord.product_id, InventoryRecord.sku_id)
         )
@@ -478,10 +482,26 @@ async def build_daily_advice(db: AsyncSession, merchant_id: uuid.UUID) -> dict:
     # EnvironmentRecord.date 是业务日（CST），取业务「今天」而非服务器本地日期
     today = cst_today()
 
-    # 1. 当前环境
+    # 1. 当前环境（按商户配置城市过滤 + limit(1)，避免多城市缓存引发 MultipleResultsFound）
+    merchant = await db.get(Merchant, merchant_id)
+    merchant_city = (
+        (merchant.preferences or {}).get("merchant_city") if merchant else None
+    ) or "上海"
     env_row = (
-        await db.execute(select(EnvironmentRecord).where(EnvironmentRecord.date == today))
-    ).scalar_one_or_none()
+        (
+            await db.execute(
+                select(EnvironmentRecord)
+                .where(
+                    EnvironmentRecord.date == today,
+                    EnvironmentRecord.city == merchant_city,
+                )
+                .order_by(EnvironmentRecord.fetched_at.desc(), EnvironmentRecord.id.desc())
+                .limit(1)
+            )
+        )
+        .scalars()
+        .first()
+    )
 
     # 注意判空用 is not None：temp_high=0°C（严寒）/ rainfall_prob=0（确无降雨）
     # 是真实值，falsy 判断会把它们错误替换成默认 25/20。
@@ -529,7 +549,10 @@ async def build_daily_advice(db: AsyncSession, merchant_id: uuid.UUID) -> dict:
     merchant_product_ids = set(
         (
             await db.execute(
-                select(InventoryRecord.product_id).where(InventoryRecord.merchant_id == merchant_id)
+                select(InventoryRecord.product_id).where(
+                    InventoryRecord.merchant_id == merchant_id,
+                    InventoryRecord.is_voided.is_(False),
+                )
             )
         )
         .scalars()
@@ -548,9 +571,9 @@ async def build_daily_advice(db: AsyncSession, merchant_id: uuid.UUID) -> dict:
 
     # ── 当日幂等：GET /advice/daily 是有副作用的接口（落库 Recommendation +
     #    pending AIAction），叠加 app.js 对 GET 的自动重试（最多 2 次）会成倍
-    #    重复写库。这里按 (merchant_id, product_id, 当天) 去重：已存在则更新，
+    #    重复写库。这里按 (merchant_id, product_id, CST 当天) 去重：已存在则更新，
     #    不再新建；当日已有 pending 采购动作的 recommendation 不再重复生成。
-    today_start_dt = utc_today_start()
+    today_start_dt = cst_day_bounds_utc(today)[0]
     existing_today_recs: dict[int, Recommendation] = {
         r.product_id: r
         for r in (
@@ -666,7 +689,7 @@ async def build_daily_advice(db: AsyncSession, merchant_id: uuid.UUID) -> dict:
             existing_rec.suggestion = advice["suggestion"]
             existing_rec.basis = advice.get("basis", [])
             existing_rec.risk_warning = advice.get("risk_warning")
-            existing_rec.recommended_qty = personalized_qty
+            existing_rec.recommended_qty = Decimal(str(personalized_qty))
             existing_rec.confidence = advice.get("confidence", 0.78)
             if sku_id and not existing_rec.sku_id:
                 existing_rec.sku_id = sku_id
@@ -679,7 +702,7 @@ async def build_daily_advice(db: AsyncSession, merchant_id: uuid.UUID) -> dict:
                 suggestion=advice["suggestion"],
                 basis=advice.get("basis", []),
                 risk_warning=advice.get("risk_warning"),
-                recommended_qty=personalized_qty,
+                recommended_qty=Decimal(str(personalized_qty)),
                 confidence=advice.get("confidence", 0.78),
             )
             db.add(rec)

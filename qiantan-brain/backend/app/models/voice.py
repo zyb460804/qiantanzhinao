@@ -11,7 +11,11 @@ from app.database import Base
 
 class VoiceLog(Base):
     __tablename__ = "voice_logs"
-    __table_args__ = {"comment": "语音记账日志：原始语音地址、ASR 文本、解析出的事件与确认状态"}
+    __table_args__ = (
+        # A2-01：日报语音数 / 语音流水按 merchant_id + created_at 窗口查询。
+        sa.Index("ix_voice_logs_merchant_created_at", "merchant_id", "created_at"),
+        {"comment": "语音记账日志：原始语音地址、ASR 文本、解析出的事件与确认状态"},
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(sa.Uuid, primary_key=True, default=uuid.uuid4)
     merchant_id: Mapped[uuid.UUID] = mapped_column(

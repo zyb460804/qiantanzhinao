@@ -13,12 +13,12 @@ from __future__ import annotations
 
 import math
 import uuid
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, select
+from sqlalchemy import String, Uuid, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import get_current_merchant
@@ -31,13 +31,14 @@ from app.core.timezone import (
 )
 from app.database import get_db
 from app.models.audit import AuditLog
-from app.models.catalog import PriceHistory, ProductSKU
+from app.models.catalog import PriceHistory, ProductSKU, Supplier
 from app.models.inventory import InventoryRecord
 from app.models.merchant import Merchant
 from app.models.product import ProductCategory
 from app.models.staff import StaffMember
 from app.routers.device import sync_skus_price_display
 from app.routers.staff import PermissionContext, require_permission
+from app.schemas.certificates import parse_certificates
 from app.schemas.common import AnyResponse
 from app.services.dynamic_pricing import PriceTier, recommend_price
 from app.services.inventory_optimizer import recommend_for_perishable
@@ -63,7 +64,7 @@ async def _load_inventory_snapshot(
     query = (
         select(
             InventoryRecord.product_id,
-            func.max(InventoryRecord.sku_id).label("sku_id"),
+            cast(func.max(cast(InventoryRecord.sku_id, String)), Uuid).label("sku_id"),
             func.coalesce(func.sum(InventoryRecord.quantity), 0).label("qty"),
             func.coalesce(
                 func.sum(
@@ -216,6 +217,7 @@ def _resolve_catalog(
         if require_stock and current_qty <= 0:
             continue
 
+        shelf_life_hours: int | None
         if sku is not None:
             product_name = sku.name
             category_group = sku.category_group or (category.category_group if category else None)
@@ -280,10 +282,10 @@ async def _catalog_maps(
     product_ids = {row["product_id"] for row in snapshots}
     category_map: dict[int, ProductCategory] = {}
     if product_ids:
-        result = await db.execute(
+        cat_result = await db.execute(
             select(ProductCategory).where(ProductCategory.id.in_(product_ids))
         )
-        category_map = {category.id: category for category in result.scalars().all()}
+        category_map = {category.id: category for category in cat_result.scalars().all()}
     return sku_map, category_map, sku_by_name
 
 
@@ -589,3 +591,75 @@ async def newsvendor_suggestions(
             "suggestions": limited,
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# G1（N9 第三轮）· 供应商证照到期台账 — 纯读、零新增表 / 零迁移
+# ---------------------------------------------------------------------------
+
+
+@router.get("/expiring-certificates", response_model=AnyResponse)
+async def expiring_certificates(
+    days: int = Query(30, ge=1, le=30, description="到期预警窗口（CST 业务日），上限 30 天"),
+    merchant: Merchant = Depends(get_current_merchant),
+    _perm: PermissionContext = Depends(require_permission("view_profit")),
+    db: AsyncSession = Depends(get_db),
+):
+    """供应商证照到期台账（G1 · 纯读）。
+
+    口径（供评审核对）：
+    - 数据源：``suppliers.certificates``（sa.Text 存 JSON 数组），经
+      ``parse_certificates`` 解析；历史自由文本 / 坏 JSON / 单条非法一律降级为
+      空或跳过，绝不 500、绝不伪造证照（对齐 food_safety 诚实口径）。
+    - 业务日：``days_left = (expires_at - cst_today()).days``，按 **CST 业务日**
+      计算，禁裸用 ``date.today()``；无 ``expires_at`` 的证照不参与预警。
+    - 分档：``days_left < 0`` → ``expired``；``0 ≤ days_left ≤ 7`` → ``danger``；
+      ``8 ≤ days_left ≤ 30`` → ``warn``。``days`` 为返回窗口上界（≤30）。
+    - 门禁：``get_current_merchant``（内含 SaaS 门禁链：租户状态 / 订阅有效性 /
+      套餐功能）+ ``require_permission("view_profit")``（cashier 无 → 403）
+      + ``Supplier.merchant_id == merchant.id`` 行级租户过滤。
+    - **配额计量按项目既有口径不挂在纯读端点上**（BUG-016：读端点计量会被
+      免费套餐浏览快速耗尽并 429，见 inventory.py:91-93）；SaaS 门禁由
+      get_current_merchant 统一承担，避免回退已修项。
+    - 纯读：不写任何表，绝不触碰金额 / COGS / 退款 / 日结恒等式。
+
+    返回 ``data:{total, items:[{supplier_id, supplier_name, type, expires_at,
+    days_left, level}]}``，按 days_left 升序（最紧急在前）。
+    """
+    today = cst_today()
+    suppliers = (
+        (await db.execute(select(Supplier).where(Supplier.merchant_id == merchant.id)))
+        .scalars()
+        .all()
+    )
+    items: list[dict] = []
+    for s in suppliers:
+        for cert in parse_certificates(s.certificates):
+            expires_at = cert.get("expires_at")
+            if not expires_at:
+                continue
+            try:
+                expiry = date.fromisoformat(expires_at)
+            except (ValueError, TypeError):
+                continue
+            days_left = (expiry - today).days
+            if days_left > days:
+                continue
+            if days_left < 0:
+                level = "expired"
+            elif days_left <= 7:
+                level = "danger"
+            else:
+                level = "warn"
+            items.append(
+                {
+                    "supplier_id": str(s.id),
+                    "supplier_name": s.name,
+                    "type": cert["type"],
+                    "expires_at": expires_at,
+                    "days_left": days_left,
+                    "level": level,
+                }
+            )
+    items.sort(key=lambda x: (x["days_left"], x["supplier_id"], x["type"]))
+    return {"code": 0, "data": {"total": len(items), "items": items}}

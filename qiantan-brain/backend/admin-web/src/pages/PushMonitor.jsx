@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
-import { Card, Col, Progress, Row, Statistic, Table, Tabs, Tag } from 'antd'
+import { useCallback, useEffect, useState } from 'react'
+import { Card, Col, Progress, Row, Spin, Statistic, Table, Tabs, Tag } from 'antd'
 import { SendOutlined, CheckCircleOutlined, RiseOutlined } from '@ant-design/icons'
 import PageHeader from '../components/PageHeader'
-import EmptyState from '../components/EmptyState'
+import EmptyState, { ErrorState } from '../components/EmptyState'
 import api from '../api/client'
 
 const statusTone = {
@@ -14,33 +14,71 @@ const statusTone = {
 
 function StatsPane() {
   const [stats, setStats] = useState(null)
-  useEffect(() => {
-    api
-      .get('/notifications/stats')
-      .then((res) => setStats(res?.data ?? res))
-      .catch(() => setStats(null))
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+
+  const fetchStats = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await api.get('/notifications/stats')
+      setStats(res?.data ?? res ?? null)
+    } catch (err) {
+      setError(err?.response?.data?.detail || err?.message || '推送统计加载失败')
+    } finally {
+      setLoading(false)
+    }
   }, [])
 
-  if (!stats) return <EmptyState description="推送统计加载失败" />
+  useEffect(() => {
+    fetchStats()
+  }, [fetchStats])
+
+  if (loading) {
+    return (
+      <div style={{ textAlign: 'center', padding: '60px 0' }}>
+        <Spin />
+      </div>
+    )
+  }
+  if (error) return <ErrorState message={error} onRetry={fetchStats} />
+  if (!stats) return <EmptyState description="暂无推送统计数据" />
+
   const rate = stats.delivery_rate === '—' ? 0 : parseFloat(stats.delivery_rate) || 0
-  const skipped = (stats.by_status.skipped_no_quota || 0) + (stats.by_status.skipped_disabled || 0)
+  const skipped = (stats.by_status?.skipped_no_quota || 0) + (stats.by_status?.skipped_disabled || 0)
 
   return (
     <>
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
         <Col xs={24} sm={8}>
           <Card>
-            <Statistic title="近 7 日下发" value={stats.total} suffix="条" prefix={<SendOutlined style={{ color: '#00A06A' }} />} />
+            <Statistic
+              title="近 7 日下发"
+              value={stats.total ?? 0}
+              suffix="条"
+              prefix={<SendOutlined style={{ color: '#00A06A' }} />}
+            />
           </Card>
         </Col>
         <Col xs={24} sm={8}>
           <Card>
-            <Statistic title="送达率" value={rate} precision={1} suffix="%" prefix={<CheckCircleOutlined style={{ color: '#00B578' }} />} />
+            <Statistic
+              title="送达率"
+              value={rate}
+              precision={1}
+              suffix="%"
+              prefix={<CheckCircleOutlined style={{ color: '#00B578' }} />}
+            />
           </Card>
         </Col>
         <Col xs={24} sm={8}>
           <Card>
-            <Statistic title="跳过（配额/关闭）" value={skipped} suffix="条" prefix={<RiseOutlined style={{ color: '#FFA800' }} />} />
+            <Statistic
+              title="跳过（配额/关闭）"
+              value={skipped}
+              suffix="条"
+              prefix={<RiseOutlined style={{ color: '#FFA800' }} />}
+            />
           </Card>
         </Col>
       </Row>
@@ -54,7 +92,15 @@ function StatsPane() {
         <Col xs={24} md={12}>
           <Card title="事件分布（近 7 日）" size="small">
             {Object.entries(stats.by_event || {}).map(([k, v]) => (
-              <div key={k} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid rgba(0,0,0,0.04)' }}>
+              <div
+                key={k}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  padding: '6px 0',
+                  borderBottom: '1px solid var(--ant-color-border-secondary)',
+                }}
+              >
                 <span>{k}</span>
                 <Tag color="green">{v}</Tag>
               </div>
@@ -69,17 +115,30 @@ function StatsPane() {
 function LogsPane() {
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
+  // 错误态与空态分离：接口挂掉时如实显示「加载失败 + 重试」，不用「暂无推送流水」冒充
+  const [error, setError] = useState(null)
 
-  const load = (status) =>
-    api
-      .get('/notifications/logs', status ? { params: { status } } : undefined)
-      .then((res) => setItems(res?.data ?? res ?? []))
-      .catch(() => setItems([]))
-      .finally(() => setLoading(false))
+  const fetchData = useCallback(async (status) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await api.get(
+        '/notifications/logs',
+        typeof status === 'string' && status ? { params: { status } } : undefined,
+      )
+      setItems(res?.data ?? res ?? [])
+    } catch (err) {
+      setError(err?.response?.data?.detail || err?.message || '加载数据失败')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
-    load()
-  }, [])
+    fetchData()
+  }, [fetchData])
+
+  if (error) return <ErrorState message={error} onRetry={() => fetchData()} />
 
   return (
     <Table
@@ -104,7 +163,12 @@ function LogsPane() {
           },
         },
         { title: '说明', dataIndex: 'detail', key: 'd', ellipsis: true },
-        { title: '时间', dataIndex: 'created_at', key: 'at', render: (v) => (v ? v.slice(0, 16).replace('T', ' ') : '—') },
+        {
+          title: '时间',
+          dataIndex: 'created_at',
+          key: 'at',
+          render: (v) => (v ? v.slice(0, 16).replace('T', ' ') : '—'),
+        },
       ]}
     />
   )

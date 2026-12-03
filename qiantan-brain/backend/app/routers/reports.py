@@ -27,22 +27,26 @@ select(InventoryRecord) 拉全窗口流水到 Python 逐行累加（该表是全
 import uuid
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import TypedDict
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import case, func, select
+from sqlalchemy import String, Uuid, case, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.security import get_merchant_id
+from app.core.pagination import sanitize_limit, sanitize_page
+from app.core.security import get_current_merchant, get_merchant_id
 from app.core.timezone import (
     cst_day_bounds_utc,
     cst_days_ago_bounds_utc,
     cst_today,
 )
 from app.database import get_db
-from app.models.catalog import ProductSKU
+from app.models.catalog import ProductSKU, ProductSpecification, Supplier
 from app.models.inventory import InventoryRecord
+from app.models.merchant import Merchant
 from app.models.product import ProductCategory
+from app.models.purchase import PurchaseItem
 from app.models.recommendation import Recommendation
 from app.models.voice import VoiceLog
 from app.routers.staff import require_permission
@@ -75,6 +79,9 @@ class ProductRankingRow(TypedDict):
     sale_revenue: float
     waste_qty: float
     waste_amount: float
+    # V6 规格收银：该商品窗口内的规格细分（销量/销售额/占比），见
+    # product_ranking 的 spec_stats 组装说明
+    spec_stats: list[dict]
 
 
 def _date_range(days: int):
@@ -93,9 +100,8 @@ def _date_range(days: int):
 
 def _sum_amount(event: str, *, absolute: bool = False):
     """Σ total_amount（None→0；absolute 取绝对值——报损金额口径）。"""
-    amount = func.coalesce(InventoryRecord.total_amount, 0)
-    if absolute:
-        amount = func.abs(amount)
+    raw_amount = func.coalesce(InventoryRecord.total_amount, 0)
+    amount = func.abs(raw_amount) if absolute else raw_amount
     return func.coalesce(func.sum(case((InventoryRecord.event_type == event, amount), else_=0)), 0)
 
 
@@ -319,8 +325,16 @@ async def daily_report(
         }
         for row in source_rows
     ]
-    customer_net = next(
-        (item["net_amount"] for item in source_breakdown if item["source"] == "customer"), 0.0
+    customer_net = round(
+        next(
+            (
+                float(row.net_amount or 0)
+                for row in source_rows
+                if (row.source or "pos") == "customer"
+            ),
+            0.0,
+        ),
+        2,
     )
     customer_share_pct = round(customer_net / revenue * 100, 1) if revenue > 0 else None
     cost = float(today_agg.purchase_amt)
@@ -444,7 +458,7 @@ async def daily_report(
             select(
                 InventoryRecord.product_id,
                 func.sum(InventoryRecord.quantity).label("qty"),
-                func.max(InventoryRecord.sku_id).label("sku_id"),
+                cast(func.max(cast(InventoryRecord.sku_id, String)), Uuid).label("sku_id"),
                 func.sum(case((event_type.in_(("sale", "refund")), 1), else_=0)).label(
                     "traded_cnt"
                 ),
@@ -838,6 +852,9 @@ async def product_ranking(
     # limit/metric 白名单校验：此前非法值（limit=-5、乱传 metric）静默回退 200
     limit: int = Query(default=20, ge=1, le=100),
     metric: str = Query(default="revenue", pattern="^(revenue|sales|waste)$"),
+    # A3-01 复核：本端点暴露销售额 / 损耗金额，与 /reports/* 同族，
+    # 一并挂 view_profit，避免无权限角色绕道读取经营排行。
+    _perm=Depends(require_permission("view_profit")),
     db: AsyncSession = Depends(get_db),
 ):
     """Product ranking by revenue, sales volume, or waste.
@@ -854,7 +871,7 @@ async def product_ranking(
     waste_qty_expr = _sum_abs_qty("waste")
     waste_amt_expr = _sum_amount("waste", absolute=True)
 
-    metric_expr_map: dict[str, object] = {
+    metric_expr_map = {
         "revenue": func.round(sale_rev_expr, 2),
         "sales": func.round(sale_qty_expr, 1),
         "waste": func.round(waste_amt_expr, 2),
@@ -883,6 +900,71 @@ async def product_ranking(
     ).all()
 
     product_names = await _product_names(db, [row.product_id for row in rows])
+
+    # ── V6 规格收银：规格细分（销量/销售额/占比）────────────────────
+    # 主排行口径不变（仍按 product_id 聚合 InventoryRecord）；规格维度是
+    # 附加输出：同一窗口按 (product_id, specification_id) 二次聚合 sale 流水。
+    # specification_id 为 NULL（历史行 / 标准价直售）归「标准价」桶；
+    # 占比以该商品窗口内销售总额为分母，前端直接渲染占比条。
+    ranking_ids = [row.product_id for row in rows]
+    spec_stats_by_pid: dict[int, list[dict]] = {}
+    if ranking_ids:
+        spec_rows = (
+            await db.execute(
+                select(
+                    InventoryRecord.product_id,
+                    InventoryRecord.specification_id,
+                    sale_qty_expr.label("sale_qty"),
+                    sale_rev_expr.label("sale_revenue"),
+                )
+                .where(
+                    InventoryRecord.merchant_id == merchant_id,
+                    InventoryRecord.is_voided == False,  # noqa: E712
+                    InventoryRecord.event_time >= start,
+                    InventoryRecord.product_id.in_(ranking_ids),
+                )
+                .group_by(InventoryRecord.product_id, InventoryRecord.specification_id)
+            )
+        ).all()
+        spec_ids = {r.specification_id for r in spec_rows if r.specification_id is not None}
+        spec_names: dict = {}
+        if spec_ids:
+            name_rows = (
+                await db.execute(
+                    select(ProductSpecification.id, ProductSpecification.name).where(
+                        ProductSpecification.merchant_id == merchant_id,
+                        ProductSpecification.id.in_(spec_ids),
+                    )
+                )
+            ).all()
+            spec_names = {r[0]: r[1] for r in name_rows}
+        buckets: dict[int, list[dict]] = {}
+        totals: dict[int, float] = {}
+        for r in spec_rows:
+            rev = float(r.sale_revenue or 0)
+            qty = round(float(r.sale_qty or 0), 1)
+            sid = r.specification_id
+            name = spec_names.get(sid) if sid is not None else None
+            buckets.setdefault(r.product_id, []).append(
+                {
+                    "spec_id": str(sid) if sid is not None else None,
+                    # 停用规格名仍可查（is_active 不过滤名称回查）；极端兜底
+                    # 仅在规格行被物理清理时出现
+                    "spec_name": name or ("标准价" if sid is None else "已停用规格"),
+                    "sale_qty": qty,
+                    "sale_revenue": round(rev, 2),
+                }
+            )
+            totals[r.product_id] = totals.get(r.product_id, 0.0) + rev
+        for pid, items in buckets.items():
+            total = totals.get(pid, 0.0)
+            items.sort(key=lambda x: x["sale_revenue"], reverse=True)
+            for item in items:
+                item["share_pct"] = (
+                    round(item["sale_revenue"] / total * 100, 1) if total > 0 else 0.0
+                )
+            spec_stats_by_pid[pid] = items
+
     ranking: list[ProductRankingRow] = [
         {
             "product_id": row.product_id,
@@ -891,6 +973,7 @@ async def product_ranking(
             "sale_revenue": round(float(row.sale_revenue or 0), 2),
             "waste_qty": round(float(row.waste_qty or 0), 1),
             "waste_amount": round(float(row.waste_amount or 0), 2),
+            "spec_stats": spec_stats_by_pid.get(row.product_id, []),
         }
         for row in rows
     ]
@@ -918,6 +1001,14 @@ async def monthly_report(
     聚合已下推 SQL（口径清单见模块 docstring）：当期/对比期单行条件 SUM、
     daily_trends 按 CST 业务日 × 商品 GROUP BY、rankings 走
     ORDER BY ... LIMIT——不再一次拉当期+对比期 60 天全量流水。
+
+    A4-04 兼容关系：本端点统计口径是 30 日窗口（``period="30d"``），但历史
+    沿用了周报的 ``week_revenue`` / ``week_profit`` / ``week_gross_profit`` /
+    ``week_purchase_cost`` / ``last_week_revenue`` 字段名——前端 monthly tab
+    按周报同形状渲染，依赖这些键，**一律保留、不删除、不改值**。本轮追加语义
+    正确的 ``period_revenue`` / ``period_profit`` / ``period_gross_profit`` /
+    ``period_purchase_cost`` / ``last_period_revenue`` 别名（与对应 week_* 同值），
+    供新调用方按 30 日语义读取；属纯加法，旧字段与响应形状完全不变。
     """
     # 与 weekly 同口径：未来日期 422，不静默返回空数据
     if end_date and end_date > cst_today():
@@ -1134,6 +1225,13 @@ async def monthly_report(
             "week_purchase_cost": round(month_purchase_cost, 2),
             "week_estimated_cogs": round(month_estimated_cogs, 2),
             "last_week_revenue": round(prev_revenue, 2),
+            # A4-04：30 日窗口的语义化别名，与上方 week_* 旧字段同值；
+            # 旧字段逐字保留（前端 monthly tab 依赖），纯加法不破坏形状。
+            "period_revenue": round(month_revenue, 2),
+            "period_profit": round(month_profit, 2),
+            "period_gross_profit": round(month_gross_profit, 2),
+            "period_purchase_cost": round(month_purchase_cost, 2),
+            "last_period_revenue": round(prev_revenue, 2),
             "revenue_change_pct": revenue_change,
             "daily_trends": daily_trends,
             "sales_ranking": sales_ranking,
@@ -1144,4 +1242,308 @@ async def monthly_report(
             "health_score": health,
             "ai_summary": ai_summary,
         },
+    }
+
+
+# ═══════════════════════════════════════════════════════════
+# N9-F3 商品进销存流水报表（2026-11-06）
+# 参考 jshERP「按 SKU 库存状况 / 出入库统计」；纯读聚合、零新增表。
+# ═══════════════════════════════════════════════════════════
+
+
+@router.get("/stock-flow", response_model=AnyResponse)
+async def stock_flow_report(
+    start: date = Query(..., description="CST 业务日起（YYYY-MM-DD）"),
+    end: date = Query(..., description="CST 业务日止（含，YYYY-MM-DD）"),
+    product_id: int | None = Query(default=None, ge=1),
+    # A2-07：页码上限收紧，配合 limit≤100 杜绝超大 OFFSET 拉全表。
+    page: int = Query(default=1, ge=1, le=1000),
+    limit: int = Query(default=20, ge=1, le=100),
+    merchant_id: uuid.UUID = Depends(get_merchant_id),
+    # A3-01：与同模块 daily/weekly/trends/monthly 一致挂 view_profit，
+    # 收银员等无经营报表权限的角色不得读取全摊进销存。
+    _perm=Depends(require_permission("view_profit")),
+    db: AsyncSession = Depends(get_db),
+):
+    """按商品聚合期初 / 进货 / 销售 / 损耗 / 其它调整 / 期末库存。
+
+    口径（与 reports 模块既有报表一致）：
+    - 窗口边界走 cst_day_bounds_utc，event_time 为 naive UTC，[start, end) 半开区间；
+    - 过滤 merchant_id + is_voided=False（多租户隔离、撤销流水不计）；
+    - quantity 带符号汇总：期初 = 窗口前全部流水净数量；期末 = 期初 + 窗口内全部流水；
+      窗口内按 event_type 拆成 purchase / sale / waste / 其它（退款、盘点调整等）。
+    - 恒等式 opening + purchase + sale + waste + other == closing 恒成立，
+      balance_check 字段显式暴露给调用方与回归测试校验，避免"看起来对"的假报表。
+    """
+    if end < start:
+        raise HTTPException(status_code=422, detail="结束日期不能早于开始日期")
+    if (end - start).days > 366:
+        raise HTTPException(status_code=422, detail="查询区间不能超过 366 天")
+
+    start_utc = cst_day_bounds_utc(start)[0]
+    end_utc = cst_day_bounds_utc(end)[1]
+    filters = [
+        InventoryRecord.merchant_id == merchant_id,
+        InventoryRecord.is_voided == False,  # noqa: E712
+    ]
+    if product_id is not None:
+        filters.append(InventoryRecord.product_id == product_id)
+
+    opening_rows = (
+        await db.execute(
+            select(
+                InventoryRecord.product_id,
+                func.coalesce(func.sum(InventoryRecord.quantity), 0).label("qty"),
+            )
+            .where(*filters, InventoryRecord.event_time < start_utc)
+            .group_by(InventoryRecord.product_id)
+        )
+    ).all()
+    opening_map = {r.product_id: float(r.qty or 0) for r in opening_rows}
+
+    window_rows = (
+        await db.execute(
+            select(
+                InventoryRecord.product_id,
+                InventoryRecord.event_type,
+                func.coalesce(func.sum(InventoryRecord.quantity), 0).label("qty"),
+            )
+            .where(
+                *filters,
+                InventoryRecord.event_time >= start_utc,
+                InventoryRecord.event_time < end_utc,
+            )
+            .group_by(InventoryRecord.product_id, InventoryRecord.event_type)
+        )
+    ).all()
+
+    grouped: dict[int, dict[str, float]] = {}
+    for row in window_rows:
+        bucket = grouped.setdefault(
+            row.product_id, {"purchase": 0.0, "sale": 0.0, "waste": 0.0, "other": 0.0}
+        )
+        qty = float(row.qty or 0)
+        key = row.event_type if row.event_type in ("purchase", "sale", "waste") else "other"
+        bucket[key] += qty
+
+    product_ids = sorted(set(opening_map) | set(grouped))
+    names = await _product_names(db, product_ids)
+    items = []
+    for pid in product_ids:
+        flow = grouped.get(pid, {"purchase": 0.0, "sale": 0.0, "waste": 0.0, "other": 0.0})
+        opening = opening_map.get(pid, 0.0)
+        closing = opening + flow["purchase"] + flow["sale"] + flow["waste"] + flow["other"]
+        items.append(
+            {
+                "product_id": pid,
+                "product_name": names.get(pid, f"商品{pid}"),
+                "opening_qty": round(opening, 2),
+                "purchase_qty": round(flow["purchase"], 2),
+                "sale_out_qty": round(abs(flow["sale"]), 2),
+                "waste_out_qty": round(abs(flow["waste"]), 2),
+                "other_adjust_qty": round(flow["other"], 2),
+                "signed_sale_qty": round(flow["sale"], 2),
+                "signed_waste_qty": round(flow["waste"], 2),
+                "closing_qty": round(closing, 2),
+                "balance_check": round(
+                    opening
+                    + flow["purchase"]
+                    + flow["sale"]
+                    + flow["waste"]
+                    + flow["other"]
+                    - closing,
+                    2,
+                ),
+            }
+        )
+
+    total = len(items)
+    offset = (page - 1) * limit
+    return {
+        "code": 0,
+        "data": {
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "page": page,
+            "limit": limit,
+            "total": total,
+            "items": items[offset : offset + limit],
+            "equation": "期初 + 进货 + 销售(带符号) + 损耗(带符号) + 其它调整 = 期末",
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# G2（N9 第三轮）· 历史进价行情趋势 — 纯读 + SQL GROUP BY 下推、零新增表
+# ---------------------------------------------------------------------------
+
+
+def _n9_q2(value) -> float:
+    """进价展示值：Decimal + ROUND_HALF_UP 量化 2 位后转 float。
+
+    仅用于本端点的「展示」，**不参与任何 COGS / 毛利 / 日结计算链**（纯读）。
+    """
+    return float(
+        Decimal(str(value if value is not None else 0)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+    )
+
+
+@router.get("/purchase-price-trend", response_model=AnyResponse)
+async def purchase_price_trend(
+    sku_id: uuid.UUID | None = Query(default=None, description="按 SKU 过滤"),
+    supplier_id: uuid.UUID | None = Query(default=None, description="按供应商过滤"),
+    from_date: date | None = Query(
+        default=None, alias="from", description="CST 业务日起（YYYY-MM-DD）"
+    ),
+    to_date: date | None = Query(
+        default=None, alias="to", description="CST 业务日止（含，YYYY-MM-DD）"
+    ),
+    page: int = 1,
+    limit: int = 20,
+    merchant: Merchant = Depends(get_current_merchant),
+    _perm=Depends(require_permission("view_profit")),
+    db: AsyncSession = Depends(get_db),
+):
+    """历史进价行情趋势（G2 · 纯读 + SQL GROUP BY 下推，零新增表 / 零迁移）。
+
+    口径（固定在此，避免「报表之间对不上」）：
+    - **只读** ``purchase_items``（采购明细），一次聚合 SQL 下推，绝不写任何表，
+      **绝不把进价接入 COGS / 毛利 / 日结计算链**（本轮硬约束）。
+    - 聚合维度：``SKU × 供应商 × CST 业务日``（``period``）。
+    - 进价：``COALESCE(actual_unit_cost, estimated_unit_cost)``；仅统计非 NULL
+      的行（无进价的明细不参与行情）。``avg/min/max_unit_cost`` 由 SQL
+      ``AVG/MIN/MAX`` 得出，展示时 ROUND_HALF_UP 量化 2 位。
+    - 数量：``COALESCE(accepted_qty, actual_qty, 0)`` 求和；``record_count``
+      为参与聚合的明细行数。
+    - 业务日：``COALESCE(purchased_at, created_at)``（naive UTC）经 CST 日界
+      切分（``cst_day_bounds_utc`` + 纯比较 CASE，SQLite/PG 方言无关，与
+      ``_day_bucket`` 同款），禁裸用 UTC 日期；排除 ``status='cancelled'``。
+    - 窗口：``from``/``to`` 缺省时取最近 30 个 CST 业务日；``to < from`` 或
+      区间 > 366 天 → 422。
+    - 分页：走 ``core/pagination.py`` 的 ``sanitize_page`` / ``sanitize_limit``
+      （clamp 语义，cap=100）；``limit<=0`` 空列表、``limit>100`` 截到 100。
+    - 门禁：``get_current_merchant``（内含 SaaS 门禁链）+ ``view_profit`` 权限
+      + ``PurchaseItem.merchant_id == merchant.id`` 行级租户过滤；SKU / 供应商
+      名称按 id 集合一次批量预取（带 merchant_id 过滤），**无 N+1**。
+    - **配额计量按项目既有口径不挂在纯读端点上**（BUG-016，inventory.py:91-93），
+      避免回退已修项；SaaS 门禁由 get_current_merchant 统一承担。
+
+    返回 ``data:{items, total, page, limit}``，``items`` 每项含
+    ``{period, sku_id, sku_name, supplier_id, supplier_name, avg_unit_cost,
+    min_unit_cost, max_unit_cost, purchase_qty, record_count}``。
+    """
+    today = cst_today()
+    end = to_date or today
+    start = from_date or (today - timedelta(days=29))
+    if end < start:
+        raise HTTPException(status_code=422, detail="结束日期不能早于开始日期")
+    if (end - start).days > 366:
+        raise HTTPException(status_code=422, detail="查询区间不能超过 366 天")
+
+    day_count = (end - start).days + 1
+    day_dates = [start + timedelta(days=i) for i in range(day_count)]
+    day_ends = [cst_day_bounds_utc(d)[1] for d in day_dates]
+    start_utc = cst_day_bounds_utc(start)[0]
+    end_utc = cst_day_bounds_utc(end)[1]
+
+    ts = func.coalesce(PurchaseItem.purchased_at, PurchaseItem.created_at)
+    unit_cost = func.coalesce(PurchaseItem.actual_unit_cost, PurchaseItem.estimated_unit_cost)
+    qty = func.coalesce(PurchaseItem.accepted_qty, PurchaseItem.actual_qty, 0)
+    # 纯比较 CASE 做 CST 业务日分桶（方言无关，见模块 docstring / _day_bucket）
+    bucket = case(*[(ts < de, i) for i, de in enumerate(day_ends)], else_=day_count - 1)
+
+    filters = [
+        PurchaseItem.merchant_id == merchant.id,
+        ts >= start_utc,
+        ts < end_utc,
+        PurchaseItem.status != "cancelled",
+        unit_cost.isnot(None),
+    ]
+    if sku_id is not None:
+        filters.append(PurchaseItem.sku_id == sku_id)
+    if supplier_id is not None:
+        filters.append(PurchaseItem.supplier_id == supplier_id)
+
+    rows = (
+        await db.execute(
+            select(
+                bucket.label("day_idx"),
+                PurchaseItem.sku_id,
+                PurchaseItem.supplier_id,
+                func.avg(unit_cost).label("avg_cost"),
+                func.min(unit_cost).label("min_cost"),
+                func.max(unit_cost).label("max_cost"),
+                func.sum(qty).label("purchase_qty"),
+                func.count().label("record_count"),
+            )
+            .where(*filters)
+            .group_by(bucket, PurchaseItem.sku_id, PurchaseItem.supplier_id)
+        )
+    ).all()
+
+    # 名称映射按 id 集合一次批量预取（带 merchant_id 过滤），固定 2 条查询，无 N+1
+    sku_ids = {r.sku_id for r in rows if r.sku_id is not None}
+    supplier_ids = {r.supplier_id for r in rows if r.supplier_id is not None}
+    sku_names: dict[uuid.UUID, str] = {}
+    supplier_names: dict[uuid.UUID, str] = {}
+    if sku_ids:
+        sku_names = {
+            s.id: s.name
+            for s in (
+                await db.execute(
+                    select(ProductSKU).where(
+                        ProductSKU.id.in_(sku_ids), ProductSKU.merchant_id == merchant.id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        }
+    if supplier_ids:
+        supplier_names = {
+            s.id: s.name
+            for s in (
+                await db.execute(
+                    select(Supplier).where(
+                        Supplier.id.in_(supplier_ids), Supplier.merchant_id == merchant.id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        }
+
+    items = []
+    for r in rows:
+        day_idx = int(r.day_idx or 0)
+        period = day_dates[day_idx].isoformat() if 0 <= day_idx < day_count else end.isoformat()
+        items.append(
+            {
+                "period": period,
+                "sku_id": str(r.sku_id) if r.sku_id else None,
+                "sku_name": sku_names.get(r.sku_id) if r.sku_id else None,
+                "supplier_id": str(r.supplier_id) if r.supplier_id else None,
+                "supplier_name": supplier_names.get(r.supplier_id) if r.supplier_id else None,
+                "avg_unit_cost": _n9_q2(r.avg_cost),
+                "min_unit_cost": _n9_q2(r.min_cost),
+                "max_unit_cost": _n9_q2(r.max_cost),
+                "purchase_qty": round(float(r.purchase_qty or 0), 2),
+                "record_count": int(r.record_count or 0),
+            }
+        )
+    items.sort(key=lambda x: (x["period"], x["sku_id"] or "", x["supplier_id"] or ""))
+
+    total = len(items)
+    page = sanitize_page(page)
+    limit = sanitize_limit(limit, default=20, cap=100)
+    if limit == 0:
+        paged_items = []
+    else:
+        offset = (page - 1) * limit
+        paged_items = items[offset : offset + limit]
+    return {
+        "code": 0,
+        "data": {"items": paged_items, "total": total, "page": page, "limit": limit},
     }

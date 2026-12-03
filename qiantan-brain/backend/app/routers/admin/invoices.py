@@ -24,7 +24,10 @@ from app.core.audit import log_action
 from app.core.invoicing import get_overlapping_invoice, insert_invoice
 from app.database import get_db
 from app.models.saas import Invoice, Plan, PlatformAdmin, Subscription, Tenant
-from app.services.state_machine import validate_invoice_transition
+from app.services.state_machine import (
+    validate_invoice_transition,
+    validate_subscription_transition,
+)
 
 
 router = APIRouter(prefix="/api/admin/invoices", tags=["admin-invoices"])
@@ -288,6 +291,30 @@ async def mark_invoice_paid(
     if req.transaction_id:
         inv.transaction_id = req.transaction_id
 
+    # B-04：续费票登记已付 → 自动恢复订阅 active 并推进计费周期，使
+    # auto_renew 付费租户不因 worker 的 active→past_due→expired + 停服扫描
+    # 中断服务。只推进「票覆盖周期晚于当前周期」的续期票（当期补开/手工票
+    # 不触发）；全程只改订阅状态与周期字段，不动金额/COGS/退款/日结口径。
+    if inv.subscription_id is not None and inv.period_end is not None:
+        sub = await db.get(Subscription, inv.subscription_id)
+        if sub is not None and sub.status in ("trialing", "active", "past_due"):
+            # SQLite 读回的 DateTime 为 naive；与可能带 tz 的新对象比较前先归一。
+            cur_end = sub.current_period_end
+            if cur_end is not None and cur_end.tzinfo is not None:
+                cur_end = cur_end.replace(tzinfo=None)
+            period_end = inv.period_end
+            if period_end.tzinfo is not None:
+                period_end = period_end.replace(tzinfo=None)
+            if cur_end is None or period_end > cur_end:
+                sub.current_period_start = inv.period_start or sub.current_period_start
+                sub.current_period_end = inv.period_end
+                if sub.status != "active":
+                    validate_subscription_transition(sub.status, "active")
+                    sub.status = "active"
+                tenant = await db.get(Tenant, sub.tenant_id)
+                if tenant is not None and tenant.status == "suspended":
+                    tenant.status = "active"
+
     await log_action(
         db,
         admin.id,
@@ -382,11 +409,14 @@ async def generate_invoice_from_subscription(
         }
     if overlapping is not None:
         # 周期起点漂移（典型：activate 续期重置周期）后目标区间与既有票重叠。
+        overlap_start = (
+            overlapping.period_start.isoformat() if overlapping.period_start is not None else "未知"
+        )
         raise HTTPException(
             status_code=409,
             detail=(
                 f"目标周期 {period_start.isoformat()} 起的续期发票与已有发票 "
-                f"{overlapping.invoice_no}（周期 {overlapping.period_start.isoformat()} 起）"
+                f"{overlapping.invoice_no}（周期 {overlap_start} 起）"
                 "覆盖区间重叠，已拒绝出票以避免重复计费"
             ),
         )
@@ -400,7 +430,9 @@ async def generate_invoice_from_subscription(
             "subscription_id": sub.id,
             "amount": amount,
             "currency": "CNY",
-            "status": "sent",
+            # B-03：与 worker.generate_invoices 统一初始状态口径（draft），
+            # 由 worker send_draft_invoices 在账期开始后推进 draft→sent。
+            "status": "draft",
             "period_start": period_start,
             "period_end": period_end,
             "due_date": period_start + timedelta(days=7),

@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Card, Col, Row, Statistic, Table, Tag } from 'antd'
 import { ShopOutlined, MessageOutlined, AppstoreOutlined } from '@ant-design/icons'
 import PageHeader from '../components/PageHeader'
-import EmptyState from '../components/EmptyState'
+import EmptyState, { ErrorState } from '../components/EmptyState'
 import api from '../api/client'
 
 const planTone = (name) => {
@@ -15,14 +15,26 @@ const planTone = (name) => {
 export default function Stalls() {
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(true)
+  // 错误态与空态分离：接口挂掉时如实显示「加载失败 + 重试」，不用「暂无摊位数据」
+  // 冒充（市场方会误判平台无在管摊位）
+  const [error, setError] = useState(null)
+
+  const fetchData = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await api.get('/stalls')
+      setItems(res?.data ?? res ?? [])
+    } catch (err) {
+      setError(err?.response?.data?.detail || err?.message || '加载数据失败')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
-    api
-      .get('/stalls')
-      .then((res) => setItems(res?.data ?? res ?? []))
-      .catch(() => setItems([]))
-      .finally(() => setLoading(false))
-  }, [])
+    fetchData()
+  }, [fetchData])
 
   const aiActive = items.filter((i) => i.ai_ask_today > 0).length
   const paid = items.filter((i) => i.plan_name && !i.plan_name.includes('免费')).length
@@ -48,9 +60,26 @@ export default function Stalls() {
       dataIndex: 'subscription_status',
       key: 'status',
       render: (v) =>
-        v === 'active' ? <Tag color="green">生效中</Tag> : v === 'trialing' ? <Tag color="orange">试用</Tag> : v ? <Tag>{v}</Tag> : <Tag>—</Tag>,
+        v === 'active' ? (
+          <Tag color="green">生效中</Tag>
+        ) : v === 'trialing' ? (
+          <Tag color="orange">试用</Tag>
+        ) : v ? (
+          <Tag>{v}</Tag>
+        ) : (
+          <Tag>—</Tag>
+        ),
     },
   ]
+
+  if (error) {
+    return (
+      <>
+        <PageHeader title="摊位管理" subtitle="按摊位维度管理商户、订阅与 AI 使用（市场方视角）" />
+        <ErrorState message={error} onRetry={fetchData} />
+      </>
+    )
+  }
 
   return (
     <>
@@ -63,12 +92,22 @@ export default function Stalls() {
         </Col>
         <Col xs={24} sm={8}>
           <Card>
-            <Statistic title="今日 AI 在用" value={aiActive} suffix="个摊位" prefix={<MessageOutlined style={{ color: '#3478F6' }} />} />
+            <Statistic
+              title="今日 AI 在用"
+              value={aiActive}
+              suffix="个摊位"
+              prefix={<MessageOutlined style={{ color: '#3478F6' }} />}
+            />
           </Card>
         </Col>
         <Col xs={24} sm={8}>
           <Card>
-            <Statistic title="付费订阅" value={paid} suffix={`/${items.length || 0}`} prefix={<AppstoreOutlined style={{ color: '#8B5CF6' }} />} />
+            <Statistic
+              title="付费订阅"
+              value={paid}
+              suffix={`/${items.length || 0}`}
+              prefix={<AppstoreOutlined style={{ color: '#8B5CF6' }} />}
+            />
           </Card>
         </Col>
       </Row>

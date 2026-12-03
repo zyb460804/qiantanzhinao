@@ -13,6 +13,7 @@ import pytest_asyncio
 from tests.conftest import TEST_MERCHANT_ID
 
 from app.core.admin_security import create_admin_token
+from app.core.timezone import cst_today
 from app.models.ai_action import AIAction
 from app.models.device import Device
 from app.models.merchant import Merchant
@@ -215,7 +216,9 @@ class TestAdminMonitoring:
                     UsageRecord(
                         tenant_id=tenant_id,
                         metric="api_calls",
-                        recorded_date=now.date().isoformat(),
+                        # 用量按 CST 业务日键落库，与 monitoring/overview 的读端口径一致。
+                        # 此前用 UTC 日期造数：北京时间 0-8 点 UTC 仍是昨天，窗口内读不到。
+                        recorded_date=cst_today().isoformat(),
                         value=120,
                     ),
                     Device(
@@ -363,6 +366,8 @@ class TestAdminExport:
         response = await client.get(f"/api/admin/export/{data_type}", headers=headers)
         assert response.status_code == 200
         assert "text/csv" in response.headers["content-type"]
-        assert response.headers["content-disposition"] == (f"attachment; filename={data_type}.csv")
+        assert response.headers["content-disposition"] == (
+            f'attachment; filename="{data_type}.csv"'
+        )
         text = response.content.decode("utf-8-sig")
         return list(csv.DictReader(io.StringIO(text)))

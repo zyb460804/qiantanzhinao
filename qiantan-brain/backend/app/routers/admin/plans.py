@@ -30,11 +30,11 @@ router = APIRouter(prefix="/api/admin/plans", tags=["admin-plans"])
 class PlanBase(BaseModel):
     code: str = Field(..., max_length=30)
     name: str = Field(..., max_length=60)
-    price_monthly: Decimal = Decimal("0")
-    price_yearly: Decimal = Decimal("0")
-    max_merchants: int = 1
-    max_api_calls_monthly: int = 1000
-    max_storage_mb: int = 100
+    price_monthly: Decimal = Field(Decimal("0"), ge=0)
+    price_yearly: Decimal = Field(Decimal("0"), ge=0)
+    max_merchants: int = Field(1, ge=0)
+    max_api_calls_monthly: int = Field(1000, ge=0)
+    max_storage_mb: int = Field(100, ge=0)
     features: dict[str, Any] | None = None
     is_public: bool = True
     is_active: bool = True
@@ -47,11 +47,11 @@ class PlanCreate(PlanBase):
 
 class PlanUpdate(BaseModel):
     name: str | None = Field(None, max_length=60)
-    price_monthly: Decimal | None = None
-    price_yearly: Decimal | None = None
-    max_merchants: int | None = None
-    max_api_calls_monthly: int | None = None
-    max_storage_mb: int | None = None
+    price_monthly: Decimal | None = Field(None, ge=0)
+    price_yearly: Decimal | None = Field(None, ge=0)
+    max_merchants: int | None = Field(None, ge=0)
+    max_api_calls_monthly: int | None = Field(None, ge=0)
+    max_storage_mb: int | None = Field(None, ge=0)
     features: dict[str, Any] | None = None
     is_public: bool | None = None
     is_active: bool | None = None

@@ -12,6 +12,7 @@ BUG-002（组合支付 amount 必填致 422）。
 from __future__ import annotations
 
 import uuid
+from decimal import Decimal
 
 import pytest
 from fastapi import HTTPException
@@ -46,13 +47,22 @@ def _request(path: str) -> Request:
     )
 
 
-async def _seed(db, *, tenant_status: str = "active", sub_status: str | None = "active"):
-    """建 Plan + Tenant(+Subscription) 并把 tenant_id 写入请求上下文。"""
+async def _seed(
+    db, *, tenant_status: str = "active", sub_status: str | None = "active", free: bool = False
+):
+    """建 Plan + Tenant(+Subscription) 并把 tenant_id 写入请求上下文。
+
+    默认建付费套餐：本模块的 402 用例断言的是「付费租户订阅失效 → 拦截」。
+    ¥0 套餐是永久权益（app.core.plan_rules），门禁对免费租户不锁——免费档的
+    放行与「付费档仍然拦截」由 test_free_plan_never_locked_out.py 专门覆盖。
+    """
     plan = Plan(
         id=uuid.uuid4(),
         code="gate-" + uuid.uuid4().hex[:8],
         name="测试套餐",
         features={"ai_advisor": False},
+        price_monthly=Decimal("0") if free else Decimal("99"),
+        price_yearly=Decimal("0") if free else Decimal("990"),
     )
     db.add(plan)
     await db.flush()

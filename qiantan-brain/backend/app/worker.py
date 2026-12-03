@@ -21,18 +21,22 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+import os
 import signal
 import sys
-from datetime import UTC, datetime, timedelta
+import uuid
+from datetime import datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, select, update
 
 from app.config import settings
 from app.core.invoicing import get_overlapping_invoice, insert_invoice
+from app.core.plan_rules import is_free_plan
 from app.core.timezone import utc_now
 from app.database import async_session
 from app.models.auth import AuthRevokedToken
@@ -41,6 +45,7 @@ from app.models.idempotency import IdempotencyRecord
 from app.models.merchant import Merchant
 from app.models.push import PushConsent
 from app.models.saas import (
+    Invoice,
     Plan,
     Subscription,
     Tenant,
@@ -52,6 +57,7 @@ from app.services.push_notice import (
     process_merchant_push,
     push_enabled,
 )
+from app.services.state_machine import validate_invoice_transition
 
 
 logging.basicConfig(
@@ -60,7 +66,72 @@ logging.basicConfig(
 )
 logger = logging.getLogger("qiantan.worker")
 
-scheduler = AsyncIOScheduler()
+scheduler = AsyncIOScheduler(timezone="Asia/Shanghai")
+
+# 业务调度时区：所有 CronTrigger 显式钉在 CST（BE-033），不受容器本地时区（通常 UTC）影响。
+SCHEDULER_TZ = "Asia/Shanghai"
+
+# ═══════════════════════════════════════════════════════════════
+# Redis 分布式锁（BE-033）：多 Worker 副本同时在线时，同一任务同一时刻只有一个实例执行。
+# 仅当 RATE_LIMIT_BACKEND=redis 时启用；Redis 不可用/未配置则降级为本地单实例直接执行。
+# ═══════════════════════════════════════════════════════════════
+
+_JOB_LOCK_PREFIX = "qiantan:worker:lock:"
+_RELEASE_LOCK_LUA = (
+    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+    "return redis.call('del', KEYS[1]) else return 0 end"
+)
+
+
+def _redis_lock_enabled() -> bool:
+    return os.getenv("RATE_LIMIT_BACKEND", "memory").lower() == "redis"
+
+
+async def _acquire_job_lock(name: str, ttl_s: int):
+    """尝试获取任务锁。返回 (client, token)；无需加锁返回 (None, "")；被占用返回 (None, None)。"""
+    if not _redis_lock_enabled():
+        return None, ""
+    try:
+        import redis.asyncio as aioredis
+
+        client = aioredis.from_url(
+            os.getenv("RATE_LIMIT_REDIS_URL", "redis://localhost:6379/0"),
+            decode_responses=True,
+        )
+        token = uuid.uuid4().hex
+        acquired = await client.set(_JOB_LOCK_PREFIX + name, token, nx=True, ex=ttl_s)
+        if acquired:
+            return client, token
+        await client.aclose()
+        return None, None
+    except Exception:  # noqa: BLE001 — Redis 故障降级为直接执行，宁可偶发重复也不停摆
+        logger.warning("job lock backend unavailable, run %s without lock", name, exc_info=True)
+        return None, ""
+
+
+def locked_job(name: str, ttl_s: int = 600):
+    """为定时任务加 Redis 分布式锁，注册调度时包装；直接调用原函数（测试）不受影响。"""
+
+    def decorator(fn):
+        @functools.wraps(fn)
+        async def wrapper(*args, **kwargs):
+            client, token = await _acquire_job_lock(name, ttl_s)
+            if token is None:
+                logger.info("job %s skipped: lock held by another worker", name)
+                return None
+            try:
+                return await fn(*args, **kwargs)
+            finally:
+                if client is not None:
+                    try:
+                        await client.eval(_RELEASE_LOCK_LUA, 1, _JOB_LOCK_PREFIX + name, token)
+                        await client.aclose()
+                    except Exception:  # noqa: BLE001
+                        logger.warning("release job lock %s failed", name, exc_info=True)
+
+        return wrapper
+
+    return decorator
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -71,7 +142,7 @@ scheduler = AsyncIOScheduler()
 async def check_trial_expiry():
     """每小时检查试用到期租户 → 切换为 active 或 expired。"""
     async with async_session() as db:
-        now = datetime.now(UTC)
+        now = utc_now()
         result = await db.execute(
             select(Tenant).where(
                 Tenant.status == "trial",
@@ -90,9 +161,14 @@ async def check_trial_expiry():
                         Subscription.status.in_(("active", "trialing")),
                     )
                 )
-                if sub_result.scalar_one_or_none():
+                # 免费档是永久权益（plan_rules）：没有有效订阅也不算过期——
+                # 否则免费租户在管理端会被标成「已过期」，与门禁的放行口径打架
+                on_free_plan = is_free_plan(
+                    await db.get(Plan, tenant.plan_id) if tenant.plan_id is not None else None
+                )
+                if sub_result.scalar_one_or_none() or on_free_plan:
                     tenant.status = "active"
-                    logger.info("tenant=%s 试用到期，有有效订阅，切换为 active", tenant.id)
+                    logger.info("tenant=%s 试用到期，订阅有效或免费套餐，切换为 active", tenant.id)
                 else:
                     tenant.status = "expired"
                     logger.info("tenant=%s 试用到期，无有效订阅，切换为 expired", tenant.id)
@@ -102,18 +178,70 @@ async def check_trial_expiry():
         await db.commit()
 
 
+def _as_naive_utc(value: datetime | None) -> datetime | None:
+    """DB 时间列为 naive UTC；存量行可能带 tz（seed 用的是 aware datetime），比较前归一。"""
+    if value is None:
+        return None
+    return value.replace(tzinfo=None) if value.tzinfo is not None else value
+
+
+async def _roll_free_plan_subscriptions(db, now: datetime) -> int:
+    """¥0 套餐的 trialing/active 订阅到了周期末：不逾期，转 active 并把周期滚到未来。
+
+    付费套餐靠「续期票已付 → 推进周期」续命；¥0 套餐没有可付的票（出票也
+    无人会去标记已付），如果照搬到期即 past_due，免费摊主试用期满就被 402。
+    这里把免费订阅的周期按计费周期长度（月 30 天 / 年 365 天）整段前移，直到
+    周期末晚于 now——worker 停跑数月后重启也能一次补齐。返回滚动的订阅数。
+    """
+    ended = (
+        await db.scalars(
+            select(Subscription).where(
+                Subscription.status.in_(("trialing", "active")),
+                Subscription.current_period_end.isnot(None),
+                now >= Subscription.current_period_end,
+            )
+        )
+    ).all()
+    rolled = 0
+    for sub in ended:
+        if not is_free_plan(await db.get(Plan, sub.plan_id)):
+            continue  # 付费套餐交给后续 past_due 扫描
+        cycle_days = 365 if sub.billing_cycle == "yearly" else 30
+        end = _as_naive_utc(sub.current_period_end)
+        start = _as_naive_utc(sub.current_period_start) or end
+        guard = 0
+        while end is not None and end <= now and guard < 240:  # 240 期 = 月付 20 年，防脏数据死循环
+            start = end
+            end = end + timedelta(days=cycle_days)
+            guard += 1
+        sub.status = "active"
+        sub.current_period_start = start
+        sub.current_period_end = end
+        rolled += 1
+        logger.info("subscription=%s 免费套餐周期已滚动至 %s（不逾期）", sub.id, end)
+    return rolled
+
+
 async def check_subscription_expiry():
     """每天检查订阅状态，处理过期、逾期。"""
     async with async_session() as db:
-        now = datetime.now(UTC)
+        now = utc_now()
 
-        # 1) active/trialing 订阅 → period_end 已过 → 标记 past_due
+        # 0) 免费套餐订阅到期不逾期：先滚周期并转 active。
+        #    必须先于 1)——否则同一轮扫描会把免费版的 trialing 直接标 past_due。
+        await _roll_free_plan_subscriptions(db, now)
+        await db.commit()
+
+        # 1) active/trialing 订阅 → period_end 已过 → 标记 past_due（仅付费套餐）
+        #    免费套餐即使漏滚（如套餐行被删导致判不出免费以外的异常路径）也不在此兜底逾期
+        free_plan_ids = select(Plan.id).where(Plan.price_monthly <= 0, Plan.price_yearly <= 0)
         await db.execute(
             update(Subscription)
             .where(
                 Subscription.status.in_(("active", "trialing")),
                 Subscription.current_period_end.isnot(None),
                 Subscription.current_period_end <= now,
+                ~Subscription.plan_id.in_(free_plan_ids),
             )
             .values(status="past_due")
         )
@@ -131,14 +259,30 @@ async def check_subscription_expiry():
         )
         await db.commit()
 
-        # 3) expired 订阅对应的 tenant → 自动停服
-        result = await db.execute(select(Subscription).where(Subscription.status == "expired"))
+        # 3) expired 订阅对应的 tenant → 自动停服（active 与 trial 租户均需停服）。
+        #    只扫描「仍处于 active/trial 的租户」所属的过期订阅，已停服租户不再被反复加载。
+        result = await db.execute(
+            select(Subscription)
+            .join(Tenant, Tenant.id == Subscription.tenant_id)
+            .where(
+                Subscription.status == "expired",
+                Tenant.status.in_(("active", "trial")),
+            )
+        )
         expired_subs = result.scalars().all()
         for sub in expired_subs:
             tenant = await db.get(Tenant, sub.tenant_id)
-            if tenant and tenant.status == "active":
-                tenant.status = "suspended"
-                logger.info("tenant=%s 订阅已过期 15 天，自动停服", tenant.id)
+            if tenant is None or tenant.status not in ("active", "trial"):
+                continue
+            # 免费档永不停服（plan_rules）：订阅套餐或租户当前套餐任一为 ¥0 即跳过。
+            # 后者覆盖「付费订阅过期后管理员已把租户降回免费套餐」的情形——
+            # 此时租户的权益是免费档，不该被一张旧付费订阅的过期连坐停服。
+            if is_free_plan(await db.get(Plan, sub.plan_id)):
+                continue
+            if tenant.plan_id is not None and is_free_plan(await db.get(Plan, tenant.plan_id)):
+                continue
+            tenant.status = "suspended"
+            logger.info("tenant=%s 订阅已过期 15 天，自动停服", tenant.id)
         await db.commit()
 
 
@@ -157,7 +301,7 @@ async def generate_invoices():
     拦截（V1-H1）。
     """
     async with async_session() as db:
-        now = datetime.now(UTC)
+        now = utc_now()
         # 查找 period_end 在 3 天内的 active 订阅
         result = await db.execute(
             select(Subscription).where(
@@ -199,6 +343,10 @@ async def generate_invoices():
                 continue
 
             amount = plan.price_yearly if sub.billing_cycle == "yearly" else plan.price_monthly
+            if amount is None or amount <= 0:
+                # ¥0 套餐不出续期票（plan_rules）：零元票没有任何人会去标记已付，
+                # 只会每月堆一张永远挂账的 sent 单，还会误导「欠费」口径。
+                continue
             values = {
                 "tenant_id": sub.tenant_id,
                 "subscription_id": sub.id,
@@ -233,6 +381,67 @@ async def generate_invoices():
         await db.commit()
 
 
+async def send_draft_invoices(session_factory=None) -> dict:
+    """每天把「账期已开始」的 draft 续费票推进为 sent（B-03）。
+
+    generate_invoices 提前 3 天预生成下一计费周期的 draft 票；票覆盖周期
+    开始（period_start <= now）即视为已发送/已出账，按 INVOICE_TRANSITIONS
+    推进 draft→sent，使 /mark-paid 与逾期扫描有合法起点。手工开票（无
+    period_start）的 draft 票仍由管理员 PUT 显式发送，不在此自动推进。
+    只改状态字段，不动任何金额计算。
+    """
+    factory = session_factory or async_session
+    stats = {"scanned": 0, "sent": 0}
+    async with factory() as db:
+        now = utc_now()
+        result = await db.execute(
+            select(Invoice).where(
+                Invoice.status == "draft",
+                Invoice.period_start.isnot(None),
+                Invoice.period_start <= now,
+            )
+        )
+        invoices = result.scalars().all()
+        stats["scanned"] = len(invoices)
+        for inv in invoices:
+            validate_invoice_transition(inv.status, "sent")
+            inv.status = "sent"
+            stats["sent"] += 1
+        await db.commit()
+    if stats["sent"]:
+        logger.info("send draft invoices: %s", stats)
+    return stats
+
+
+async def mark_overdue_invoices(session_factory=None) -> dict:
+    """每天把「已发送且过 due_date」的票置 overdue（B-03）。
+
+    sent→overdue 是 INVOICE_TRANSITIONS 声明的合法流转；overdue 票仍可经
+    /mark-paid 登记回款，运营台「逾期账单待办」从此有真实数据。只改状态字段。
+    """
+    factory = session_factory or async_session
+    stats = {"scanned": 0, "overdue": 0}
+    async with factory() as db:
+        now = utc_now()
+        result = await db.execute(
+            select(Invoice).where(
+                Invoice.status == "sent",
+                Invoice.due_date.isnot(None),
+                Invoice.due_date <= now,
+            )
+        )
+        invoices = result.scalars().all()
+        stats["scanned"] = len(invoices)
+        for inv in invoices:
+            validate_invoice_transition(inv.status, "overdue")
+            inv.status = "overdue"
+            stats["overdue"] += 1
+        await db.commit()
+    if stats["overdue"]:
+        logger.info("mark overdue invoices: %s", stats)
+    return stats
+
+
 async def reset_monthly_quotas():
     """每月 1 号：月度用量记录归档（当前版本不做物理重置，仅打日志）。"""
     logger.info(
@@ -241,28 +450,22 @@ async def reset_monthly_quotas():
 
 
 async def clean_expired_tokens():
-    """每天清理过期的吊销 Token 记录（保留 30 天）。"""
+    """每天物理删除过期的吊销 Token 记录（保留 30 天）。
+
+    expires_at 早于 cutoff 的吊销记录对应的 JWT 本身已过期，继续保留无意义；
+    原实现仅把 expires_at 置 NULL（"soft delete"）会让表无界膨胀，且 NULL 行永不再被清理。
+    """
     async with async_session() as db:
-        cutoff = datetime.now(UTC) - timedelta(days=30)
+        cutoff = utc_now() - timedelta(days=30)
         result = await db.execute(
-            select(func.count())
-            .select_from(AuthRevokedToken)
-            .where(
+            delete(AuthRevokedToken).where(
                 AuthRevokedToken.expires_at.isnot(None),
                 AuthRevokedToken.expires_at < cutoff,
             )
         )
-        count = result.scalar() or 0
+        await db.commit()
+        count = result.rowcount or 0  # type: ignore[attr-defined]
         if count > 0:
-            await db.execute(
-                update(AuthRevokedToken)
-                .where(
-                    AuthRevokedToken.expires_at.isnot(None),
-                    AuthRevokedToken.expires_at < cutoff,
-                )
-                .values(expires_at=None)  # soft delete
-            )
-            await db.commit()
             logger.info("cleaned %d expired revoked tokens", count)
 
 
@@ -435,90 +638,81 @@ async def run_biz_notice_push(session_factory=async_session) -> dict:
 # ═══════════════════════════════════════════════════════════════
 
 
+def _cron(**kwargs) -> CronTrigger:
+    """所有 Cron 统一钉在 CST，避免 UTC 容器里任务错点执行（BE-033）。"""
+    return CronTrigger(timezone=SCHEDULER_TZ, **kwargs)
+
+
 def start_scheduler():
-    """注册所有定时任务并启动调度器。"""
-    # 每小时：试用到期检查
-    scheduler.add_job(
-        check_trial_expiry,
-        IntervalTrigger(hours=1),
-        id="check_trial_expiry",
-        name="试用到期检查",
-        replace_existing=True,
-    )
-
-    # 每天 02:00：订阅状态检查和自动停服
-    scheduler.add_job(
-        check_subscription_expiry,
-        CronTrigger(hour=2, minute=0),
-        id="check_subscription_expiry",
-        name="订阅过期检查",
-        replace_existing=True,
-    )
-
-    # 每天 03:00：账单生成
-    scheduler.add_job(
-        generate_invoices,
-        CronTrigger(hour=3, minute=0),
-        id="generate_invoices",
-        name="账单生成",
-        replace_existing=True,
-    )
-
-    # 每月 1 号 04:00：配额重置
-    scheduler.add_job(
-        reset_monthly_quotas,
-        CronTrigger(day=1, hour=4, minute=0),
-        id="reset_monthly_quotas",
-        name="月度配额重置",
-        replace_existing=True,
-    )
-
-    # 每天 05:00：清理过期 Token
-    scheduler.add_job(
-        clean_expired_tokens,
-        CronTrigger(hour=5, minute=0),
-        id="clean_expired_tokens",
-        name="过期 Token 清理",
-        replace_existing=True,
-    )
-
-    # BUG-28：每天 05:30：清理过期幂等记录（102 占位 60 分钟 / 2xx 缓存 7 天）
-    scheduler.add_job(
-        clean_stale_idempotency_records,
-        CronTrigger(hour=5, minute=30),
-        id="clean_stale_idempotency_records",
-        name="幂等记录清理",
-        replace_existing=True,
-    )
-
-    # 每天 06:00：审计日志归档
-    scheduler.add_job(
-        archive_audit_logs,
-        CronTrigger(hour=6, minute=0),
-        id="archive_audit_logs",
-        name="审计日志归档",
-        replace_existing=True,
-    )
-
-    # 每分钟：扫描到期的死信事件并重放
-    scheduler.add_job(
-        process_dead_letter_retries,
-        IntervalTrigger(minutes=1),
-        id="process_dead_letter_retries",
-        name="死信队列重放",
-        replace_existing=True,
-    )
-
-    # 营业时段每小时（CST 5-21 点）：经营事件订阅消息判定与下发
-    # （PRD R3；timezone 显式钉在 Asia/Shanghai，与全仓 CST 业务口径一致，
-    # 不受部署服务器本地时区影响）
-    scheduler.add_job(
-        run_biz_notice_push,
-        CronTrigger(hour="5-21", minute=25, timezone="Asia/Shanghai"),
-        id="run_biz_notice_push",
-        name="经营事件订阅消息推送",
-        replace_existing=True,
-    )
+    """注册所有定时任务并启动调度器。每个任务经 Redis 分布式锁包装（多副本只跑一个）。"""
+    jobs = [
+        # (func, trigger, id, name, lock_ttl_s)
+        (check_trial_expiry, IntervalTrigger(hours=1), "check_trial_expiry", "试用到期检查", 600),
+        (
+            check_subscription_expiry,
+            _cron(hour=2, minute=0),
+            "check_subscription_expiry",
+            "订阅过期检查",
+            1800,
+        ),
+        (generate_invoices, _cron(hour=3, minute=0), "generate_invoices", "账单生成", 1800),
+        # B-03 发票生命周期闭环：账期已开始的 draft 续费票推进 sent
+        (send_draft_invoices, _cron(hour=3, minute=10), "send_draft_invoices", "续费票发送", 900),
+        # 已发送且过 due_date 的票置 overdue
+        (
+            mark_overdue_invoices,
+            _cron(hour=3, minute=20),
+            "mark_overdue_invoices",
+            "发票逾期扫描",
+            900,
+        ),
+        (
+            reset_monthly_quotas,
+            _cron(day=1, hour=4, minute=0),
+            "reset_monthly_quotas",
+            "月度配额重置",
+            300,
+        ),
+        (
+            clean_expired_tokens,
+            _cron(hour=5, minute=0),
+            "clean_expired_tokens",
+            "过期 Token 清理",
+            900,
+        ),
+        # BUG-28：幂等记录清理（102 占位 60 分钟 / 2xx 缓存 7 天）
+        (
+            clean_stale_idempotency_records,
+            _cron(hour=5, minute=30),
+            "clean_stale_idempotency_records",
+            "幂等记录清理",
+            1800,
+        ),
+        (archive_audit_logs, _cron(hour=6, minute=0), "archive_audit_logs", "审计日志归档", 3600),
+        (
+            process_dead_letter_retries,
+            IntervalTrigger(minutes=1),
+            "process_dead_letter_retries",
+            "死信队列重放",
+            55,
+        ),
+        # 营业时段每小时（CST 5-21 点）：经营事件订阅消息判定与下发（PRD R3）
+        (
+            run_biz_notice_push,
+            _cron(hour="5-21", minute=25),
+            "run_biz_notice_push",
+            "经营事件订阅消息推送",
+            1800,
+        ),
+    ]
+    for func, trigger, job_id, name, ttl in jobs:
+        scheduler.add_job(
+            locked_job(job_id, ttl)(func),
+            trigger,
+            id=job_id,
+            name=name,
+            replace_existing=True,
+        )
 
     scheduler.start()
     logger.info("worker scheduler started with %d jobs", len(scheduler.get_jobs()))
@@ -541,6 +735,9 @@ if __name__ == "__main__":
     # Windows 下跳过并打日志说明，退出走下方 KeyboardInterrupt 分支
     # （Ctrl+C 同样触发 stop_scheduler 优雅停止）。
     loop = asyncio.new_event_loop()
+    # BE-033：AsyncIOScheduler.start() 通过 get_event_loop() 取循环，必须先把新建的
+    # loop 设为当前循环，否则 job 会挂在另一个未运行的循环上永不触发。
+    asyncio.set_event_loop(loop)
     if sys.platform != "win32":
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, lambda: asyncio.ensure_future(_shutdown(loop)))

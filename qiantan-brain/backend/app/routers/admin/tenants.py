@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, EmailStr, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.admin_permissions import (
@@ -21,6 +21,12 @@ from app.core.admin_permissions import (
 )
 from app.core.admin_security import get_current_admin
 from app.core.audit import log_action
+from app.core.timezone import (
+    cst_day_bounds_utc,
+    cst_days_ago_bounds_utc,
+    cst_today,
+    utc_now,
+)
 from app.database import get_db
 from app.models.admin_audit import AdminAuditLog
 from app.models.ai_action import AIAction
@@ -170,9 +176,13 @@ async def list_tenants(
         count_query = count_query.where(Tenant.status == status_filter)
 
     if search:
-        pattern = f"%{search}%"
-        base_query = base_query.where((Tenant.name.ilike(pattern)) | (Tenant.slug.ilike(pattern)))
-        count_query = count_query.where((Tenant.name.ilike(pattern)) | (Tenant.slug.ilike(pattern)))
+        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{escaped}%"
+        search_cond = (Tenant.name.ilike(pattern, escape="\\")) | (
+            Tenant.slug.ilike(pattern, escape="\\")
+        )
+        base_query = base_query.where(search_cond)
+        count_query = count_query.where(search_cond)
 
     total = await db.scalar(count_query) or 0
 
@@ -426,14 +436,12 @@ async def get_tenant_devices(
         if did not in mv_map:
             mv_map[did] = mv
 
-    now = datetime.now(UTC)
+    now = utc_now()
     items: list[DeviceItem] = []
     for device, merchant_name in rows:
         did_str = str(device.id)
-        online = (
-            device.last_heartbeat is not None
-            and (now - _as_utc(device.last_heartbeat)).total_seconds() < 3600
-        )
+        hb = _as_utc(device.last_heartbeat)
+        online = hb is not None and (now.replace(tzinfo=UTC) - hb).total_seconds() < 3600
         items.append(
             DeviceItem(
                 device_id=did_str,
@@ -452,6 +460,12 @@ async def get_tenant_devices(
 # ── AI 使用统计 ─────────────────────────────────────────────
 
 
+def _cst_day_bucket(col, day_ends: list[datetime]):
+    """CST 业务日分桶纯比较 CASE（SQLite/PG 方言无关）。"""
+    whens = [(col < day_end, idx) for idx, day_end in enumerate(day_ends)]
+    return case(*whens, else_=len(day_ends) - 1)
+
+
 @router.get("/{tenant_id}/ai-usage", response_model=AIUsageResponse)
 async def get_tenant_ai_usage(
     tenant_id: uuid.UUID,
@@ -463,17 +477,15 @@ async def get_tenant_ai_usage(
     if tenant is None:
         raise HTTPException(status_code=404, detail="租户不存在")
 
-    start_dt = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
-        days=29
-    )
+    today = cst_today()
+    start_day = today - timedelta(days=29)
+    all_dates = [(start_day + timedelta(days=i)).isoformat() for i in range(30)]
 
     # 获取该租户的所有商户 ID
     mid_result = await db.execute(select(Merchant.id).where(Merchant.tenant_id == tenant_id))
     merchant_ids = [row[0] for row in mid_result.all()]
 
     if not merchant_ids:
-        # 生成空日期序列
-        all_dates = [(start_dt + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(30)]
         return AIUsageResponse(
             dates=all_dates,
             vision_counts=[0] * 30,
@@ -481,63 +493,69 @@ async def get_tenant_ai_usage(
             advice_counts=[0] * 30,
         )
 
+    start_dt, end_dt = cst_days_ago_bounds_utc(30)
+    day_ends = [cst_day_bounds_utc(start_day + timedelta(days=i))[1] for i in range(30)]
+
     # 视觉检测事件（EdgeEvent event_type=vision）
+    vision_bucket = _cst_day_bucket(EdgeEvent.occurred_at, day_ends)
     vision_rows = await db.execute(
         select(
-            func.date(EdgeEvent.occurred_at).label("date"),
+            vision_bucket.label("day_idx"),
             func.count(EdgeEvent.id).label("count"),
         )
         .where(
             EdgeEvent.tenant_id == tenant_id,
             EdgeEvent.event_type == "vision",
             EdgeEvent.occurred_at >= start_dt,
+            EdgeEvent.occurred_at < end_dt,
         )
-        .group_by(func.date(EdgeEvent.occurred_at))
-        .order_by("date")
+        .group_by(vision_bucket)
     )
-    vision_map: dict[str, int] = {row[0]: row[1] for row in vision_rows.all()}
+    vision_counts = [0] * 30
+    for day_idx, cnt in vision_rows.all():
+        vision_counts[int(day_idx)] = int(cnt or 0)
 
     # 语音识别日志（VoiceLog → merchant_id IN tenant's merchants）
+    voice_bucket = _cst_day_bucket(VoiceLog.created_at, day_ends)
     voice_rows = await db.execute(
         select(
-            func.date(VoiceLog.created_at).label("date"),
+            voice_bucket.label("day_idx"),
             func.count(VoiceLog.id).label("count"),
         )
         .where(
             VoiceLog.merchant_id.in_(merchant_ids),
             VoiceLog.created_at >= start_dt,
+            VoiceLog.created_at < end_dt,
         )
-        .group_by(func.date(VoiceLog.created_at))
-        .order_by("date")
+        .group_by(voice_bucket)
     )
-    voice_map: dict[str, int] = {row[0]: row[1] for row in voice_rows.all()}
+    voice_counts = [0] * 30
+    for day_idx, cnt in voice_rows.all():
+        voice_counts[int(day_idx)] = int(cnt or 0)
 
     # AI 建议动作（AIAction → merchant_id IN tenant's merchants）
+    advice_bucket = _cst_day_bucket(AIAction.created_at, day_ends)
     advice_rows = await db.execute(
         select(
-            func.date(AIAction.created_at).label("date"),
+            advice_bucket.label("day_idx"),
             func.count(AIAction.id).label("count"),
         )
         .where(
             AIAction.merchant_id.in_(merchant_ids),
             AIAction.created_at >= start_dt,
+            AIAction.created_at < end_dt,
         )
-        .group_by(func.date(AIAction.created_at))
-        .order_by("date")
+        .group_by(advice_bucket)
     )
-    advice_map: dict[str, int] = {row[0]: row[1] for row in advice_rows.all()}
-
-    # 生成 30 天日期序列
-    all_dates = []
-    for i in range(30):
-        d = start_dt + timedelta(days=i)
-        all_dates.append(d.strftime("%Y-%m-%d"))
+    advice_counts = [0] * 30
+    for day_idx, cnt in advice_rows.all():
+        advice_counts[int(day_idx)] = int(cnt or 0)
 
     return AIUsageResponse(
         dates=all_dates,
-        vision_counts=[vision_map.get(d, 0) for d in all_dates],
-        voice_counts=[voice_map.get(d, 0) for d in all_dates],
-        advice_counts=[advice_map.get(d, 0) for d in all_dates],
+        vision_counts=vision_counts,
+        voice_counts=voice_counts,
+        advice_counts=advice_counts,
     )
 
 
@@ -555,7 +573,7 @@ async def get_tenant_risk_audit(
     if tenant is None:
         raise HTTPException(status_code=404, detail="租户不存在")
 
-    thirty_days_ago = datetime.now(UTC) - timedelta(days=30)
+    thirty_days_ago = utc_now() - timedelta(days=30)
 
     # 商户数
     merchant_count = (
@@ -680,7 +698,7 @@ async def create_tenant(
     if not plan.is_active:
         raise HTTPException(status_code=400, detail="套餐已停用，无法用于接入")
 
-    now = datetime.now(UTC)
+    now = utc_now()
     trial_end = now + timedelta(days=req.trial_days)
 
     # 3. 创建 Tenant
@@ -718,7 +736,7 @@ async def create_tenant(
     db.add(merchant)
 
     # 6. 初始化当天 UsageRecord
-    today = now.strftime("%Y-%m-%d")
+    today = cst_today().isoformat()
     for metric, val in [("api_calls", 0), ("storage_mb", 0), ("merchant_count", 1)]:
         db.add(
             UsageRecord(

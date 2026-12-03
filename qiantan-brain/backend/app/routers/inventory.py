@@ -8,21 +8,22 @@ total_variance / total_loss_amount 等）不一致。因路由使用 response_mo
 
 import uuid
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import String, Uuid, case, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.error_codes import BizHTTPException, ErrorCode
-from app.core.pagination import sanitize_limit, sanitize_page
+from app.core.pagination import paged_envelope, sanitize_limit, sanitize_page
 
 # QA 二轮 N4（2026-10-03）：offline-sync 复用 purchase 路由的三重上限校验。
 # 无循环依赖（purchase 路由及其 import 链均不反向 import 本路由），直接复用
 # 保证上限数值与 422 文案零漂移。
 from app.core.sanitize import sanitize_display_name as _sanitize_display_name
 from app.core.security import get_current_merchant, get_merchant_id
-from app.core.timezone import cst_today, utc_now
+from app.core.timezone import cst_month_bounds_utc, cst_today, utc_now
 from app.database import get_db
 from app.models.audit import AuditLog
 from app.models.batch import BatchLifecycle
@@ -110,7 +111,7 @@ async def get_current_inventory(
     agg_query = (
         select(
             InventoryRecord.product_id,
-            func.max(InventoryRecord.sku_id).label("sku_id"),
+            cast(func.max(cast(InventoryRecord.sku_id, String)), Uuid).label("sku_id"),
             func.coalesce(func.sum(InventoryRecord.quantity), 0).label("qty"),
             func.coalesce(
                 func.sum(
@@ -673,13 +674,17 @@ async def start_stocktake(
 ):
     """Start a session and persist the complete book-inventory snapshot."""
     merchant_id = merchant.id
+    # BE-024：行锁商户记录，串行化同一商户的并发 start_stocktake，防双 in_progress 盘点单。
+    await db.execute(select(Merchant).where(Merchant.id == merchant_id).with_for_update())
     existing_result = await db.execute(
-        select(StocktakeSession).where(
+        select(StocktakeSession)
+        .where(
             StocktakeSession.merchant_id == merchant_id,
             StocktakeSession.status == "in_progress",
         )
+        .with_for_update()
     )
-    existing = existing_result.scalar_one_or_none()
+    existing = existing_result.scalars().first()
     if existing:
         raise HTTPException(
             status_code=400,
@@ -785,13 +790,12 @@ async def submit_stocktake_item(
 
     actual_qty = req.actual_qty
     book_qty = float(item.book_qty)
-    variance = float(
-        (Decimal(str(actual_qty)) - Decimal(str(book_qty))).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
+    variance_dec = (Decimal(str(actual_qty)) - Decimal(str(book_qty))).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
     )
-    item.actual_qty = actual_qty
-    item.variance = variance
+    variance = float(variance_dec)
+    item.actual_qty = Decimal(str(actual_qty))
+    item.variance = variance_dec
     # B-F01（QA 2026-10-10）：差异原因净化（随盘点完成写进 inventory_records.notes）
     item.variance_reason = _sanitize_display_name(req.variance_reason or req.diff_reason) or ""
     await db.commit()
@@ -854,13 +858,12 @@ async def submit_stocktake_batch(
             continue
         actual_qty = float(entry.actual_qty)
         book_qty = float(item.book_qty)
-        variance = float(
-            (Decimal(str(actual_qty)) - Decimal(str(book_qty))).quantize(
-                Decimal("0.01"), rounding=ROUND_HALF_UP
-            )
+        variance_dec = (Decimal(str(actual_qty)) - Decimal(str(book_qty))).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
         )
-        item.actual_qty = actual_qty
-        item.variance = variance
+        variance = float(variance_dec)
+        item.actual_qty = Decimal(str(actual_qty))
+        item.variance = variance_dec
         # B-F01（QA 2026-10-10）：批量提交的差异原因同样净化
         item.variance_reason = _sanitize_display_name(entry.variance_reason) or ""
         results.append(
@@ -979,7 +982,7 @@ async def complete_stocktake(
     total_actual = 0.0
     total_variance = 0.0
     total_loss_amount = 0.0
-    adjustments = []
+    adjustments: list[dict[str, Any]] = []
 
     # 修复 F3：批量预加载本会话涉及的商品，避免循环内逐条查 ProductCategory 造成 N+1。
     product_ids = {item.product_id for item in items}
@@ -1005,17 +1008,16 @@ async def complete_stocktake(
             )
         actual_qty = float(item.actual_qty)
         book_qty = float(item.book_qty)
-        variance = (
-            float(item.variance)
+        variance_dec = (
+            item.variance
             if item.variance is not None
-            else float(
-                (Decimal(str(actual_qty)) - Decimal(str(book_qty))).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP
-                )
+            else (Decimal(str(actual_qty)) - Decimal(str(book_qty))).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
             )
         )
+        variance = float(variance_dec)
         if item.variance is None:
-            item.variance = variance
+            item.variance = variance_dec
         total_book += book_qty
         total_actual += actual_qty
         total_variance += variance
@@ -1123,10 +1125,10 @@ async def complete_stocktake(
         )
 
     session.status = "completed"
-    session.total_book_qty = round(total_book, 2)
-    session.total_actual_qty = round(total_actual, 2)
-    session.total_variance = round(total_variance, 2)
-    session.total_loss_amount = round(total_loss_amount, 2)
+    session.total_book_qty = Decimal(str(round(total_book, 2)))
+    session.total_actual_qty = Decimal(str(round(total_actual, 2)))
+    session.total_variance = Decimal(str(round(total_variance, 2)))
+    session.total_loss_amount = Decimal(str(round(total_loss_amount, 2)))
     session.completed_at = utc_now()
     # B-F01（QA 2026-10-10）：盘点备注净化（完成时作盘亏 reason 流入 inventory_records.notes）
     session.notes = _sanitize_display_name(req.notes) or ""
@@ -1152,19 +1154,19 @@ async def complete_stocktake(
     # 修复（MOD-66）：按单位分组小计——斤/箱/瓶 混合单位直接相加的单一 total_*
     # 无物理含义（与库存页 data-note、twin.py 按单位分组的既有口径一致）。
     # total_by_unit: [{unit, book_qty, actual_qty, variance}]；原 total_* 保留向后兼容。
-    unit_totals: dict[str, dict[str, float]] = {}
+    unit_totals: dict[str, dict[str, Any]] = {}
     for adj in adjustments:
-        u = adj.get("unit") or "未知"
+        u = str(adj.get("unit") or "未知")
         row = unit_totals.setdefault(
             u, {"unit": u, "book_qty": 0.0, "actual_qty": 0.0, "variance": 0.0}
         )
-        row["book_qty"] += float(adj.get("book_qty") or 0)
-        row["actual_qty"] += float(adj.get("actual_qty") or 0)
-        row["variance"] += float(adj.get("variance") or 0)
+        row["book_qty"] = float(row["book_qty"]) + float(adj.get("book_qty") or 0)
+        row["actual_qty"] = float(row["actual_qty"]) + float(adj.get("actual_qty") or 0)
+        row["variance"] = float(row["variance"]) + float(adj.get("variance") or 0)
     for row in unit_totals.values():
-        row["book_qty"] = round(row["book_qty"], 2)
-        row["actual_qty"] = round(row["actual_qty"], 2)
-        row["variance"] = round(row["variance"], 2)
+        row["book_qty"] = round(float(row["book_qty"]), 2)
+        row["actual_qty"] = round(float(row["actual_qty"]), 2)
+        row["variance"] = round(float(row["variance"]), 2)
     return {
         "code": 0,
         "message": "盘点完成，库存已校准",
@@ -1193,7 +1195,7 @@ async def stocktake_history(
     safe_limit = sanitize_limit(limit)
     page = sanitize_page(page)
     if safe_limit <= 0:
-        return {"code": 0, "data": [], "meta": {"page": page, "limit": 0}}
+        return {"code": 0, "data": [], "meta": paged_envelope([], page, 0, 0)}
     offset = (page - 1) * safe_limit
     query = (
         select(StocktakeSession)
@@ -1205,24 +1207,32 @@ async def stocktake_history(
     result = await db.execute(query)
     sessions = result.scalars().all()
 
+    data = [
+        {
+            "id": str(s.id),
+            "status": s.status,
+            "total_book_qty": float(s.total_book_qty) if s.total_book_qty else None,
+            "total_actual_qty": float(s.total_actual_qty) if s.total_actual_qty else None,
+            "total_variance": float(s.total_variance) if s.total_variance else None,
+            "total_loss_amount": float(s.total_loss_amount) if s.total_loss_amount else None,
+            "notes": s.notes,
+            "started_at": s.started_at.isoformat() if s.started_at else None,
+            "completed_at": s.completed_at.isoformat() if s.completed_at else None,
+        }
+        for s in sessions
+    ]
+    # A3-04：补 meta.total（P1-1 的 limit 回显值保持不变，data 仍为数组）。
+    total = (
+        await db.execute(
+            select(func.count())
+            .select_from(StocktakeSession)
+            .where(StocktakeSession.merchant_id == merchant_id)
+        )
+    ).scalar_one()
     return {
         "code": 0,
-        "data": [
-            {
-                "id": str(s.id),
-                "status": s.status,
-                "total_book_qty": float(s.total_book_qty) if s.total_book_qty else None,
-                "total_actual_qty": float(s.total_actual_qty) if s.total_actual_qty else None,
-                "total_variance": float(s.total_variance) if s.total_variance else None,
-                "total_loss_amount": float(s.total_loss_amount) if s.total_loss_amount else None,
-                "notes": s.notes,
-                "started_at": s.started_at.isoformat() if s.started_at else None,
-                "completed_at": s.completed_at.isoformat() if s.completed_at else None,
-            }
-            for s in sessions
-        ],
-        # P1-1：limit 回显统一为 clamp 后的值（合法区间 [1,100] 内与入参一致）
-        "meta": {"page": page, "limit": safe_limit},
+        "data": data,
+        "meta": paged_envelope(data, page, safe_limit, total),
     }
 
 
@@ -1479,10 +1489,9 @@ async def stock_ledger_summary(
             or 0
         )
 
-    # Waste this month
-    from app.core.timezone import utc_now
-
-    month_start = utc_now().replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    # Waste this month (CST 业务月)
+    today_cst = cst_today()
+    month_start, _ = cst_month_bounds_utc(today_cst.year, today_cst.month)
     waste_qty = float(
         (
             await db.execute(

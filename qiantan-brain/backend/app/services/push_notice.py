@@ -21,6 +21,7 @@ from datetime import date, datetime, timedelta
 
 import httpx
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -34,6 +35,7 @@ from app.core.timezone import (
 from app.models.environment import EnvironmentRecord
 from app.models.loyalty import LoyaltyLedger
 from app.models.merchant import Merchant
+from app.models.pos import SaleOrder
 from app.models.preorder import Preorder
 from app.models.product import ProductCategory
 from app.models.push import NotificationLog, PushConsent
@@ -106,14 +108,25 @@ async def get_or_create_consent(
         )
     ).scalar_one_or_none()
     if consent is None:
-        consent = PushConsent(
-            merchant_id=merchant_id,
-            template_key=template_key,
-            status="granted",
-            quota_remaining=0,
-        )
-        db.add(consent)
-        await db.flush()
+        try:
+            async with db.begin_nested():
+                consent = PushConsent(
+                    merchant_id=merchant_id,
+                    template_key=template_key,
+                    status="granted",
+                    quota_remaining=0,
+                )
+                db.add(consent)
+                await db.flush()
+        except IntegrityError:
+            consent = (
+                await db.execute(
+                    select(PushConsent).where(
+                        PushConsent.merchant_id == merchant_id,
+                        PushConsent.template_key == template_key,
+                    )
+                )
+            ).scalar_one()
     return consent
 
 
@@ -122,19 +135,26 @@ async def get_or_create_consent(
 # ═══════════════════════════════════════════════════════════════
 
 
-async def _tomorrow_rain_prob(db: AsyncSession) -> float | None:
-    """明日降雨概率（%）。读 environment_records 里日期=明日的预报行
+async def _tomorrow_rain_prob(db: AsyncSession, city: str = "上海") -> float | None:
+    """明日降雨概率（%）。读 environment_records 里日期=明日且匹配商户城市的预报行
     （/env/forecast 落库，QWeather pop 字段）；无预报数据返回 None（不判定）。
     """
     tomorrow: date = cst_today() + timedelta(days=1)
     row = (
-        await db.execute(
-            select(EnvironmentRecord)
-            .where(EnvironmentRecord.date == tomorrow)
-            .order_by(EnvironmentRecord.fetched_at.desc(), EnvironmentRecord.id.desc())
-            .limit(1)
+        (
+            await db.execute(
+                select(EnvironmentRecord)
+                .where(
+                    EnvironmentRecord.date == tomorrow,
+                    EnvironmentRecord.city == city,
+                )
+                .order_by(EnvironmentRecord.fetched_at.desc(), EnvironmentRecord.id.desc())
+                .limit(1)
+            )
         )
-    ).scalar_one_or_none()
+        .scalars()
+        .first()
+    )
     if row is None or row.rainfall_prob is None:
         return None
     return float(row.rainfall_prob)
@@ -174,8 +194,11 @@ async def evaluate_merchant_alerts(db: AsyncSession, merchant: Merchant) -> list
                     }
                 )
 
-    # ② 明日降雨概率 > 50%
-    rain_prob = await _tomorrow_rain_prob(db)
+    # ② 明日降雨概率 > 50%（按商户所在城市过滤）
+    merchant_city = (
+        (merchant.preferences or {}).get("merchant_city") if merchant else None
+    ) or "上海"
+    rain_prob = await _tomorrow_rain_prob(db, city=merchant_city)
     if rain_prob is not None and rain_prob > RAIN_PROB_THRESHOLD:
         events.append(
             {
@@ -268,6 +291,29 @@ async def evaluate_merchant_alerts(db: AsyncSession, merchant: Merchant) -> list
                     "action": "查看熟客集点",
                 }
             )
+
+    # ⑥ 顾客自助单待确认（2026-11-14 新模块联动）：顾客扫码下单后摊主端此前
+    #    无主动触达，顾客在摊前苦等。合规（PRD §9）：文案不含单量/金额数字；
+    #    key 带日期 —— 24h 去重窗口内同一事件至多提醒一次，不催单轰炸。
+    pending_customer_orders = (
+        await db.execute(
+            select(func.count())
+            .select_from(SaleOrder)
+            .where(
+                SaleOrder.merchant_id == merchant.id,
+                SaleOrder.status == "pending_confirm",
+                SaleOrder.source == "customer",
+            )
+        )
+    ).scalar()
+    if pending_customer_orders:
+        events.append(
+            {
+                "key": f"customer_order:{today.isoformat()}",
+                "message": "有顾客扫码下单待确认，请在收银台接单",
+                "action": "去收银台确认自助单",
+            }
+        )
 
     return events
 

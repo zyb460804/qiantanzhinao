@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, Card, Col, Progress, Row, Select, Space, Switch, Tabs, Tag, Typography } from 'antd'
+import { Button, Card, Col, Progress, Row, Select, Space, Switch, Tabs, Tag, Typography, theme } from 'antd'
 import {
   ApiOutlined,
   CheckCircleOutlined,
@@ -50,6 +50,7 @@ function MonitorMetric({ title, value, hint, icon, tone }) {
 }
 
 function OverviewTab() {
+  const { token } = theme.useToken()
   const [range, setRange] = useState(1)
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [data, setData] = useState(null)
@@ -201,7 +202,7 @@ function OverviewTab() {
                       <stop offset="100%" stopColor="#3478F6" stopOpacity={0.02} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid strokeDasharray="3 4" vertical={false} stroke="#E8ECEA" />
+                  <CartesianGrid strokeDasharray="3 4" vertical={false} stroke={token.colorBorderSecondary} />
                   <XAxis dataKey="date" tickFormatter={(value) => value.slice(5)} />
                   <YAxis yAxisId="request" tickFormatter={compact} width={48} />
                   <YAxis yAxisId="task" orientation="right" allowDecimals={false} width={28} />

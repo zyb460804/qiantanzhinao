@@ -22,7 +22,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import or_, select
@@ -30,6 +30,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.timezone import CST, cst_date_of_utc_naive, cst_today
 from app.models.saas import Invoice
 
 
@@ -37,9 +38,17 @@ from app.models.saas import Invoice
 INVOICE_NO_MAX_ATTEMPTS = 6
 
 
-def invoice_no_prefix(now: datetime) -> str:
-    """当月发号前缀，如 ``INV-202608-``。"""
-    return f"INV-{now.strftime('%Y%m')}-"
+def invoice_no_prefix(now: datetime | date | None = None) -> str:
+    """当月发号前缀（按 CST 业务日），如 ``INV-202608-``。"""
+    if now is None:
+        biz_date = cst_today()
+    elif isinstance(now, datetime):
+        biz_date = (
+            now.astimezone(CST).date() if now.tzinfo is not None else cst_date_of_utc_naive(now)
+        )
+    else:
+        biz_date = now
+    return f"INV-{biz_date.strftime('%Y%m')}-"
 
 
 async def next_invoice_no(db: AsyncSession, now: datetime | None = None) -> str:
@@ -48,7 +57,6 @@ async def next_invoice_no(db: AsyncSession, now: datetime | None = None) -> str:
     不依赖进程状态，重启 / 双副本下发号连续不重复；并发窗口内的撞号由
     ``invoice_no`` 唯一约束兜底（:func:`insert_invoice` 捕获后重试递增）。
     """
-    now = now or datetime.now(UTC)
     prefix = invoice_no_prefix(now)
     result = await db.execute(
         select(Invoice.invoice_no).where(Invoice.invoice_no.like(f"{prefix}%"))

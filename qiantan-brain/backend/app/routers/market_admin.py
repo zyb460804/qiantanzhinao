@@ -2,12 +2,14 @@
 
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.error_codes import BizHTTPException, ErrorCode
+from app.core.sanitize import sanitize_display_name as _sanitize_display_name
 from app.core.security import get_current_merchant
 from app.core.timezone import utc_now
 from app.database import get_db
@@ -18,6 +20,7 @@ from app.models.market import (
     MarketMerchant,
 )
 from app.models.merchant import Merchant
+from app.routers.staff import _resolve_operator_role
 from app.schemas.common import AnyResponse
 
 
@@ -46,9 +49,11 @@ class ResolveComplaintRequest(BaseModel):
     resolution: str = ""
 
 
-async def _require_market_admin_role(merchant: Merchant) -> None:
-    """校验当前操作者具备市场/租户/平台管理员角色。"""
-    role = getattr(merchant, "_token_role", None) or "owner"
+async def _require_market_admin_role(
+    db: AsyncSession, merchant: Merchant, request: Request | None = None
+) -> None:
+    """校验当前操作者具备市场/租户/平台管理员角色（实时核验 DB 员工状态与角色）。"""
+    role, _ = await _resolve_operator_role(db, merchant, request)
     if role not in ("market_admin", "tenant_admin", "platform_admin"):
         raise BizHTTPException(
             status_code=403,
@@ -119,34 +124,15 @@ async def _require_market_member(
 @router.post("/markets", response_model=AnyResponse)
 async def create_market(
     body: dict,
+    request: Request,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
-    """创建市场 — 当前仅允许 owner 创建。
-
-    TODO（审计 P1-市场管理 API 权限语义错位）：路由前缀叫 /market-admin，
-    但目前没有独立的"市场管理员"角色与平台运营方 SaaS 上下文。在引入
-    platform_admin / market_admin 角色与权限校验前，临时限制为 owner 才能
-    创建市场，避免任意摊贩随手创建脏数据。后续应：
-      1. 新增 platform_admin / market_admin 角色与登录链路
-      2. 通过 OAuth/邀请码校验后才能创建市场
-    """
-    # 修复（审计 C-3）：角色从 token claim 读取（_token_role），不再依赖 DB 列。
-    # wechat_login 硬编码 role="owner"，原 getattr(merchant, "role", ...) 对所有
-    # 微信登录用户恒为 "owner" → 等价于无权限校验。摊主不是市场管理员，故将
-    # "owner" 从允许角色中移除。
-    role = getattr(merchant, "_token_role", None) or "owner"
-    if role not in ("market_admin", "tenant_admin", "platform_admin"):
-        raise BizHTTPException(
-            status_code=403,
-            biz_code=ErrorCode.PERMISSION_DENIED,
-            detail="仅市场/租户管理员可操作",
-        )
+    """创建市场 — 仅允许市场/租户/平台管理员创建。"""
+    await _require_market_admin_role(db, merchant, request)
     # BUG-24：name 缺键此前 KeyError → 兜底 500「服务器开小差了」；补 422 校验，
     # name/address/contact 与全站同款净化 + 限长（列 String(100)/(200)/(50)），
     # 防市场名注入落库。
-    from app.core.sanitize import sanitize_display_name as _sanitize_display_name
-
     raw_name = body.get("name")
     if not isinstance(raw_name, str) or not raw_name.strip():
         raise HTTPException(status_code=422, detail="市场名称不能为空")
@@ -207,27 +193,26 @@ async def list_market_merchants(
 @router.post("/merchants", response_model=AnyResponse)
 async def register_merchant(
     body: dict,
+    request: Request,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
-    # 修复（审计 C-3）：角色从 token claim 读取，owner 不在允许列表中。
-    role = getattr(merchant, "_token_role", None) or "owner"
-    if role not in ("market_admin", "tenant_admin", "platform_admin"):
-        raise BizHTTPException(
-            status_code=403,
-            biz_code=ErrorCode.PERMISSION_DENIED,
-            detail="仅市场/租户管理员可操作",
-        )
-    market_id = uuid.UUID(body["market_id"])
+    # BE-013：实时核验 DB 员工状态与角色
+    await _require_market_admin_role(db, merchant, request)
+    # BE-027：捕获缺失/非法 UUID，返回 422 而非 500
+    try:
+        market_id = uuid.UUID(str(body["market_id"]))
+        target_merchant_id = uuid.UUID(str(body["merchant_id"]))
+    except (KeyError, ValueError, TypeError) as exc:
+        raise HTTPException(
+            status_code=422, detail="market_id 和 merchant_id 必须为有效的 UUID"
+        ) from exc
     await _require_market_member(db, merchant.id, market_id)
     # 修复（审计 C-10）：跨租户保护 — 目标商户必须与操作者同租户。
-    # 原实现允许 market_admin 把任意租户的商户塞进自己市场，破坏 SaaS 行级隔离。
-    target = await db.get(Merchant, uuid.UUID(body["merchant_id"]))
+    target = await db.get(Merchant, target_merchant_id)
     if target is None:
         raise HTTPException(status_code=404, detail="目标商户不存在")
-    # 修复（F4 双 None 误判）：原 `!=` 比较在双方 tenant_id 均为 None 时返回 False
-    # （None == None 为 True），校验通过。存量数据 tenant_id 可为 None，破坏隔离。
-    # 改为 fail-closed：任一方为 None 即拒绝。
+    # 修复（F4 双 None 误判）：fail-closed：任一方为 None 即拒绝。
     merchant_tid = getattr(merchant, "tenant_id", None)
     target_tid = getattr(target, "tenant_id", None)
     if merchant_tid is None or target_tid is None or merchant_tid != target_tid:
@@ -236,15 +221,38 @@ async def register_merchant(
             biz_code=ErrorCode.PERMISSION_DENIED,
             detail="跨租户操作禁止",
         )
+    stall_number = body.get("stall_number")
+    if stall_number is not None:
+        stall_number = _sanitize_display_name(str(stall_number)) or None
+        if stall_number and len(stall_number) > 20:
+            raise HTTPException(status_code=422, detail="摊位号不能超过 20 个字")
+    category = body.get("category")
+    if category is not None:
+        category = _sanitize_display_name(str(category)) or None
+        if category and len(category) > 30:
+            raise HTTPException(status_code=422, detail="经营品类不能超过 30 个字")
+    license_number = body.get("license_number")
+    if license_number is not None:
+        license_number = _sanitize_display_name(str(license_number)) or None
+        if license_number and len(license_number) > 50:
+            raise HTTPException(status_code=422, detail="营业执照号不能超过 50 个字")
     mm = MarketMerchant(
-        market_id=uuid.UUID(body["market_id"]),
-        merchant_id=uuid.UUID(body["merchant_id"]),
-        stall_number=body.get("stall_number"),
-        category=body.get("category"),
-        license_number=body.get("license_number"),
+        market_id=market_id,
+        merchant_id=target_merchant_id,
+        stall_number=stall_number,
+        category=category,
+        license_number=license_number,
     )
     db.add(mm)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise BizHTTPException(
+            status_code=409,
+            biz_code=ErrorCode.STATE_CONFLICT,
+            detail="该商户已入驻此市场",
+        ) from exc
     return {"code": 0, "data": {"id": str(mm.id), "stall_number": mm.stall_number}}
 
 
@@ -254,7 +262,7 @@ async def register_merchant(
 @router.get("/inspections", response_model=AnyResponse)
 async def list_inspections(
     market_id: uuid.UUID,
-    limit: int = 30,
+    limit: int = Query(30, ge=1, le=100),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
@@ -291,11 +299,12 @@ async def list_inspections(
 @router.post("/inspections", response_model=AnyResponse)
 async def create_inspection(
     body: CreateInspectionRequest,
+    request: Request,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
-    # 修复（审计 R1）：写巡检必须具有市场/租户/平台管理员角色。
-    await _require_market_admin_role(merchant)
+    # 修复（审计 R1 / BE-013）：写巡检必须具有市场/租户/平台管理员角色。
+    await _require_market_admin_role(db, merchant, request)
     market_id = body.market_id
     # 校验当前商户属于该市场（审计 P1-权限语义错位）
     await _require_market_member(db, merchant.id, market_id)
@@ -363,11 +372,12 @@ async def list_complaints(
 @router.post("/complaints", response_model=AnyResponse)
 async def create_complaint(
     body: CreateComplaintRequest,
+    request: Request,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
-    # 修复（审计 R1）：写投诉必须具有市场/租户/平台管理员角色。
-    await _require_market_admin_role(merchant)
+    # 修复（审计 R1 / BE-013）：写投诉必须具有市场/租户/平台管理员角色。
+    await _require_market_admin_role(db, merchant, request)
     market_id = body.market_id
     # 校验当前商户属于该市场（审计 P1-权限语义错位）
     await _require_market_member(db, merchant.id, market_id)
@@ -390,11 +400,12 @@ async def create_complaint(
 async def resolve_complaint(
     complaint_id: uuid.UUID,
     body: ResolveComplaintRequest,
+    request: Request,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
-    # 修复（审计 R1）：处置投诉必须具有市场/租户/平台管理员角色。
-    await _require_market_admin_role(merchant)
+    # 修复（审计 R1 / BE-013）：处置投诉必须具有市场/租户/平台管理员角色。
+    await _require_market_admin_role(db, merchant, request)
     c = await db.get(MarketComplaint, complaint_id)
     if not c:
         raise HTTPException(status_code=404, detail="投诉不存在")

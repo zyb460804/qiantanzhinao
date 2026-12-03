@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -39,8 +40,11 @@ from app.services.accounts_service import get_customer_balance, record_customer_
 from app.services.batch import consume_batches_fifo_costed
 
 
+_PHONE_PATTERN = re.compile(r"^(?:\+?86[\-\s]?)?1[3-9]\d{9}$|^0\d{2,3}-?\d{7,8}$")
+
+
 class ClearancePromotionRequest(BaseModel):
-    promotion_price: Decimal = Field(gt=0)
+    promotion_price: DecimalNum = Field(gt=0, le=100000)
     start_at: datetime | None = None
     end_at: datetime | None = None
 
@@ -318,9 +322,14 @@ async def list_waste(
     # 上限泄全表。统一收口后 limit≤0 即 LIMIT 0（空列表），page<1 归 1。
     safe_limit = sanitize_limit(limit)
     page = sanitize_page(page)
-    filters = [InventoryRecord.merchant_id == merchant.id, InventoryRecord.event_type == "waste"]
+    filters = [
+        InventoryRecord.merchant_id == merchant.id,
+        InventoryRecord.event_type == "waste",
+        InventoryRecord.is_voided.is_(False),
+    ]
     if reason:
-        filters.append(InventoryRecord.notes.like(f"{reason}%"))
+        escaped_reason = reason.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        filters.append(InventoryRecord.notes.like(f"{escaped_reason}%", escape="\\"))
     # start/end 按 CST 业务日切 event_time（DB 为 naive UTC，与 /pos/orders 同口径）
     if start and end and start > end:
         raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")
@@ -393,6 +402,7 @@ async def waste_analysis(
             .where(
                 InventoryRecord.merchant_id == merchant.id,
                 InventoryRecord.event_type == "waste",
+                InventoryRecord.is_voided.is_(False),
                 InventoryRecord.event_time >= since,
             )
             .group_by(InventoryRecord.notes)
@@ -411,6 +421,7 @@ async def waste_analysis(
             .where(
                 InventoryRecord.merchant_id == merchant.id,
                 InventoryRecord.event_type == "waste",
+                InventoryRecord.is_voided.is_(False),
                 InventoryRecord.event_time >= since,
             )
             .group_by(InventoryRecord.product_id)
@@ -557,10 +568,12 @@ async def set_clearance_promotion(
 ):
     """Set a temporary promotion on one batch without changing SKU base price."""
     result = await db.execute(
-        select(BatchLifecycle).where(
+        select(BatchLifecycle)
+        .where(
             BatchLifecycle.id == batch_id,
             BatchLifecycle.merchant_id == merchant.id,
         )
+        .with_for_update()
     )
     batch = result.scalar_one_or_none()
     if batch is None:
@@ -794,14 +807,16 @@ async def list_regular_customers(
                 "credit_charge_count": 0,
             },
         )
+        last_naive = _naive_utc(last_at)
+        first_naive = _naive_utc(first_at)
         entry.update(
             {
                 "order_count": int(cnt or 0),
                 "total_spent": float(spent or 0),
                 "avg_order": round(float(spent or 0) / cnt, 2) if cnt else 0.0,
-                "last_visit": _naive_utc(last_at).isoformat() if last_at else None,
-                "first_visit": _naive_utc(first_at).isoformat() if first_at else None,
-                "in_window": bool(last_at and _naive_utc(last_at) >= since),
+                "last_visit": last_naive.isoformat() if last_naive else None,
+                "first_visit": first_naive.isoformat() if first_naive else None,
+                "in_window": bool(last_naive and last_naive >= since),
             }
         )
 
@@ -900,7 +915,7 @@ async def shift_summary(
         "card": "刷卡",
         "credit": "赊账",
     }
-    channels = {}
+    channels: dict[str, dict] = {}
     refund_total = 0.0
     received_total = 0.0
     for method, status, cnt, amt in pay_rows:
@@ -1325,6 +1340,7 @@ async def check_customer_credit(
     body: CreditCheckRequest,
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("credit_sale")),
 ):
     """Check if a customer can make a credit purchase (§4.8 停止赊账).
 
@@ -1494,7 +1510,7 @@ async def _aggregate_current_inventory_for_export(db: AsyncSession, merchant_id:
         )
         .group_by(InventoryRecord.product_id)
     )
-    return (await db.execute(agg_query)).all()
+    return list((await db.execute(agg_query)).all())
 
 
 @router.get("/export/sales")
@@ -1741,7 +1757,7 @@ class PreorderCreateRequest(BaseModel):
     # quantity<=0 → 400 的既有语义）。
     quantity: DecimalNum = Field(le=100000)
     unit: str | None = Field(default=None, max_length=10)
-    price: Decimal | None = Field(default=None, gt=0)
+    price: DecimalNum | None = Field(default=None, gt=0, le=100000)
     note: str | None = Field(default=None, max_length=200)
     pickup_date: date | None = None  # 缺省 = 明天（CST）
 
@@ -1789,6 +1805,11 @@ async def create_preorder(
         raise BizHTTPException(
             status_code=400, biz_code=ErrorCode.QUANTITY_INVALID, detail="预订数量必须大于0"
         )
+    phone_val = (body.phone or "").strip() or None
+    if phone_val is not None and not _PHONE_PATTERN.fullmatch(phone_val):
+        raise BizHTTPException(
+            status_code=400, biz_code=ErrorCode.BAD_REQUEST, detail="手机号或电话格式不正确"
+        )
     pickup = body.pickup_date or (cst_today() + timedelta(days=1))
     if pickup < cst_today():
         raise BizHTTPException(
@@ -1803,7 +1824,7 @@ async def create_preorder(
     p = Preorder(
         merchant_id=merchant.id,
         customer_name=customer,
-        phone=body.phone,
+        phone=phone_val,
         sku_id=body.sku_id,
         item_name=item,
         quantity=quantity,
@@ -1823,7 +1844,7 @@ async def list_preorders(
     pickup_date: date | None = Query(default=None),
     # MOD-39：窗口上限放宽到 365 天——原 90 天会让极旧待取单彻底不可见
     days: int | None = Query(default=None, ge=1, le=365),
-    limit: int = Query(default=100, ge=1, le=200),
+    limit: int = Query(default=100, ge=1, le=100),
     merchant: Merchant = Depends(get_current_merchant),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1869,11 +1890,21 @@ async def list_preorders(
 
 
 async def _get_own_preorder(
-    db: AsyncSession, merchant_id: uuid.UUID, preorder_id: uuid.UUID
+    db: AsyncSession,
+    merchant_id: uuid.UUID,
+    preorder_id: uuid.UUID,
+    *,
+    for_update: bool = False,
 ) -> Preorder:
     # 主资源不存在（含跨商户越权探测）→ 404，与 aliases/N9 语义一致
-    p = await db.get(Preorder, preorder_id)
-    if not p or p.merchant_id != merchant_id:
+    stmt = select(Preorder).where(
+        Preorder.id == preorder_id,
+        Preorder.merchant_id == merchant_id,
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    p = (await db.execute(stmt)).scalar_one_or_none()
+    if not p:
         raise HTTPException(status_code=404, detail="预订单不存在")
     return p
 
@@ -1885,7 +1916,7 @@ async def fulfill_preorder(
     db: AsyncSession = Depends(get_db),
     _perm=Depends(require_permission("credit_sale")),
 ):
-    p = await _get_own_preorder(db, merchant.id, preorder_id)
+    p = await _get_own_preorder(db, merchant.id, preorder_id, for_update=True)
     if p.status != Preorder.STATUS_PENDING:
         raise BizHTTPException(
             status_code=409,
@@ -1905,7 +1936,7 @@ async def cancel_preorder(
     db: AsyncSession = Depends(get_db),
     _perm=Depends(require_permission("credit_sale")),
 ):
-    p = await _get_own_preorder(db, merchant.id, preorder_id)
+    p = await _get_own_preorder(db, merchant.id, preorder_id, for_update=True)
     if p.status != Preorder.STATUS_PENDING:
         raise BizHTTPException(
             status_code=409,
@@ -1915,3 +1946,41 @@ async def cancel_preorder(
     p.status = Preorder.STATUS_CANCELLED
     await db.commit()
     return {"code": 0, "data": _preorder_row(p)}
+
+
+@router.post("/preorders/expire-overdue", response_model=AnyResponse)
+async def expire_overdue_preorders(
+    before: date | None = Query(default=None),
+    merchant: Merchant = Depends(get_current_merchant),
+    db: AsyncSession = Depends(get_db),
+    _perm=Depends(require_permission("credit_sale")),
+):
+    """B-09：显式人工批量把「逾期未取」的 pending 预订单置 expired。
+
+    产品决策（tests/test_preorders_api.py::test_overdue_stays_pending）：逾期不
+    自动过期，摊主可能还要留货，由前端打逾期徽标、人工核销/取消。故不采用
+    worker 自动扫描改状态（会推翻该决策）；本端点提供 STATUS_EXPIRED 的写入
+    路径——此前该状态全仓无赋值、API 不可达，运营上无法清理陈年待取单。
+    与 fulfill/cancel 同口径挂 credit_sale 权限；before 默认 CST 今日。
+    """
+    cutoff = before or cst_today()
+    rows = (
+        (
+            await db.execute(
+                select(Preorder).where(
+                    Preorder.merchant_id == merchant.id,
+                    Preorder.status == Preorder.STATUS_PENDING,
+                    Preorder.pickup_date < cutoff,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for p in rows:
+        p.status = Preorder.STATUS_EXPIRED
+    await db.commit()
+    return {
+        "code": 0,
+        "data": {"expired": len(rows), "before": cutoff.isoformat()},
+    }
