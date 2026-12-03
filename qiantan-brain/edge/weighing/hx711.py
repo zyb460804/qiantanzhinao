@@ -21,21 +21,21 @@ class HX711Sensor:
         self,
         dout_pin: int = 5,
         pd_sck_pin: int = 6,
+        offset: float = 0.0,
+        scale: float = 1.0,
         known_weight_g: float | None = None,
         simulate: bool | None = None,
     ):
         self.dout_pin = dout_pin
         self.pd_sck_pin = pd_sck_pin
-        self.offset = 0.0          # raw tare offset
-        self.scale = 1.0           # raw -> grams
+        self.offset = float(offset)          # raw tare offset
+        parsed_scale = float(scale)
+        self.scale = parsed_scale if parsed_scale != 0.0 else 1.0  # raw -> grams
+        self.known_weight_g = known_weight_g
         self._gpio = None
         self.simulate = _SIMULATE if simulate is None else simulate
         if not self.simulate:
             self._init_gpio()
-        # 若配置提供了标准砝码重量，初始化时自动去皮+标定
-        if known_weight_g:
-            self.tare(times=5)
-            self.calibrate(known_weight_grams=known_weight_g, times=5)
 
     def _init_gpio(self):
         try:
@@ -75,13 +75,14 @@ class HX711Sensor:
         self.offset = sum(readings) / len(readings)
         return self.offset
 
-    def calibrate(self, known_weight_grams: float, times: int = 10) -> float:
+    def calibrate(self, known_weight_grams: float | None = None, times: int = 10) -> float:
         """Set scale factor using a known weight (grams)."""
-        if known_weight_grams <= 0:
+        target_weight = self.known_weight_g if known_weight_grams is None else known_weight_grams
+        if target_weight is None or target_weight <= 0:
             raise ValueError("known_weight_grams must be > 0")
         readings = [self._read_raw() for _ in range(times)]
         raw_avg = sum(readings) / len(readings)
-        self.scale = (raw_avg - self.offset) / known_weight_grams
+        self.scale = (raw_avg - self.offset) / target_weight
         if self.scale == 0:
             self.scale = 1.0
         return self.scale

@@ -14,6 +14,8 @@
   "hx711": {
     "dout_pin": 5,
     "pd_sck_pin": 6,
+    "offset": 0.0,
+    "scale": 1.0,
     "known_weight_g": 200.0
   },
   "sync": {

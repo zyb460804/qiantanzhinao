@@ -18,7 +18,10 @@
 """
 
 import argparse
+import hashlib
+import json
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -26,6 +29,68 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 # inference.py 期望的 ONNX 部署路径
 ONNX_DEPLOY_PATH = PROJECT_ROOT / "edge" / "vision" / "model" / "yolov8n_products.onnx"
+MANIFEST_DEPLOY_PATH = ONNX_DEPLOY_PATH.parent / "model-manifest.json"
+
+# 15 类商品 (与 edge/vision/inference.py 保持一致)
+CLASS_NAMES = [
+    "白菜",
+    "菠菜",
+    "生菜",
+    "土豆",
+    "萝卜",
+    "胡萝卜",
+    "红薯",
+    "洋葱",
+    "豆腐",
+    "豆皮",
+    "黄瓜",
+    "番茄",
+    "西瓜",
+    "茄子",
+    "辣椒",
+]
+
+
+def compute_sha256(file_path: Path) -> str:
+    """Compute lowercase SHA256 hex digest of a file."""
+    hasher = hashlib.sha256()
+    with Path(file_path).open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest().lower()
+
+
+def write_model_manifest(
+    onnx_path: Path,
+    manifest_path: Path = MANIFEST_DEPLOY_PATH,
+    *,
+    input_size: int = 640,
+    classes: list[str] | None = None,
+    model_version: str | None = None,
+    training_dataset: str = "datasets/products",
+) -> dict:
+    """Write model-manifest.json matching edge/vision/inference.py contract."""
+    onnx_file = Path(onnx_path)
+    manifest_file = Path(manifest_path)
+    resolved_classes = list(classes if classes is not None else CLASS_NAMES)
+    now_utc = datetime.now(UTC)
+
+    manifest = {
+        "schema_version": 1,
+        "model_version": model_version or f"products-yolov8n-{now_utc.strftime('%Y.%m.%d')}",
+        "model_file": onnx_file.name,
+        "sha256": compute_sha256(onnx_file),
+        "input_size": int(input_size),
+        "classes": resolved_classes,
+        "training_dataset": training_dataset,
+        "exported_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    manifest_file.parent.mkdir(parents=True, exist_ok=True)
+    manifest_file.write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
 
 
 def check_ultralytics():
@@ -98,9 +163,22 @@ def train(data_yaml: str, epochs: int, imgsz: int, batch: int, device: str):
     import shutil
 
     shutil.copyfile(onnx_path, ONNX_DEPLOY_PATH)
+    try:
+        dataset_label = data_path.parent.relative_to(PROJECT_ROOT).as_posix()
+    except ValueError:
+        dataset_label = str(data_path)
+    manifest = write_model_manifest(
+        ONNX_DEPLOY_PATH,
+        MANIFEST_DEPLOY_PATH,
+        input_size=imgsz,
+        classes=CLASS_NAMES,
+        training_dataset=dataset_label,
+    )
     print("=" * 50)
     print("完成!")
     print(f"  ONNX 模型: {ONNX_DEPLOY_PATH}")
+    print(f"  模型清单 : {MANIFEST_DEPLOY_PATH}")
+    print(f"  SHA256   : {manifest['sha256']}")
     print("=" * 50)
 
 

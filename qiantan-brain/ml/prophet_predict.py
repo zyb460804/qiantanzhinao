@@ -6,6 +6,8 @@ Install: pip install prophet pandas numpy
 Usage:   python prophet_predict.py --product baicai --days 7 --compare
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import sys
@@ -19,25 +21,71 @@ import pandas as pd
 try:
     from prophet import Prophet
 except ImportError:
-    print("Install: pip install prophet pandas numpy")
-    exit(1)
+    Prophet = None  # checked lazily in train_prophet() / main()
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "backend"))
 
-# Chinese holidays config
-CN_HOLIDAYS = {
-    "Spring Festival": [
-        date(2027, 1, 26),
-        date(2027, 1, 27),
-        date(2027, 1, 28),
-        date(2027, 1, 29),
-        date(2027, 1, 30),
-        date(2027, 1, 31),
-        date(2027, 2, 1),
-    ],
-    "Labor Day": [date(2027, 5, 1), date(2027, 5, 2), date(2027, 5, 3)],
-    "National Day": [date(2027, 10, 1)] + [date(2027, 10, d) for d in range(2, 8)],
+
+def _date_range(start: date, end: date) -> list[date]:
+    days = (end - start).days
+    return [start + timedelta(days=i) for i in range(days + 1)]
+
+
+# Chinese holidays config (2025-2028 verified lunar & statutory holidays)
+CN_HOLIDAYS: dict[str, list[date]] = {
+    "New Year's Day": (
+        [date(2025, 1, 1)]
+        + _date_range(date(2026, 1, 1), date(2026, 1, 3))
+        + _date_range(date(2027, 1, 1), date(2027, 1, 3))
+        + _date_range(date(2028, 1, 1), date(2028, 1, 3))
+    ),
+    "Spring Festival": (
+        _date_range(date(2025, 1, 28), date(2025, 2, 4))    # 除夕 01-28, 初一 01-29
+        + _date_range(date(2026, 2, 15), date(2026, 2, 23))  # 除夕 02-16, 初一 02-17
+        + _date_range(date(2027, 2, 5), date(2027, 2, 13))   # 除夕 02-05, 初一 02-06
+        + _date_range(date(2028, 1, 25), date(2028, 2, 1))   # 除夕 01-25, 初一 01-26
+    ),
+    "Tomb-Sweeping Day": (
+        _date_range(date(2025, 4, 4), date(2025, 4, 6))
+        + _date_range(date(2026, 4, 4), date(2026, 4, 6))
+        + _date_range(date(2027, 4, 3), date(2027, 4, 5))
+        + _date_range(date(2028, 4, 2), date(2028, 4, 4))
+    ),
+    "Labor Day": (
+        _date_range(date(2025, 5, 1), date(2025, 5, 5))
+        + _date_range(date(2026, 5, 1), date(2026, 5, 5))
+        + _date_range(date(2027, 5, 1), date(2027, 5, 5))
+        + _date_range(date(2028, 5, 1), date(2028, 5, 5))
+    ),
+    "Dragon Boat Festival": (
+        _date_range(date(2025, 5, 31), date(2025, 6, 2))    # 端午 05-31
+        + _date_range(date(2026, 6, 19), date(2026, 6, 21))  # 端午 06-19
+        + [date(2027, 6, 9)]                                 # 端午 06-09
+        + [date(2028, 5, 28)]                                # 端午 05-28
+    ),
+    "Mid-Autumn Festival": (
+        [date(2025, 10, 6)]                                  # 中秋 10-06
+        + _date_range(date(2026, 9, 25), date(2026, 9, 27))  # 中秋 09-25
+        + [date(2027, 9, 15)]                                # 中秋 09-15
+        + [date(2028, 10, 3)]                                # 中秋 10-03
+    ),
+    "National Day": (
+        _date_range(date(2025, 10, 1), date(2025, 10, 8))
+        + _date_range(date(2026, 10, 1), date(2026, 10, 7))
+        + _date_range(date(2027, 10, 1), date(2027, 10, 7))
+        + _date_range(date(2028, 10, 1), date(2028, 10, 7))
+    ),
 }
+
+
+def build_holidays_df(holidays: dict[str, list[date]] | None = None) -> pd.DataFrame | None:
+    """Build Prophet-compatible holidays DataFrame."""
+    holiday_map = CN_HOLIDAYS if holidays is None else holidays
+    rows = []
+    for name, dates in holiday_map.items():
+        for d in dates:
+            rows.append({"holiday": name, "ds": d, "lower_window": -2, "upper_window": 1})
+    return pd.DataFrame(rows) if rows else None
 
 
 def build_prophet_dataframe(records: list[dict]) -> pd.DataFrame:
@@ -52,12 +100,10 @@ def build_prophet_dataframe(records: list[dict]) -> pd.DataFrame:
 
 def train_prophet(df: pd.DataFrame, use_regressors: bool = True) -> Prophet:
     """Train Prophet model with optional environmental regressors."""
-    # Build custom holidays
-    rows = []
-    for name, dates in CN_HOLIDAYS.items():
-        for d in dates:
-            rows.append({"holiday": name, "ds": d, "lower_window": -2, "upper_window": 1})
-    holiday_df = pd.DataFrame(rows) if rows else None
+    if Prophet is None:
+        raise ImportError("Prophet is not installed. Install: pip install prophet pandas numpy")
+
+    holiday_df = build_holidays_df()
 
     model = Prophet(
         growth="linear",
@@ -85,23 +131,56 @@ def predict(
     """Generate N-day forecast with optional future regressor values."""
     future = model.make_future_dataframe(periods=periods)
 
+    history_df = getattr(model, "history", None)
+    if history_df is not None and not history_df.empty and "ds" in history_df.columns:
+        last_train_date = pd.Timestamp(history_df["ds"].max()).date()
+    elif getattr(model, "history_dates", None) is not None and len(model.history_dates) > 0:
+        last_train_date = pd.Timestamp(max(model.history_dates)).date()
+    else:
+        last_train_date = pd.Timestamp(future["ds"].min()).date()
+
     # Ensure regressor columns exist in future dataframe
-    for col in model.extra_regressors:
-        if col not in future.columns:
-            # Fill with training mean (historical) and given values (future)
-            if future_regressors and col in future_regressors:
-                vals = future_regressors[col]
-                col_data = []
-                for _, row in future.iterrows():
-                    d = row["ds"].date() if hasattr(row["ds"], "date") else row["ds"]
-                    idx = (d - date.today()).days
-                    if 0 < idx <= len(vals):
-                        col_data.append(vals[idx - 1])
-                    else:
-                        col_data.append(0)
-                future[col] = col_data
+    for col in getattr(model, "extra_regressors", {}):
+        if col in future.columns:
+            continue
+
+        hist_lookup: dict[date, float | int | bool] = {}
+        hist_mean = 0.0
+        if history_df is not None and not history_df.empty and col in history_df.columns:
+            numeric_series = pd.to_numeric(history_df[col], errors="coerce").dropna()
+            if not numeric_series.empty:
+                hist_mean = float(numeric_series.mean())
+            if "ds" in history_df.columns:
+                for ds_val, col_val in zip(history_df["ds"], history_df[col]):
+                    if pd.notna(col_val):
+                        hist_lookup[pd.Timestamp(ds_val).date()] = col_val
+
+        raw_vals = (
+            future_regressors.get(col)
+            if isinstance(future_regressors, dict)
+            else None
+        )
+        vals = list(raw_vals) if raw_vals is not None else []
+
+        col_data = []
+        for ds_val in future["ds"]:
+            d = pd.Timestamp(ds_val).date()
+            idx = (d - last_train_date).days
+            if idx <= 0:
+                if d in hist_lookup:
+                    col_data.append(hist_lookup[d])
+                elif col == "is_weekend":
+                    col_data.append(int(d.weekday() >= 5))
+                else:
+                    col_data.append(hist_mean)
             else:
-                future[col] = 0
+                if vals:
+                    col_data.append(vals[idx - 1] if idx <= len(vals) else vals[-1])
+                elif col == "is_weekend":
+                    col_data.append(int(d.weekday() >= 5))
+                else:
+                    col_data.append(hist_mean)
+        future[col] = col_data
 
     forecast = model.predict(future)
     return forecast
@@ -166,6 +245,10 @@ def _generate_mock_data(product_name: str, days: int = 90) -> list[dict]:
 
 
 def main():
+    if Prophet is None:
+        print("Install: pip install prophet pandas numpy")
+        sys.exit(1)
+
     parser = argparse.ArgumentParser(description="QianTan Prophet Prediction")
     parser.add_argument("--product", default="baicai")
     parser.add_argument("--days", type=int, default=7)

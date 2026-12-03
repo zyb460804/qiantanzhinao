@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw
 
 
 # ── 15 类商品（名称必须与 inference.py 中 CLASSES 完全一致）─────────────
-CLASSES = [
+CLASS_NAMES = [
     "白菜",
     "菠菜",
     "生菜",
@@ -38,6 +38,7 @@ CLASSES = [
     "茄子",
     "辣椒",
 ]
+CLASSES = CLASS_NAMES
 
 # 每个类别分配一个可区分的代表色 (R, G, B)。
 # 大致参考真实商品颜色，使合成图在视觉上可粗略区分。
@@ -113,6 +114,49 @@ def write_label(label_path: Path):
     pass
 
 
+def write_data_yaml(
+    out_root: Path,
+    class_names: list[str] | None = None,
+    *,
+    include_test: bool = False,
+) -> Path:
+    """Emit Ultralytics-compatible data.yaml at out_root/data.yaml."""
+    root = Path(out_root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    names_list = list(class_names if class_names is not None else CLASSES)
+    payload: dict = {
+        "path": root.as_posix(),
+        "train": "images/train",
+        "val": "images/val",
+    }
+    if include_test:
+        payload["test"] = "images/test"
+    payload["nc"] = len(names_list)
+    payload["names"] = {idx: name for idx, name in enumerate(names_list)}
+
+    yaml_path = root / "data.yaml"
+    try:
+        import yaml
+
+        content = yaml.safe_dump(payload, allow_unicode=True, sort_keys=False)
+    except ImportError:
+        lines = [
+            f"path: {payload['path']}",
+            f"train: {payload['train']}",
+            f"val: {payload['val']}",
+        ]
+        if include_test:
+            lines.append(f"test: {payload['test']}")
+        lines.append(f"nc: {payload['nc']}")
+        lines.append("names:")
+        for idx, name in payload["names"].items():
+            lines.append(f"  {idx}: {name}")
+        content = "\n".join(lines) + "\n"
+
+    yaml_path.write_text(content, encoding="utf-8")
+    return yaml_path
+
+
 def generate(out_root: Path, per_class: int):
     splits = {
         "train": per_class,
@@ -142,10 +186,13 @@ def generate(out_root: Path, per_class: int):
                 total_images += 1
                 total_labels += 1
 
+    data_yaml = write_data_yaml(out_root, include_test=False)
+
     print("=" * 50)
     print("合成数据集生成完成（⚠️ 占位数据，非真实商品照片）")
     print("=" * 50)
     print(f"  输出目录 : {out_root}")
+    print(f"  配置文件 : {data_yaml}")
     print(f"  类别数   : {len(CLASSES)}")
     print(f"  每类/训练: {splits['train']}  每类/验证: {splits['val']}")
     print(f"  图片总数 : {total_images}")

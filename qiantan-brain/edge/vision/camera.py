@@ -130,8 +130,16 @@ class CameraCapture:
             logger.error(f"cv2 采集失败: {e}")
             return None
 
-    def release(self):
+    def release(self, *, _from_del: bool = False):
         """Release camera resources."""
+        had_resource = (
+            self._picamera2 is not None
+            or self._vcapture is not None
+            or self._backend is not None
+        )
+        if not had_resource:
+            return
+
         if self._picamera2 is not None:
             try:
                 self._picamera2.stop()
@@ -148,7 +156,8 @@ class CameraCapture:
             self._vcapture = None
 
         self._backend = None
-        logger.info("摄像头资源已释放")
+        if not _from_del:
+            logger.info("摄像头资源已释放")
 
     @property
     def backend(self) -> str:
@@ -161,4 +170,7 @@ class CameraCapture:
         return self._backend is not None
 
     def __del__(self):
-        self.release()
+        try:
+            self.release(_from_del=True)
+        except Exception:
+            pass

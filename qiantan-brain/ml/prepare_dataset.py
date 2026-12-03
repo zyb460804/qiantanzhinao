@@ -12,12 +12,15 @@
   │   ├── 白菜/
   │   ├── 土豆/
   │   └── ...
-  ├── train/images/     # 训练集图像
-  ├── train/labels/     # 训练集 YOLO 标注
-  ├── val/images/       # 验证集图像
-  ├── val/labels/       # 验证集 YOLO 标注
-  ├── test/images/      # 测试集图像
-  └── test/labels/      # 测试集 YOLO 标注
+  ├── images/
+  │   ├── train/        # 训练集图像
+  │   ├── val/          # 验证集图像
+  │   └── test/         # 测试集图像
+  ├── labels/
+  │   ├── train/        # 训练集 YOLO 标注
+  │   ├── val/          # 验证集 YOLO 标注
+  │   └── test/         # 测试集 YOLO 标注
+  └── data.yaml         # Ultralytics 数据集配置
 
 YOLO 标注格式 (每行一个目标):
   <class_id> <x_center> <y_center> <width> <height>
@@ -35,43 +38,86 @@ import shutil
 from pathlib import Path
 
 
-# ── 15 类商品 (与 train_yolo.py 保持一致) ──────────────────────────
+# ── 15 类商品 (与 edge/vision/inference.py 保持一致) ──────────────────
 CLASS_NAMES = [
     "白菜",
+    "菠菜",
+    "生菜",
     "土豆",
+    "萝卜",
+    "胡萝卜",
+    "红薯",
+    "洋葱",
+    "豆腐",
+    "豆皮",
     "黄瓜",
     "番茄",
-    "苹果",
     "西瓜",
-    "香蕉",
-    "鸡蛋",
-    "豆腐",
-    "猪肉",
-    "牛肉",
-    "鸡肉",
-    "鱼",
-    "葱",
-    "姜",
+    "茄子",
+    "辣椒",
 ]
 
 # 类别名 → 拼音文件夹名
 PINYIN_MAP = {
     "白菜": "baicai",
+    "菠菜": "bocai",
+    "生菜": "shengcai",
     "土豆": "tudou",
+    "萝卜": "luobo",
+    "胡萝卜": "huluobo",
+    "红薯": "hongshu",
+    "洋葱": "yangcong",
+    "豆腐": "doufu",
+    "豆皮": "doupi",
     "黄瓜": "huanggua",
     "番茄": "fanqie",
-    "苹果": "pingguo",
     "西瓜": "xigua",
-    "香蕉": "xiangjiao",
-    "鸡蛋": "jidan",
-    "豆腐": "doufu",
-    "猪肉": "zhurou",
-    "牛肉": "niurou",
-    "鸡肉": "jirou",
-    "鱼": "yu",
-    "葱": "cong",
-    "姜": "jiang",
+    "茄子": "qiezi",
+    "辣椒": "lajiao",
 }
+
+
+def write_data_yaml(
+    dataset_root: str | Path,
+    class_names: list[str] | None = None,
+    *,
+    include_test: bool = True,
+) -> Path:
+    """Emit Ultralytics-compatible data.yaml at dataset_root/data.yaml."""
+    root = Path(dataset_root).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    names_list = list(class_names if class_names is not None else CLASS_NAMES)
+    payload: dict = {
+        "path": root.as_posix(),
+        "train": "images/train",
+        "val": "images/val",
+    }
+    if include_test:
+        payload["test"] = "images/test"
+    payload["nc"] = len(names_list)
+    payload["names"] = {idx: name for idx, name in enumerate(names_list)}
+
+    yaml_path = root / "data.yaml"
+    try:
+        import yaml
+
+        content = yaml.safe_dump(payload, allow_unicode=True, sort_keys=False)
+    except ImportError:
+        lines = [
+            f"path: {payload['path']}",
+            f"train: {payload['train']}",
+            f"val: {payload['val']}",
+        ]
+        if include_test:
+            lines.append(f"test: {payload['test']}")
+        lines.append(f"nc: {payload['nc']}")
+        lines.append("names:")
+        for idx, name in payload["names"].items():
+            lines.append(f"  {idx}: {name}")
+        content = "\n".join(lines) + "\n"
+
+    yaml_path.write_text(content, encoding="utf-8")
+    return yaml_path
 
 
 def create_dirtree(base_dir: str) -> dict:
@@ -79,8 +125,8 @@ def create_dirtree(base_dir: str) -> dict:
     base = Path(base_dir)
     dirs = {}
     for split in ["train", "val", "test"]:
-        img_dir = base / split / "images"
-        lbl_dir = base / split / "labels"
+        img_dir = base / "images" / split
+        lbl_dir = base / "labels" / split
         img_dir.mkdir(parents=True, exist_ok=True)
         lbl_dir.mkdir(parents=True, exist_ok=True)
         dirs[split] = {"images": img_dir, "labels": lbl_dir}
@@ -187,6 +233,7 @@ def split_dataset(
     for name, s in stats.items():
         print(f"   {name}: {s['total']} 张")
 
+    write_data_yaml(output_dir, include_test=True)
     return stats
 
 
@@ -194,8 +241,8 @@ def generate_empty_labels(output_dir: str):
     """为无标注的图片生成空的占位标注文件 (YOLO 格式)."""
     output = Path(output_dir)
     for split in ["train", "val", "test"]:
-        img_dir = output / split / "images"
-        lbl_dir = output / split / "labels"
+        img_dir = output / "images" / split
+        lbl_dir = output / "labels" / split
         if not img_dir.exists():
             continue
         lbl_dir.mkdir(parents=True, exist_ok=True)
@@ -230,7 +277,9 @@ def main():
     )
 
     print("\n✅ 数据集准备完成!")
-    print("   下一步: python train_yolo.py --data_dir ./dataset --epochs 100")
+    print(
+        f"   下一步: python ml/train_yolo.py --data {Path(args.output_dir) / 'data.yaml'} --epochs 100"
+    )
 
 
 if __name__ == "__main__":

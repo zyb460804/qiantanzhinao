@@ -22,7 +22,7 @@ class APIClient:
         api_key: str = "",
         device_id: str = "",
     ):
-        self.base_url = base_url
+        self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.device_id = device_id
         self.client = httpx.Client(timeout=10.0)
@@ -68,7 +68,14 @@ class APIClient:
             json=payload,
             headers=self._auth_headers(),
         )
+        response.raise_for_status()
         return response.json()
 
     def close(self):
         self.client.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()

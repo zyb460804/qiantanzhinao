@@ -56,6 +56,42 @@ def check_ultralytics():
         sys.exit(1)
 
 
+def resolve_val_images_dir(data_yaml: str | Path) -> Path:
+    """Resolve the validation images directory from data.yaml."""
+    yaml_path = Path(data_yaml).resolve()
+    dataset_root = yaml_path.parent
+    val_rel: str | None = None
+
+    if yaml_path.exists():
+        cfg = None
+        try:
+            import yaml
+
+            cfg = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            cfg = None
+
+        if isinstance(cfg, dict):
+            if cfg.get("path"):
+                raw_base = Path(str(cfg["path"]))
+                dataset_root = raw_base if raw_base.is_absolute() else (yaml_path.parent / raw_base).resolve()
+            if cfg.get("val"):
+                val_rel = str(cfg["val"])
+        else:
+            for line in yaml_path.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if stripped.startswith("path:"):
+                    raw_base = Path(stripped.split(":", 1)[1].strip().strip("'\""))
+                    dataset_root = raw_base if raw_base.is_absolute() else (yaml_path.parent / raw_base).resolve()
+                elif stripped.startswith("val:"):
+                    val_rel = stripped.split(":", 1)[1].strip().strip("'\"")
+
+    if val_rel:
+        val_path = Path(val_rel)
+        return val_path if val_path.is_absolute() else (dataset_root / val_path).resolve()
+    return dataset_root / "images" / "val"
+
+
 def evaluate(model_path: str, data_yaml: str, imgsz: int = 640, batch: int = 16):
     """评估模型并生成报告。
 
@@ -85,12 +121,12 @@ def evaluate(model_path: str, data_yaml: str, imgsz: int = 640, batch: int = 16)
 
     # 3. 单张推理速度测试
     print("[3/4] 测试单张推理速度...")
-    val_images_dir = PROJECT_ROOT / "datasets" / "products" / "images" / "val"
+    val_images_dir = resolve_val_images_dir(data_yaml)
     test_images = (
         list(val_images_dir.glob("*.jpg"))
         + list(val_images_dir.glob("*.png"))
         + list(val_images_dir.glob("*.jpeg"))
-    )
+    ) if val_images_dir.exists() else []
 
     inference_times = []
     if test_images:
