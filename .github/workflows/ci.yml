@@ -141,3 +141,37 @@ jobs:
           sleep 5
           curl -f http://localhost:8000/api/v1/health || (docker logs qiantan-ci && exit 1)
           docker stop qiantan-ci
+
+  # ── 小程序 UI 质量门禁（v9）───────────────────────────────────────
+  # 工具链 qa/tools/ 与 qiantan-brain/scripts/ 已纳入版本控制，CI 才跑得到。
+  # 这里只跑 --fast（6 套纯静态门禁，秒级，不需要 fixtures / 浏览器）。
+  # --full 追加的正文可读性 / 触控热区 / 渲染产物三项依赖
+  # qa/workflow-*/fixtures.json（含真实经营数据，按 .gitignore 不入库），
+  # 需在本地执行：python qa/tools/check-all.py --full
+  miniprogram-ui:
+    name: Miniprogram UI (design gates)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: UI gates (static)
+        run: |
+          python qa/tools/check-all.py --fast --json > ui-gates.json
+          python -c "import json; d=json.load(open('ui-gates.json')); print('summary:', d['summary'])"
+
+      - name: Upload gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: miniprogram-ui-gates
+          path: ui-gates.json
+          if-no-files-found: ignore

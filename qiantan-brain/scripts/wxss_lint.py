@@ -14,6 +14,7 @@ RULES = (
     (":root 伪类", re.compile(r":root"), "用 page { --x: ... } 定义全局 CSS 变量"),
     ("通配选择器 *", re.compile(r"\*\s?[{,:]"), "用明确的标签选择器或类名枚举，避免 *"),
     ("视口单位 vh/vw/rem", re.compile(r"\d(?:vh|vw|rem)\b", re.IGNORECASE), "改用 rpx / px / %（rpx 为主）"),
+    ("非法负变量 -var()", re.compile(r"-var\("), "CSS 不支持 -var()，请用 calc(-1 * var(...))"),
 )
 URL_RE = re.compile(r"url\((.*?)\)", re.IGNORECASE | re.DOTALL)
 ALLOWED_URL_RE = re.compile(r"^(?:data:|https?:|//)", re.IGNORECASE)
@@ -43,8 +44,13 @@ def collect_files(inputs: list[str], repo_root: Path) -> list[Path]:
         if not path.is_absolute():
             path = repo_root / path
         if path.is_dir():
-            files.update(path.rglob("*.wxss"))
+            for p in path.rglob("*.wxss"):
+                if "node_modules" in str(p) or "miniprogram_npm" in str(p) or ".scratch" in str(p):
+                    continue
+                files.add(p)
         elif path.suffix.lower() == ".wxss" and path.exists():
+            if "node_modules" in str(path) or "miniprogram_npm" in str(path) or ".scratch" in str(path):
+                continue
             files.add(path)
     return sorted(files)
 

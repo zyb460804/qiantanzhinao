@@ -1,0 +1,81 @@
+name: qiantan-optimization
+agents_dir: roles
+inputs:
+  - name: workspace
+    required: true
+    default: 'E:\千摊'
+steps:
+  - id: N1
+    role: lead
+    participants: [client, server, quality]
+    task: '在 {{workspace}} 中对照方案执行全量扫描，汇总分级清单、当前工作区基线与覆盖矩阵。'
+    output: bug_inventory
+    depends_on: []
+  - id: N2
+    role: lead
+    participants: [client, server, quality]
+    task: '在 {{workspace}} 中按严重度修复全部确认缺陷并独立复验。 使用上一步结果 {{bug_inventory}}。'
+    output: fix_evidence
+    depends_on: [N1]
+  - id: N3
+    role: client
+    participants: [quality]
+    task: '在 {{workspace}} 中覆盖每个注册页，统一排版并核对不同屏宽和大字模式。 使用上一步结果 {{fix_evidence}}。'
+    output: layout_review
+    depends_on: [N2]
+  - id: N4
+    role: client
+    participants: [quality]
+    task: '在 {{workspace}} 中按现有设计规范统一主题、语义色和组件，验收亮暗及适老状态。 使用上一步结果 {{layout_review}}。'
+    output: visual_review
+    depends_on: [N3]
+  - id: N5
+    role: client
+    participants: [server, quality]
+    task: '在 {{workspace}} 中覆盖所有操作状态，核对弱网恢复、重复操作及数据结果。 使用上一步结果 {{visual_review}}。'
+    output: interaction_review
+    depends_on: [N4]
+  - id: N6
+    role: quality
+    participants: [client, server]
+    task: '在 {{workspace}} 中逐模块、逐角色巡检，输出流程、边界与问题清单。 使用上一步结果 {{interaction_review}}。'
+    output: module_inventory
+    depends_on: [N5]
+  - id: N7
+    role: lead
+    participants: [client, server, quality]
+    task: '在 {{workspace}} 中修复模块缺口，按界面和数据逐项复验。 使用上一步结果 {{module_inventory}}。'
+    output: module_evidence
+    depends_on: [N6]
+  - id: N8
+    role: quality
+    participants: [client, server]
+    task: '在 {{workspace}} 中核实三个开源小程序与两个大厂同类产品，输出带来源的优先级清单。 使用上一步结果 {{module_evidence}}。'
+    output: research_plan
+    depends_on: [N7]
+  - id: N9
+    role: lead
+    participants: [client, server, quality]
+    task: '在 {{workspace}} 中依次开发选定的新增功能，覆盖正常入口、真实数据和失败路径。 使用上一步结果 {{research_plan}}。'
+    output: feature_evidence
+    depends_on: [N8]
+  - id: R
+    role: lead
+    participants: [client, server, quality]
+    task: '在 {{workspace}} 中按 README.md 的循环口径执行不限轮次的全项目复盘，实施新增项，连续两轮无新增后交付轮次记录。 使用上一步结果 {{feature_evidence}}。'
+    output: round_evidence
+    depends_on: [N9]
+  - id: T
+    role: lead
+    participants: [client, server, quality]
+    task: '在 {{workspace}} 中执行全量回归。发现问题返回循环并重置计数，通过后生成总报告和总变更文件清单。 使用上一步结果 {{round_evidence}}。'
+    output: final_report
+    depends_on: [R]
+# 以下字段供当前会话的统筹 Agent 判定循环和验收状态。
+review_loop:
+  step: R
+  max_rounds: null
+  consecutive_complete_rounds_without_new_items: 2
+  on_new_item_or_regression: reset_count_fix_verify_repeat
+  on_incomplete_evidence: complete_evidence_before_counting
+  on_final_regression: return_to_R_and_reset_count

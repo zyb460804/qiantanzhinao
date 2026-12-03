@@ -1,0 +1,29 @@
+# 千摊仓库行尾规范（2026-11-16 统一）
+# 全仓库文本统一 LF（工作树已大面积 LF 化，消除历轮编辑的 CRLF/LF diff 噪音）
+* text=auto eol=lf
+
+# Windows 脚本类保留 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# 二进制显式标注（防 text=auto 误判）
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.eot binary
+*.xlsx binary
+*.xls binary
+*.docx binary
+*.pdf binary
+*.zip binary
+*.tgz binary
+*.gz binary
+*.db binary
+*.sqlite binary

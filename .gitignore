@@ -61,6 +61,8 @@ logs/
 # WeChat mini program
 miniprogram/node_modules/
 project.private.config.json
+# 开发者工具「构建 npm」生成物，可由 package.json + lock 复现（2026-11-10）
+miniprogram_npm/
 
 # Tool caches
 .codegraph/
@@ -78,9 +80,40 @@ htmlcov/
 # 工具运行时缓存（2026-08-17，勿入库）
 .mimosa/
 
-# QA 端到端驱动工作区（2026-09-08，勿入库：state.json 含有效 JWT token
-# 等真实凭证，driver.py 硬编码本机绝对路径 E:/千摊/...）
-/qa/
+# 工具产物与一次性工作区（2026-12-04：优化任务快照 / 临时脚本与截图 /
+# 本地规则包 / AI 工具计划文件，都不属于项目源码）
+/.ao-output/
+/tmp/
+/.v2c/
+/.zcode/
+/rules/
+
+# 本地 AI 多 Agent 工作区（2026-11-10：teamwork 简报/handoff 含本机绝对路径，勿入库）
+/.agents/
+
+# 临时审计与截图工作区（2026-11-10：截图、一次性脚本、node_modules 备份，勿入库）
+/.scratch/
+
+# QA 工作区（2026-09-08）：state.json 含有效 JWT token、driver.py 硬编码本机
+# 绝对路径、历年截图 / 渲染产物 / 含真实经营数据的 fixtures 一律不入库。
+#
+# v9 治理修正：原规则 `/qa/` 把「门禁工具链」也一并忽略了 —— 8 套门禁脚本、
+# 离线渲染器、统一入口全部只存在本机，CI 和换机后整套质量体系直接失效。
+# 这里改成逐层精确放行工具链，其余仍然严格忽略（顺序：后者优先）。
+/qa/*
+!/qa/tools/
+/qa/tools/*
+!/qa/tools/*.py
+!/qa/tools/*.js
+!/qa/tools/render/
+/qa/tools/render/*
+!/qa/tools/render/*.js
+!/qa/tools/render/package.json
+!/qa/tools/render/package-lock.json
+!/qa/tools/render/README.md
+/qa/tools/render/node_modules/
+# 仍严格忽略：qa/state.json（JWT）、qa/workflow-*/fixtures.json（真实经营数据）、
+# token.txt、render*/shots*/ 产物、历年截图与一次性脚本
 
 # Playwright MCP 会话缓存（2026-11-05：page-*.yml 快照含 Authorization/Bearer
 # token 等真实凭证，严禁入库；console-*.log 亦为本地调试输出）
@@ -92,3 +125,5 @@ htmlcov/
 # 工作区根的一次性预览稿（非项目源码，2026-10-17 起的 UI 预览产物）
 /pelican-*.html
 /pelican-*-preview.png
+# 无文档引用的悬空预览稿（2026-11-10）
+/qiantan-tdesign-preview.html
